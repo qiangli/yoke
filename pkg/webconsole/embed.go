@@ -262,15 +262,16 @@ func (s *server) pageLinks(r *http.Request, page string) string {
 	here := map[string]string{"today.html": "today", "board.html": "sprint", "team.html": "team"}[page]
 	public, newTab := false, s.openAppsMode() == OpenNewTab
 	allowed := func(path string) bool { return !paired || s.deviceAllows(d, "/"+path) }
+	held := s.besidePaths(r)
 	link := func(a app) string {
 		current, beside := "", ""
 		if a.name == here {
 			current = ` aria-current="page"`
 		}
-		if a.name == "sprint" || a.name == "team" { // todayPageFrames allows these
-			beside = " data-beside"
-		} else if a.name != "today" && newTab { // as a tile on Apps does
+		if newTab && !slices.Contains([]string{"today", "sprint", "team"}, a.name) { // as a tile on Apps does
 			beside = ` target="_blank" rel="noopener"`
+		} else if slices.Contains(held, "/"+a.path) {
+			beside = " data-beside"
 		}
 		return `<a href="` + html.EscapeString(a.path) + `" data-app="` + html.EscapeString(a.name) + `"` + beside + current + `>` + html.EscapeString(a.label) + `</a>`
 	}

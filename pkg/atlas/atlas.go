@@ -780,6 +780,11 @@ func addVerb(name string, e Entry) {
 			panic(fmt.Sprintf("atlas: verb %q declares web mode %q (one of %v)",
 				name, e.Web.Mode, WebModes()))
 		}
+		for _, v := range e.Web.Views {
+			if !slices.Contains(WebViews(), v) {
+				panic(fmt.Sprintf("atlas: verb %q declares web view %q (one of %v)", name, v, WebViews()))
+			}
+		}
 		if e.Web.Mode != WebSelf {
 			if e.Web.Mount == "" || strings.ContainsAny(e.Web.Mount, "/ \t") {
 				panic(fmt.Sprintf("atlas: verb %q web mount %q must be one path segment",
@@ -1187,7 +1192,8 @@ func init() {
 	addVerb("agentic", Entry{Stage: StageCross, Group: GroupPlatform, Tier: TierUserland,
 		Caps: []string{CapJSON, CapSpawnsProcesses}, Effects: []string{EffExec}})
 	addVerb("sprint", Entry{Stage: StagePlan, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON},
-		Web: &WebSurface{Label: "Sprint", Mount: "sprint", Mode: WebInProcess, DefaultOn: true}})
+		Web: &WebSurface{Label: "Sprint", Mount: "sprint", Mode: WebInProcess, DefaultOn: true,
+			Views: []string{WebViewBeside, WebViewFull}}})
 	// `dag --serve` HAS a browser view, but proxying it through the launcher does
 	// not work properly yet, so it declares no WebSurface and gets no tile. The
 	// declaration is what the launcher discovers, so removing it is the whole
@@ -1243,7 +1249,8 @@ func init() {
 	// scan across every lane, which is the one thing the CLI is not trying to
 	// be. No Port and no Start: nothing to supervise, the console serves it.
 	addVerb("mb", Entry{Stage: StageCross, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON},
-		Web: &WebSurface{Label: "Messages", Mount: "mb", Mode: WebInProcess, DefaultOn: true}})
+		Web: &WebSurface{Label: "Messages", Mount: "mb", Mode: WebInProcess, DefaultOn: true,
+			Views: []string{WebViewBeside, WebViewFull}}})
 	addVerb("messages", Entry{Stage: StageCross, Group: GroupOrch, Tier: TierWorkplace, AliasOf: "mb", Caps: []string{CapJSON}})
 	// ping is an arity-selected front door: board reads/sends share mb's durable
 	// local store, while a bare host or system-ping option execs the platform
@@ -1263,7 +1270,7 @@ func init() {
 	// the other surface falsifies.
 	addVerb("inbox", Entry{Stage: StageCross, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON},
 		Web: &WebSurface{Label: "Inbox", Mount: "inbox", Mode: WebInProcess, DefaultOn: true,
-			Tip: "every agent's waiting mail, read-only"}})
+			Tip: "every agent's waiting mail, read-only", Views: []string{WebViewBeside, WebViewFull}}})
 	addVerb("notify", Entry{Stage: StageCross, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON}})
 	// handoff/resume: pause a live session and pass the work on -- to another
 	// agentic tool, a scheduler, or tomorrow. CROSS, because you hand off work

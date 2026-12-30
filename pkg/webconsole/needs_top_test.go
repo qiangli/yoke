@@ -14,8 +14,8 @@ import (
 // A page open to strangers does not say what else this computer has, and the
 // record of open requests is one small answer.
 func TestTopBarOnlyForReaders(t *testing.T) {
-	sprint := Panel{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Mode: atlas.WebInProcess}
-	team := Panel{Name: "team", Label: "Team", Path: "/team/", Available: true, Mode: atlas.WebInProcess}
+	sprint := Panel{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Views: []string{atlas.WebViewBeside}, Mode: atlas.WebInProcess}
+	team := Panel{Name: "team", Label: "Team", Path: "/team/", Available: true, Views: []string{atlas.WebViewBeside}, Mode: atlas.WebInProcess}
 	for _, public := range []bool{false, true} {
 		if public {
 			team.Auth = AuthPublic

@@ -129,6 +129,8 @@ type MetaView struct {
 	Path          string `json:"path"`
 	Auth          string `json:"auth"`
 	Source        string `json:"source"`
+	// Views is how the page can be shown; absent means full only.
+	Views []string `json:"views,omitempty"`
 }
 
 func metaViewOf(p Panel) MetaView {
@@ -146,6 +148,7 @@ func metaViewOf(p Panel) MetaView {
 		Path:          p.Path,
 		Auth:          auth,
 		Source:        p.Source,
+		Views:         p.Views,
 	}
 }
 

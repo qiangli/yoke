@@ -18,6 +18,16 @@ const (
 	WebProxy = "proxy"
 )
 
+// How a page can be shown (closed vocabulary). The frame around it decides; a
+// page that says nothing opens as a full page.
+const (
+	// WebViewBeside means the page also works in one side of the screen, with the
+	// chat in the other. It hides its own header there.
+	WebViewBeside = "beside"
+	// WebViewFull means the page has the whole window.
+	WebViewFull = "full"
+)
+
 // WebSurface declares that a command serves a browser UI, and how the console
 // reaches it.
 //
@@ -41,10 +51,18 @@ type WebSurface struct {
 	Tip string `json:"tip,omitempty"`
 
 	DefaultOn bool `json:"default_on,omitempty"`
+
+	// Views lists how the page can be shown: WebViewBeside, WebViewFull. Absent
+	// means full only. It asks for nothing: who may open the page is decided
+	// elsewhere.
+	Views []string `json:"views,omitempty"`
 }
 
 // WebModes returns the closed mode vocabulary, sorted.
 func WebModes() []string { return []string{WebInProcess, WebProxy, WebSelf} }
+
+// WebViews returns the closed view vocabulary, sorted.
+func WebViews() []string { return []string{WebViewBeside, WebViewFull} }
 
 // WebSurfaces returns every verb that declares a browser UI, keyed by verb name.
 func WebSurfaces() map[string]WebSurface {

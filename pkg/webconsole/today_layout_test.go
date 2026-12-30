@@ -152,8 +152,8 @@ func testTodayNavigation(t *testing.T) {
 	feed := newFakeTodayFeed(t, "<p>Today</p>")
 	base, ctx, _ := domEnvWrapped(t, Options{Panels: []Panel{
 		{Name: "today", Label: "Today", Path: "/today/", LaunchPath: "/shape/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
-		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Mode: atlas.WebInProcess},
-		{Name: "team", Label: "Team", Path: "/team/", Available: true, Mode: atlas.WebInProcess},
+		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Views: []string{atlas.WebViewBeside}, Mode: atlas.WebInProcess},
+		{Name: "team", Label: "Team", Path: "/team/", Available: true, Views: []string{atlas.WebViewBeside}, Mode: atlas.WebInProcess},
 	}}, nil)
 	if err := chromedp.Run(ctx); err != nil {
 		t.Fatal(err)

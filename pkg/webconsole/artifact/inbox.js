@@ -76,7 +76,8 @@ function writeHash(f) {
   if (f.find) p.set("find", f.find);
   const s = p.toString();
   const next = s ? "#" + s : "#";
-  if (location.hash !== next) history.replaceState(null, "", next);
+  // With its own path: the page's <base> would turn "#…" alone into Apps' address.
+  if (location.hash !== next) history.replaceState(null, "", location.pathname + location.search + next);
 }
 
 function currentHash() {
