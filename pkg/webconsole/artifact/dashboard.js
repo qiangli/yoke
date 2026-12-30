@@ -345,12 +345,7 @@
     onAnswered?.(); // live feeds already deliver the change as a diff
   }
 
-  // A terminal wait (today-chat A-190..A-194) rides the same list with
-  // its own row: the question as text, its choices as buttons, and for
-  // the shapes that must never be answered here — a permission question,
-  // a sign-in, a long quiet — only the terminal. Answering posts to the
-  // same endpoint; the server reads the screen again before it types.
-  function waitEl(n, canAnswer, onAnswered, mount = base) {
+  function waitEl(n, mount = base) {
     const box = el("div", "bd-need");
     box.dataset.need = n.short;
     box.dataset.key = "need:" + (n.id || n.short);
@@ -378,55 +373,16 @@
       try { sessionStorage.setItem("today.wait." + dest.pathname, n.session_key); } catch {}
       location.assign(dest);
     });
-    const fail = (msg) => {
-      const note = el("span", "meta", "Not answered: " + msg);
-      note.setAttribute("role", "alert");
-      acts.append(note);
-    };
-    const send = async (body, btn) => {
-      btn.disabled = true;
-      const r = await fetch(new URL("api/sprint/needs/" + encodeURIComponent(n.id), mount), {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }).catch((e) => ({ ok: false, json: async () => ({ error: String(e) }) }));
-      if (!r.ok) {
-        const b = await r.json().catch(() => ({}));
-        fail(b.error || ("HTTP " + r.status));
-        btn.disabled = false;
-        return;
-      }
-      onAnswered?.();
-    };
     if (n.wait_kind === "signin") {
-      acts.append(el("span", "wait-q", "A sign-in is needed. Answer it at its terminal."), open);
-    } else if (n.wait_kind === "permission" || n.wait_kind === "quiet") {
-      acts.append(open);
-    } else if (canAnswer && n.wait_kind === "free") {
-      const input = el("input");
-      input.type = "text";
-      input.setAttribute("aria-label", "Answer for " + n.title);
-      const go = el("button", "btn rec", "Send");
-      go.type = "button";
-      go.addEventListener("click", () => send({ verdict: "allow", text: input.value }, go));
-      const line = el("div", "plain");
-      line.append(input, go);
-      acts.append(line);
-    } else if (canAnswer) {
-      for (const o of n.options || []) {
-        const b = el("button", "btn opt", o.name || o.id);
-        b.type = "button";
-        b.addEventListener("click", () => send({ verdict: "allow", option: o.id }, b));
-        acts.append(b);
-      }
-    } else if ((n.options || []).length) {
-      acts.append(el("span", "wait-q", (n.options || []).map((o) => o.name || o.id).join(" · ")));
+      acts.append(el("span", "wait-q", "A sign-in is needed. Answer it at its terminal."));
     }
+    acts.append(open);
     box.append(acts);
     return box;
   }
 
   function needEl(n, canAnswer, onAnswered, report = false, mount = base, plain = false) {
-    if (n.wait_kind) return waitEl(n, canAnswer, onAnswered, mount);
+    if (n.wait_kind) return waitEl(n, mount);
     const box = el("div", "bd-need" + (report ? " report" : ""));
     box.dataset.need = n.short;
     box.dataset.key = "need:" + (n.id || n.short);

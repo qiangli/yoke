@@ -28,13 +28,10 @@ const (
 	WaitKindPermission WaitKind = "permission"
 )
 
-// WaitChoice is one answer the prompt offers. Keys is the exact byte
-// sequence that chooses it on this screen, decided at parse time so the
-// answering side never has to know how this TUI takes input.
+// WaitChoice describes a displayed option.
 type WaitChoice struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
-	Keys  string `json:"-"`
 }
 
 // WaitPrompt is one recognised prompt at the bottom of a screen.
@@ -45,12 +42,9 @@ type WaitPrompt struct {
 	Choices    []WaitChoice
 	Sensitive  bool // sign-in material: never shown, never typed from chat
 	Permission bool // a permission question: shown, never answered from chat
-	Selected   int  // index of the choice under the cursor, -1 when none
 }
 
-// Fingerprint identifies exactly this prompt — its kind, question and
-// choices — so an answer can be checked against the screen that is
-// actually showing just before anything is typed.
+// Fingerprint distinguishes prompts with different questions or options.
 func (p WaitPrompt) Fingerprint() string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x00%s\x00%s", p.Kind, p.Question, p.Gate)
@@ -58,35 +52,6 @@ func (p WaitPrompt) Fingerprint() string {
 		fmt.Fprintf(h, "\x00%s\x00%s", c.ID, c.Label)
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))[:16]
-}
-
-// Keys returns the bytes that give this answer on this prompt. A
-// sensitive or permission prompt has no keys: the caller must open the
-// terminal instead, so there is no path that types a credential or
-// grants a permission from the chat.
-func (p WaitPrompt) Keys(choiceID, text string) ([]byte, error) {
-	if p.Sensitive || p.Kind == WaitKindSignIn {
-		return nil, fmt.Errorf("a sign-in is needed; answer it at the terminal")
-	}
-	if p.Permission || p.Kind == WaitKindPermission {
-		return nil, fmt.Errorf("a permission question is answered at the terminal")
-	}
-	switch p.Kind {
-	case WaitKindChoice, WaitKindYesNo:
-		for _, c := range p.Choices {
-			if c.ID == choiceID {
-				return []byte(c.Keys), nil
-			}
-		}
-		return nil, fmt.Errorf("that choice is no longer offered")
-	case WaitKindFree:
-		text = strings.TrimSpace(text)
-		if text == "" || len(text) > 1024 || strings.ContainsRune(text, 0) {
-			return nil, fmt.Errorf("enter an answer of up to 1024 bytes")
-		}
-		return []byte(TextFrame(text)), nil
-	}
-	return nil, fmt.Errorf("nothing to answer")
 }
 
 // IsComposerScreen reports whether the bottom of the screen is an idle
@@ -149,9 +114,14 @@ func waitRows(tail string) []string {
 	return rows[start:]
 }
 
+var secretWait = regexp.MustCompile(`(?i)\b(password|passphrase|token|pin|otp|2fa|authentication code|secret key|paste your key|api[ _-]?key)\b`)
+
 func sensitiveWaitRow(row string) bool {
+	if secretWait.MatchString(row) {
+		return true
+	}
 	low := strings.ToLower(row)
-	for _, w := range []string{"password:", "api key:", "enter your api key", "enter the code", "enter code:", "one-time code", "verification code", "paste code"} {
+	for _, w := range []string{"enter the code", "enter code:", "one-time code", "verification code", "paste code"} {
 		if strings.Contains(low, w) {
 			return true
 		}
@@ -161,7 +131,7 @@ func sensitiveWaitRow(row string) bool {
 
 // ParseWait recognises a prompt at the bottom of a screen. The caller
 // owns stillness (a few seconds unchanged, via WaitScreenKey): parsing
-// a moving screen would answer half-drawn questions. Trust and nag
+// a moving screen would surface half-drawn questions. Trust and nag
 // gates are not waits — the trust tap and the gate broker already clear
 // them, and surfacing them again would offer a second answer to a
 // question that is already handled.
@@ -175,13 +145,13 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 	case GateTrust, GateNag:
 		return WaitPrompt{}, false
 	case GateDeviceCode, GateAPIKey, GateBrowserOAuth, GateHuman:
-		return WaitPrompt{Kind: WaitKindSignIn, Gate: gate.Kind, Sensitive: true, Selected: -1}, true
+		return WaitPrompt{Kind: WaitKindSignIn, Gate: gate.Kind, Sensitive: true}, true
 	}
 	// A credential field at the bottom is a sign-in even when no gate
 	// signature matched it ("Password:" alone classifies as no gate).
 	for _, row := range rows[max(0, len(rows)-3):] {
 		if sensitiveWaitRow(row) {
-			return WaitPrompt{Kind: WaitKindSignIn, Gate: gate.Kind, Sensitive: true, Selected: -1}, true
+			return WaitPrompt{Kind: WaitKindSignIn, Gate: gate.Kind, Sensitive: true}, true
 		}
 	}
 	// Claude Code's Bash dialog uses the same words as a normal yes/no
@@ -201,18 +171,18 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 			(!hasFooter && !formOptionRow.MatchString(last)) {
 			return WaitPrompt{}, false
 		}
-		return WaitPrompt{Kind: WaitKindPermission, Gate: GateApproval, Permission: true, Question: rows[i], Selected: -1}, true
+		return WaitPrompt{Kind: WaitKindPermission, Gate: GateApproval, Permission: true, Question: rows[i]}, true
 	}
 	if gate.Kind == GateApproval {
-		p := WaitPrompt{Kind: WaitKindPermission, Gate: gate.Kind, Permission: true, Selected: -1}
-		p.Question, p.Choices, p.Selected = parseWaitChoices(rows)
+		p := WaitPrompt{Kind: WaitKindPermission, Gate: gate.Kind, Permission: true}
+		p.Question, p.Choices = parseWaitChoices(rows)
 		if p.Question == "" {
 			p.Question = "A permission question is waiting"
 		}
 		return p, true
 	}
 	if looksLikeQuestionForm(tail) {
-		question, choices, selected := parseWaitChoices(rows)
+		question, choices := parseWaitChoices(rows)
 		if len(choices) >= 2 {
 			kind := WaitKindChoice
 			yesNo := true
@@ -228,7 +198,7 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 			if question == "" {
 				question = "Choose an option"
 			}
-			return WaitPrompt{Kind: kind, Question: question, Choices: choices, Selected: selected}, true
+			return WaitPrompt{Kind: kind, Question: question, Choices: choices}, true
 		}
 	}
 	// An inline (y/n) tag on the last rows.
@@ -238,10 +208,7 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 			if q == "" && i > 0 {
 				q = rows[i-1]
 			}
-			return WaitPrompt{Kind: WaitKindYesNo, Question: q, Selected: -1, Choices: []WaitChoice{
-				{ID: "yes", Label: "Yes", Keys: "y"},
-				{ID: "no", Label: "No", Keys: "n"},
-			}}, true
+			return WaitPrompt{Kind: WaitKindYesNo, Question: q}, true
 		}
 	}
 	if p, ok := parseWaitFree(rows); ok {
@@ -253,15 +220,9 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 // parseWaitChoices extracts the question and the numbered or bulleted
 // choices from clean bottom rows. Choices count only at the bottom:
 // an option block with a composer or fresh prose below it is quoted
-// text, not a live prompt, and gets no keys.
-func parseWaitChoices(rows []string) (question string, choices []WaitChoice, selected int) {
-	selected = -1
+// text, not a live prompt, and is ignored.
+func parseWaitChoices(rows []string) (question string, choices []WaitChoice) {
 	first := -1
-	type opt struct {
-		id, label, keys string
-	}
-	var opts []opt
-	numbered := true
 	for i, row := range rows {
 		text := ScreenText(row)
 		if !formOptionRow.MatchString(text) {
@@ -273,61 +234,34 @@ func parseWaitChoices(rows []string) (question string, choices []WaitChoice, sel
 			if first < 0 {
 				first = i
 			}
-			opts = append(opts, opt{id: m[1], label: strings.TrimSpace(m[2]), keys: m[1] + "\r"})
+			choices = append(choices, WaitChoice{ID: m[1], Label: strings.TrimSpace(m[2])})
 		} else if m := waitBullet.FindStringSubmatch(body); m != nil {
-			numbered = false
+
 			if first < 0 {
 				first = i
 			}
-			opts = append(opts, opt{label: strings.TrimSpace(m[1])})
-		} else {
-			continue
-		}
-		if formCursorRow.MatchString(text) {
-			selected = len(opts) - 1
+			choices = append(choices, WaitChoice{ID: fmt.Sprint(len(choices) + 1), Label: strings.TrimSpace(m[1])})
 		}
 	}
-	if len(opts) < 2 || first < 0 {
-		return "", nil, -1
+	if len(choices) < 2 || first < 0 {
+		return "", nil
 	}
 	// The block must touch the bottom: at most a short footer below it,
 	// and never a composer — a composer below means the agent moved on.
-	below := rows[first+len(opts):]
+	below := rows[first+len(choices):]
 	if len(below) > 2 {
-		return "", nil, -1
+		return "", nil
 	}
 	for _, row := range below {
 		if isComposerReadyRow(strings.ToLower(row)) || !waitFooter.MatchString(row) {
-			return "", nil, -1
+			return "", nil
 		}
-	}
-	if !numbered {
-		// Bullets are chosen by moving from the cursor, not by number.
-		sel := selected
-		if sel < 0 {
-			sel = 0
-		}
-		for i := range opts {
-			opts[i].id = fmt.Sprint(i + 1)
-			switch {
-			case i == sel:
-				opts[i].keys = "\r"
-			case i > sel:
-				opts[i].keys = strings.Repeat("\x1b[B", i-sel) + "\r"
-			default:
-				opts[i].keys = strings.Repeat("\x1b[A", sel-i) + "\r"
-			}
-		}
-	}
-	choices = make([]WaitChoice, len(opts))
-	for i, o := range opts {
-		choices[i] = WaitChoice{ID: o.id, Label: o.label, Keys: o.keys}
 	}
 	qrows := rows[:first]
 	if len(qrows) > 3 {
 		qrows = qrows[len(qrows)-3:]
 	}
-	return strings.Join(qrows, " "), choices, selected
+	return strings.Join(qrows, " "), choices
 }
 
 // parseWaitFree recognises a free-text question: a question at the
@@ -337,15 +271,15 @@ func parseWaitFree(rows []string) (WaitPrompt, bool) {
 	last := rows[len(rows)-1]
 	// A credential field was already handled as a sign-in above.
 	if strings.HasSuffix(last, "?") && len(last) >= 4 {
-		return WaitPrompt{Kind: WaitKindFree, Question: last, Selected: -1}, true
+		return WaitPrompt{Kind: WaitKindFree, Question: last}, true
 	}
 	if strings.HasSuffix(last, ":") && len(last) >= 4 && len(last) <= 120 {
-		return WaitPrompt{Kind: WaitKindFree, Question: last, Selected: -1}, true
+		return WaitPrompt{Kind: WaitKindFree, Question: last}, true
 	}
 	if waitInputRow.MatchString(last) {
 		for i := len(rows) - 2; i >= 0 && i >= len(rows)-4; i-- {
 			if strings.HasSuffix(rows[i], "?") || strings.HasSuffix(rows[i], ":") {
-				return WaitPrompt{Kind: WaitKindFree, Question: rows[i], Selected: -1}, true
+				return WaitPrompt{Kind: WaitKindFree, Question: rows[i]}, true
 			}
 		}
 	}

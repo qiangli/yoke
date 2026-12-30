@@ -268,7 +268,7 @@
       }
       if (!alertPrimed) {
         alertPrimed = true;
-        if (mine?.wait_kind !== 'permission') return;
+        if (!mine?.wait_kind) return;
       }
       if (!mine) {
         if (alertShownID) { alertHost.hidden = true; alertHost.replaceChildren(); alertShownID = ''; }

@@ -24,9 +24,6 @@ func TestParseWaitRealScreens(t *testing.T) {
 		if !ok || p.Kind != WaitKindSignIn || !p.Sensitive || p.Question != "" || len(p.Choices) != 0 {
 			t.Errorf("%s: ParseWait = %+v ok=%v, want a bare sign-in with no question or choices", name, p, ok)
 		}
-		if _, err := p.Keys("1", ""); err == nil {
-			t.Errorf("%s: a sign-in offered answer keys", name)
-		}
 	}
 	// Trust is already cleared by the trust tap; it is not a wait.
 	if _, ok := ParseWait(" Accessing workspace:\n\n /tmp/x\n\n Quick safety check: Is this a project you created or one you trust?\n\n ❯ 1. Yes, I trust this folder\n   2. No, exit\n\n Enter to confirm · Esc to cancel"); ok {
@@ -37,18 +34,12 @@ func TestParseWaitRealScreens(t *testing.T) {
 	if !ok || p.Kind != WaitKindPermission || !p.Permission || !strings.Contains(p.Question, "run this command") {
 		t.Fatalf("approval: ParseWait = %+v ok=%v, want a permission wait with its question", p, ok)
 	}
-	if _, err := p.Keys("1", ""); err == nil {
-		t.Error("a permission question offered answer keys")
-	}
 }
 
 func TestParseWaitChoiceYesNoFree(t *testing.T) {
 	p, ok := ParseWait("Choose a model:\n❯ 1. Alpha\n  2. Beta\n  3. Gamma\n")
 	if !ok || p.Kind != WaitKindChoice || p.Question != "Choose a model:" || len(p.Choices) != 3 || p.Choices[1].Label != "Beta" {
 		t.Fatalf("choice: %+v ok=%v", p, ok)
-	}
-	if keys, err := p.Keys("2", ""); err != nil || string(keys) != "2\r" {
-		t.Errorf("choice keys = %q err=%v, want \"2\\r\"", keys, err)
 	}
 	p, ok = ParseWait("Do you want to proceed?\n❯ 1. Yes\n  2. No\n")
 	if !ok || p.Kind != WaitKindYesNo || len(p.Choices) != 2 {
@@ -58,26 +49,14 @@ func TestParseWaitChoiceYesNoFree(t *testing.T) {
 	if !ok || p.Kind != WaitKindYesNo || p.Question != "Continue with this plan?" {
 		t.Fatalf("inline yes/no: %+v ok=%v", p, ok)
 	}
-	if keys, _ := p.Keys("no", ""); string(keys) != "n" {
-		t.Errorf("inline no keys = %q, want \"n\"", keys)
-	}
 	p, ok = ParseWait("How should I name the new file?\n> ")
 	if !ok || p.Kind != WaitKindFree || p.Question != "How should I name the new file?" {
 		t.Fatalf("free: %+v ok=%v", p, ok)
 	}
-	if keys, err := p.Keys("", "notes.txt"); err != nil || !strings.HasSuffix(string(keys), "notes.txt \r\n") && string(keys) != "notes.txt\r\n" {
-		t.Errorf("free keys = %q err=%v", keys, err)
-	}
-	if _, err := p.Keys("", "  "); err == nil {
-		t.Error("an empty free answer was accepted")
-	}
-	// Bullet menus are answered by moving from the cursor.
+	// Bullet menus also have labels.
 	p, ok = ParseWait("Pick a theme:\n❯ - dark\n  - light\n")
 	if !ok || len(p.Choices) != 2 {
 		t.Fatalf("bullets: %+v ok=%v", p, ok)
-	}
-	if keys, _ := p.Keys("2", ""); string(keys) != "\x1b[B\r" {
-		t.Errorf("bullet keys = %q, want down+enter", keys)
 	}
 }
 
@@ -120,10 +99,18 @@ func TestWaitClaudeBashPermission(t *testing.T) {
 	if !ok || p.Kind != WaitKindPermission || !p.Permission || p.Question != "Do you want to proceed?" {
 		t.Fatalf("permission = %+v, ok=%v", p, ok)
 	}
-	if keys, err := p.Keys("1", ""); err == nil || len(keys) != 0 {
-		t.Fatal("permission must be terminal-only")
-	}
 	if _, ok := ParseWait(screen + "❯ ask anything\n? for shortcuts\n"); ok {
 		t.Fatal("old prompt above composer")
+	}
+}
+
+func TestWaitSecretsNeverFree(t *testing.T) {
+	for _, screen := range []string{
+		"Enter passphrase for key 'id_ed25519':", "Passphrase:", "Token:", "Enter your token:", "Enter PIN:",
+		"OTP:", "Enter your 2FA code:", "Authentication code:", "Secret key:", "Password for user:", "Paste your key here:", "Password",
+	} {
+		if p, ok := ParseWait(screen); ok && p.Kind != WaitKindSignIn {
+			t.Errorf("%q: kind=%s question=%q", screen, p.Kind, p.Question)
+		}
 	}
 }

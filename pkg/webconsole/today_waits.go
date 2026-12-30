@@ -15,19 +15,11 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpty"
-	"github.com/qiangli/yoke/pkg/ask"
-	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/room"
 )
 
-// A terminal wait is an agent stopped at its own screen prompt (VESNA-8,
-// today-chat A-190..A-194). It rides the one Needs you list and the one
-// answer endpoint: the board carries it as a needView with wait_kind set,
-// the chat alert announces it like any new question, and answering it
-// types through the same keyboard lease the terminal viewer uses. There
-// is no second store and no second prompt parser — agentpty.ParseWait
-// reads the screen, this file only watches stillness and types answers.
+// Terminal waits appear in Needs you and chat. Only the terminal accepts answers.
 
 var (
 	waitStillFor = 3 * time.Second
@@ -106,16 +98,14 @@ func waitAgentName(seat meet.TodaySeat) string {
 }
 
 // Both Needs reads apply the same terminal rights before exposing a
-// permission question, including its session key and light summary.
+// terminal wait, including its session key and light summary.
 func (s *server) visibleWaits(r *http.Request, now time.Time) []needView {
 	waits := s.terminalWaits(now)
 	visible := waits[:0]
 	for _, w := range waits {
-		if w.WaitKind == string(agentpty.WaitKindPermission) {
-			card, ok := meet.TodayWindow(w.SessionKey)
-			if !ok || !s.canWriteTerminal(r, card) {
-				continue
-			}
+		card, ok := meet.TodayWindow(w.SessionKey)
+		if !ok || !s.canWriteTerminal(r, card) {
+			continue
 		}
 		visible = append(visible, w)
 	}
@@ -167,7 +157,7 @@ func (s *server) terminalWaits(now time.Time) []needView {
 		if minutes == 1 {
 			word = "minute"
 		}
-		quietID := waitID(seat.SessionKey, "quiet-"+agentpty.WaitScreenKey(tail))
+		quietID := waitID(seat.SessionKey, fmt.Sprintf("quiet.%d", created.UnixNano()))
 		out = append(out, needView{
 			ID: quietID, Short: quietID[:min(8, len(quietID))],
 			Kind: "waiting", Title: fmt.Sprintf("%s has been quiet for %d %s; look at its terminal", name, minutes, word),
@@ -182,32 +172,20 @@ func (s *server) terminalWaits(now time.Time) []needView {
 }
 
 func waitNeedView(seat meet.TodaySeat, name string, p agentpty.WaitPrompt, created, now time.Time) needView {
-	fingerprint := p.Fingerprint()
-	// Repeating the same permission after a screen change is a new arrival.
-	// It has no chat answer, so its ID need not be a writable fingerprint.
-	if p.Kind == agentpty.WaitKindPermission {
-		fingerprint = fmt.Sprintf("%s.%d", fingerprint, created.UnixNano())
-	}
+	// Repeating the same question after a screen change is a new arrival.
+	fingerprint := fmt.Sprintf("%s.%d", p.Fingerprint(), created.UnixNano())
 	id := waitID(seat.SessionKey, fingerprint)
 	v := needView{
 		ID: id, Short: id[:min(8, len(id))],
 		Kind: "waiting", State: "open", Urgency: "high",
 		Created: created, AgeSeconds: int(now.Sub(created).Seconds()),
 		WaitKind: string(p.Kind), SessionKey: seat.SessionKey, WaitAgent: name,
-		Fingerprint: p.Fingerprint(),
 	}
-	switch p.Kind {
-	case agentpty.WaitKindSignIn:
+	if p.Sensitive || p.Kind == agentpty.WaitKindSignIn {
 		v.Title = name + " needs a sign-in"
-	case agentpty.WaitKindPermission:
+	} else {
 		v.Title = name + " waits for your answer"
 		v.NeedContext.Description = p.Question
-	default:
-		v.Title = name + " waits for your answer"
-		v.NeedContext.Description = p.Question
-		for _, c := range p.Choices {
-			v.Options = append(v.Options, ask.ApprovalOption{ID: c.ID, Name: c.Label})
-		}
 	}
 	return v
 }
@@ -218,40 +196,9 @@ func waitID(sessionKey, fingerprint string) string {
 	return "wait-" + sessionKey + "-" + fingerprint
 }
 
-func parseWaitID(id string) (sessionKey, fingerprint string, ok bool) {
-	rest, found := strings.CutPrefix(id, "wait-")
-	if !found || rest == "" {
-		return "", "", false
-	}
-	i := strings.LastIndex(rest, "-")
-	if i <= 0 || i == len(rest)-1 {
-		return "", "", false
-	}
-	return rest[:i], rest[i+1:], true
-}
-
-// waitTypeKeys types one answer through the terminal's own keyboard
-// lease — the route the Today viewer takes — and gives the lease back.
-// A seam so tests record the keys instead of holding a real terminal.
-var waitTypeKeys = func(card room.Card, keys []byte) error {
-	kb, err := chat.TakeKeyboard(card, viewerHolder)
-	if err != nil {
-		return err
-	}
-	if err := kb.WriteKeysUntil(keys, time.Now().Add(time.Second)); err != nil {
-		kb.Close()
-		return err
-	}
-	if err := kb.Release(); err != nil {
-		return kb.Close()
-	}
-	return nil
-}
-
 // canWriteTerminal is the terminal's own write check, reused unchanged:
 // a paired phone that may hold this terminal's keyboard, or the
-// signed-in local owner who may open it. Answering a wait creates no
-// new right.
+// signed-in local owner who may open it.
 func (s *server) canWriteTerminal(r *http.Request, card room.Card) bool {
 	if !terminalAccess(card).Control {
 		return false
@@ -260,48 +207,4 @@ func (s *server) canWriteTerminal(r *http.Request, card room.Card) bool {
 		return true
 	}
 	return s.localViewer(r, false)
-}
-
-// handleWaitAnswer types one answer to the prompt the person was shown.
-// The screen is read again first; a changed screen types nothing.
-func (s *server) handleWaitAnswer(w http.ResponseWriter, r *http.Request, id string, in needAnswerBody) {
-	sessionKey, fingerprint, ok := parseWaitID(id)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "no waiting prompt " + id})
-		return
-	}
-	if in.Verdict != ask.VerdictAllow {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "choose one of the answers, or answer at the terminal"})
-		return
-	}
-	card, found := meet.TodayWindow(sessionKey)
-	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "that agent is no longer running; check Team"})
-		return
-	}
-	if !s.canWriteTerminal(r, card) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "answer it at its terminal on your computer"})
-		return
-	}
-	tail, err := readWaitTail(card.LogPath)
-	if err != nil {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "the prompt changed; look at the terminal and answer there"})
-		return
-	}
-	p, showing := agentpty.ParseWait(tail)
-	if !showing || p.Fingerprint() != fingerprint {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "the prompt changed; look at the terminal and answer there"})
-		return
-	}
-	keys, err := p.Keys(strings.TrimSpace(in.Option), in.Text)
-	if err != nil {
-		// Sign-in and permission answers land here: nothing is typed.
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
-		return
-	}
-	if err := waitTypeKeys(card, keys); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "could not type the answer; check the terminal and answer there"})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": id, "answered": true})
 }

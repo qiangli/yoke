@@ -21,7 +21,7 @@ import (
 // waitFixture serves the two Needs reads with terminal waits in the
 // board, the way today_waits.go builds them, and records answers.
 type waitFixture struct {
-	phase  atomic.Int32 // 0 none, 1 choice, 2 yes/no, 3 free, 4 quiet, 5 sign-in, 6 permission, 7 choice read-only
+	phase  atomic.Int32 // 0 none, 1 choice, 2 yes/no, 3 free, 4 quiet, 5 sign-in, 6 permission, 7 repeated choice
 	reads  atomic.Int32
 	mu     sync.Mutex
 	posted []string
@@ -44,9 +44,14 @@ func waitAlertPrimed(t *testing.T, fx *waitFixture) {
 
 func (f *waitFixture) need() map[string]any {
 	base := map[string]any{"short": "wait0001", "kind": "waiting", "state": "open", "urgency": "high", "age_seconds": 5, "session_key": "key1"}
-	switch f.phase.Load() {
+	phase := f.phase.Load()
+	switch phase {
 	case 1, 7:
-		m := map[string]any{"id": "wait-key1-fp0001", "title": "Silas waits for your answer", "description": "Choose a model:", "wait_kind": "choice",
+		id := "wait-key1-fp0001.1"
+		if phase == 7 {
+			id = "wait-key1-fp0001.2"
+		}
+		m := map[string]any{"id": id, "title": "Silas waits for your answer", "description": "Choose a model:", "wait_kind": "choice",
 			"options": []any{map[string]any{"id": "1", "name": "Alpha"}, map[string]any{"id": "2", "name": "Beta"}}}
 		for k, v := range base {
 			m[k] = v
@@ -92,7 +97,7 @@ func (f *waitFixture) need() map[string]any {
 
 func (f *waitFixture) board() map[string]any {
 	if n := f.need(); n != nil {
-		return map[string]any{"needs_you": []any{n}, "can_answer": f.phase.Load() != 7}
+		return map[string]any{"needs_you": []any{n}, "can_answer": true}
 	}
 	return map[string]any{"needs_you": []any{}, "can_answer": true}
 }
@@ -149,7 +154,9 @@ func (f *waitFixture) answers() (paths, bodies []string) {
 	return append([]string(nil), f.posted...), append([]string(nil), f.bodies...)
 }
 
-func TestTodayWaitChoiceShowsAndAnswers(t *testing.T) {
+const onlyTerminal = `(() => { const a = document.querySelector('#today-chat-alert'); return a.querySelectorAll('button').length === 1 && a.querySelector('button').innerText === 'Open terminal' && !a.querySelector('input,textarea'); })()`
+
+func TestTodayWaitChoiceRepeats(t *testing.T) {
 	fx := &waitFixture{}
 	base, ctx, errs := todayDOMEnv(t, `<!doctype html><html><body><p>feed</p></body></html>`, fx.wrap)
 	if err := chromedp.Run(ctx,
@@ -167,7 +174,7 @@ func TestTodayWaitChoiceShowsAndAnswers(t *testing.T) {
 	var above bool
 	if err := chromedp.Run(ctx,
 		alertPoll(`(() => { const a = document.querySelector('#today-chat-alert'); return !!a && !a.hidden && a.innerText.includes('Silas waits for your answer') && a.innerText.includes('Choose a model:'); })()`),
-		alertPoll(`[...document.querySelectorAll('#today-chat-alert button')].some(b => b.innerText === 'Beta')`),
+		alertPoll(onlyTerminal),
 		chromedp.Evaluate(`Number(document.querySelector('#today-chat-alert')?.dataset.sounds || 0)`, &sounds),
 		chromedp.Evaluate(`(() => { const a = document.querySelector('#today-chat-alert')?.getBoundingClientRect(), i = document.querySelector('#today-chat-input')?.getBoundingClientRect(), c = document.querySelector('#today-chat-card')?.getBoundingClientRect(); return !!a && !!i && !!c && a.bottom <= i.top + 24 && a.left >= c.left && a.right <= c.right + 1; })()`, &above),
 	); err != nil {
@@ -179,15 +186,16 @@ func TestTodayWaitChoiceShowsAndAnswers(t *testing.T) {
 	if !above {
 		t.Errorf("wait line is not above the input inside the chat card at 390")
 	}
-	if err := chromedp.Run(ctx,
-		chromedp.Evaluate(`[...document.querySelectorAll('#today-chat-alert button')].find(b => b.innerText === 'Beta')?.click(); true`, nil),
-		alertPoll(`(() => { const a = document.querySelector('#today-chat-alert'); return !a || a.hidden || !a.innerText.includes('Choose a model:'); })()`),
-	); err != nil {
+	fx.phase.Store(0)
+	if err := chromedp.Run(ctx, alertPoll(`document.querySelector('#today-chat-alert').hidden`)); err != nil {
 		t.Fatal(err)
 	}
-	paths, bodies := fx.answers()
-	if len(paths) != 1 || !strings.HasPrefix(paths[0], "/api/sprint/needs/wait-key1-fp0001") || !strings.Contains(bodies[0], `"option":"2"`) {
-		t.Errorf("answers = %v %v, want one Beta answer for the shown prompt", paths, bodies)
+	fx.phase.Store(7)
+	if err := chromedp.Run(ctx, alertPoll(`document.querySelector('#today-chat-alert').innerText.includes('Choose a model:') && Number(document.querySelector('#today-chat-alert').dataset.sounds)===2`), alertPoll(onlyTerminal)); err != nil {
+		t.Fatal(err)
+	}
+	if paths, _ := fx.answers(); len(paths) != 0 {
+		t.Fatal(paths)
 	}
 	assertNoJSErrors(t, "wait choice", errs())
 }
@@ -210,6 +218,7 @@ func TestTodayWaitDesktopWidth(t *testing.T) {
 	var above bool
 	if err := chromedp.Run(ctx,
 		alertPoll(`(() => { const a = document.querySelector('#today-chat-alert'); return !!a && !a.hidden && a.innerText.includes('Choose a model:'); })()`),
+		alertPoll(onlyTerminal),
 		chromedp.Evaluate(`Number(document.querySelector('#today-chat-alert')?.dataset.sounds || 0)`, &sounds),
 		chromedp.Evaluate(`(() => { const a = document.querySelector('#today-chat-alert')?.getBoundingClientRect(), i = document.querySelector('#today-chat-input')?.getBoundingClientRect(), c = document.querySelector('#today-chat-card')?.getBoundingClientRect(); return !!a && !!i && !!c && a.bottom <= i.top + 24 && a.left >= c.left && a.right <= c.right + 1; })()`, &above),
 	); err != nil {
@@ -221,41 +230,24 @@ func TestTodayWaitDesktopWidth(t *testing.T) {
 	assertNoJSErrors(t, "wait desktop", errs())
 }
 
-// A-191: a yes/no prompt offers its two buttons; a free prompt offers
-// one text field whose words are sent as the answer.
 func TestTodayWaitYesNoAndFree(t *testing.T) {
-	fx := &waitFixture{}
-	base, ctx, errs := todayDOMEnv(t, `<!doctype html><html><body><p>feed</p></body></html>`, fx.wrap)
-	if err := chromedp.Run(ctx,
-		chromedp.EmulateViewport(390, 844),
-		chromedp.Navigate(base+"/today/"),
-		alertPoll(`!!document.querySelector('#today-chat-input')`),
-		chromedp.Evaluate(`window.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); document.querySelector('#today-chat-input')?.focus(); true`, nil),
-	); err != nil {
-		t.Fatal(err)
+	for _, width := range []int64{390, 1200} {
+		fx := &waitFixture{}
+		fx.phase.Store(2)
+		base, ctx, errs := todayDOMEnv(t, "<html></html>", fx.wrap)
+		if err := chromedp.Run(ctx, chromedp.EmulateViewport(width, 844), chromedp.Navigate(base+"/today/"),
+			alertPoll(`document.querySelector('#today-chat-alert')?.innerText.includes('Continue with this plan?')`), alertPoll(onlyTerminal)); err != nil {
+			t.Fatal(err)
+		}
+		fx.phase.Store(3)
+		if err := chromedp.Run(ctx, alertPoll(`document.querySelector('#today-chat-alert')?.innerText.includes('How should I name the new file?')`), alertPoll(onlyTerminal)); err != nil {
+			t.Fatal(err)
+		}
+		if paths, _ := fx.answers(); len(paths) != 0 {
+			t.Fatal(paths)
+		}
+		assertNoJSErrors(t, "wait yes/no and free", errs())
 	}
-	waitAlertPrimed(t, fx)
-	fx.phase.Store(2)
-	if err := chromedp.Run(ctx,
-		alertPoll(`(() => { const a = document.querySelector('#today-chat-alert'); return !!a && !a.hidden && a.innerText.includes('Continue with this plan?'); })()`),
-		chromedp.Evaluate(`[...document.querySelectorAll('#today-chat-alert button')].find(b => b.innerText === 'Yes')?.click(); true`, nil),
-		alertPoll(`(() => { const a = document.querySelector('#today-chat-alert'); return !a || a.hidden; })()`),
-	); err != nil {
-		t.Fatal(err)
-	}
-	fx.phase.Store(3)
-	if err := chromedp.Run(ctx,
-		alertPoll(`(() => { const a = document.querySelector('#today-chat-alert'); return !!a && !a.hidden && a.innerText.includes('How should I name the new file?') && !!a.querySelector('input[type=text]'); })()`),
-		chromedp.Evaluate(`(() => { const i = document.querySelector('#today-chat-alert input[type=text]'); i.value = 'notes.txt'; [...document.querySelectorAll('#today-chat-alert button')].find(b => b.innerText === 'Send')?.click(); return true; })()`, nil),
-		alertPoll(`(() => { const a = document.querySelector('#today-chat-alert'); return !a || a.hidden; })()`),
-	); err != nil {
-		t.Fatal(err)
-	}
-	paths, bodies := fx.answers()
-	if len(paths) != 2 || !strings.Contains(bodies[0], `"option":"1"`) || !strings.Contains(bodies[1], `"text":"notes.txt"`) {
-		t.Errorf("answers = %v %v, want a Yes answer then the typed file name", paths, bodies)
-	}
-	assertNoJSErrors(t, "wait yes/no and free", errs())
 }
 
 // A-193: a long quiet shows no guessed question — one Open terminal
@@ -289,10 +281,6 @@ func TestTodayWaitQuietOpensTerminal(t *testing.T) {
 	assertNoJSErrors(t, "wait quiet", errs())
 }
 
-// A-194 in the page: a sign-in and a permission question get no answer
-// buttons (only the terminal), and a reader who may not answer gets
-// no buttons at all. (Server-side refusal and quoted screens are in
-// TestTodayWaitAnswerRechecksScreen and the agentpty wait tests.)
 func TestTodayWaitSafetyNoSecretsNoPermissionButtons(t *testing.T) {
 	fx := &waitFixture{}
 	base, ctx, errs := todayDOMEnv(t, `<!doctype html><html><body><p>feed</p></body></html>`, fx.wrap)
@@ -316,13 +304,6 @@ func TestTodayWaitSafetyNoSecretsNoPermissionButtons(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		alertPoll(`(() => { const a = document.querySelector('#today-chat-alert'); return !!a && !a.hidden && a.innerText.includes('Do you want to run this command?'); })()`),
 		alertPoll(`(() => { const a = document.querySelector('#today-chat-alert'); const btns = [...a.querySelectorAll('button')].map(b => b.innerText); return btns.length === 1 && btns[0] === 'Open terminal'; })()`),
-	); err != nil {
-		t.Fatal(err)
-	}
-	fx.phase.Store(7)
-	if err := chromedp.Run(ctx,
-		alertPoll(`(() => { const a = document.querySelector('#today-chat-alert'); return !!a && !a.hidden && a.innerText.includes('Choose a model:') && a.innerText.includes('Alpha'); })()`),
-		alertPoll(`document.querySelectorAll('#today-chat-alert .acts button').length === 0`),
 	); err != nil {
 		t.Fatal(err)
 	}

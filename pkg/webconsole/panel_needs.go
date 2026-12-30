@@ -163,12 +163,10 @@ type needView struct {
 	Deadline   time.Time            `json:"deadline,omitzero"`
 	AgeSeconds int                  `json:"age_seconds"`
 	// A terminal wait (today_waits.go) rides this same view: WaitKind names
-	// its shape, SessionKey addresses its terminal, and Fingerprint is the
-	// prompt that was shown. Empty for an ordinary request.
-	WaitKind    string `json:"wait_kind,omitempty"`
-	SessionKey  string `json:"session_key,omitempty"`
-	WaitAgent   string `json:"wait_agent,omitempty"`
-	Fingerprint string `json:"fingerprint,omitempty"`
+	// its shape, SessionKey addresses its terminal. Empty for an ordinary request.
+	WaitKind   string `json:"wait_kind,omitempty"`
+	SessionKey string `json:"session_key,omitempty"`
+	WaitAgent  string `json:"wait_agent,omitempty"`
 	ask.NeedContext
 }
 
@@ -283,8 +281,6 @@ type needAnswerBody struct {
 	Verdict string `json:"verdict"` // allow | deny
 	Option  string `json:"option,omitempty"`
 	Reason  string `json:"reason,omitempty"`
-	// Text is a free-text terminal answer; Reason never reaches a terminal.
-	Text string `json:"text,omitempty"`
 }
 
 // handleNeedAnswer is one of the board's two writes: the human answers one
@@ -297,14 +293,14 @@ func (s *server) handleNeedAnswer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": why})
 		return
 	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if strings.HasPrefix(id, "wait-") {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "Open terminal to answer this prompt."})
+		return
+	}
 	var in needAnswerBody
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "malformed request"})
-		return
-	}
-	id := strings.TrimSpace(r.PathValue("id"))
-	if _, _, isWait := parseWaitID(id); isWait {
-		s.handleWaitAnswer(w, r, id, in)
 		return
 	}
 	if in.Verdict != ask.VerdictAllow && in.Verdict != ask.VerdictDeny {
