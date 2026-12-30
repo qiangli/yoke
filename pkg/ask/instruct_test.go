@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/ctty"
 )
@@ -86,6 +87,11 @@ func TestInstructionWithAKeyIsWithheld(t *testing.T) {
 		"dop_v1_" + strings.Repeat("0a1b", 16),
 		"ghp_" + strings.Repeat("a1B2", 9),
 		"sk-ant-api03-" + strings.Repeat("Zz9", 12),
+		"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+		"q83vEjRWeJq83vEjRWeJ+/8rQ2Zz==",
+		"aB3dE5gH7jK9mN1pQ3sT",
+		"k3j9x2m4.q8w7e6r5.t1y2u3i4",
+		"ab12cd34-ef56gh78-ij90kl12-mn34op56",
 	} {
 		err := instructed("use " + key + " please")
 		if !errors.Is(err, errInstructionHasKey) || strings.Contains(err.Error(), key) {
@@ -95,12 +101,43 @@ func TestInstructionWithAKeyIsWithheld(t *testing.T) {
 	for _, text := range []string{
 		howTo,
 		"See https://cloud.digitalocean.com/account/api/tokens and take registry read",
+		"Open the folder /Users/me/Documents/registry-keys-2026/readme.txt and look there",
+		"It is the setting DigitalOceanRegistryReadToken in release-settings-production-2026.yaml",
+		"Schau im Schlüsselbund nach, 请在浏览器里自己创建",
 		"It is in the vault as do/orbit/agent-2026, item 6f1c2a34-9b1e-4c55-8a11-0d3f5e7a9b10",
 	} {
 		var ie *InstructionError
 		if err := instructed(text); !errors.As(err, &ie) || ie.Text != text {
 			t.Errorf("%q was refused: %v", text, err)
 		}
+	}
+}
+
+func TestInstructionTooLong(t *testing.T) {
+	var ie *InstructionError
+	if err := instructed(strings.Repeat("word ", 400)); !errors.As(err, &ie) {
+		t.Fatal(err)
+	}
+	if err := instructed(strings.Repeat("word ", 401)); err == nil || errors.As(err, &ie) || len(err.Error()) > 200 {
+		t.Fatalf("too long was not refused: %v", err)
+	}
+}
+
+// The file transport has no listener that could notice a late answer itself.
+func TestLateInstructionIsRefused(t *testing.T) {
+	isolate(t)
+	t.Setenv(NoSocketEnv, "1")
+	r := newTestRequest(t, offered, func(r *Request) { r.Expires = time.Now().Add(-time.Second) })
+	l, err := listen(requestDir(r.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := Instruct(r, howTo); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("a late instruction was accepted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(requestDir(r.ID), answerFile)); !os.IsNotExist(err) {
+		t.Fatalf("a late instruction left a file: %v", err)
 	}
 }
 
