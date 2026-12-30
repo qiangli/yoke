@@ -237,6 +237,9 @@ func TestGatewayPollGoesOnAfterABadTask(t *testing.T) {
 	pc := &pollClient{taskClient: c, events: map[string]Event{
 		"bad": gatewayEvent(t, "ev-1", "bad", "key-1", "run"), "good": gatewayEvent(t, "ev-2", "good", "key-2", "run"),
 	}}
+	for task, ev := range pc.events {
+		pc.events[task] = stampedEvent(t, ev, "owner@example.test")
+	}
 	g := newOwnerGatewayTestConductor(pc, t.TempDir())
 	var runs atomic.Int32
 	g.execute = func(_ context.Context, d gatewayDirective) (string, int, bool) {

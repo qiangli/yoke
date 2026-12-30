@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -104,6 +105,56 @@ func gatewayEvent(t *testing.T, id, task, key, verb string) Event {
 		t.Fatal(err)
 	}
 	return Event{ID: id, Kind: "directive", Detail: b}
+}
+
+// stampedEvent gives ev the author and event ID the gateway writes.
+func stampedEvent(t *testing.T, ev Event, author string) Event {
+	t.Helper()
+	var d gatewayDirective
+	if err := json.Unmarshal(ev.Detail, &d); err != nil {
+		t.Fatal(err)
+	}
+	ev.Author, ev.ID = author, gatewayStampID(author, d.IdempotencyKey)
+	return ev
+}
+
+// The task feed holds what any client with write access put there. The poll
+// takes a run and its approval only with the gateway's own stamp.
+func TestGatewayPollTakesOnlyStampedDirectives(t *testing.T) {
+	isolateGateway(t)
+	gatewayApprovalWait = 5 * time.Second
+	const owner = "owner@example.test"
+	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}, tasks: []TaskSummary{{ID: "task", Owner: owner}}}
+	g := newOwnerGatewayTestConductor(c, t.TempDir())
+	var runs atomic.Int32
+	g.execute = func(context.Context, gatewayDirective) (string, int, bool) { runs.Add(1); return "ok", 0, true }
+	poll := func(ev Event) {
+		t.Helper()
+		c.eventsByCursor = map[string]EventsResponse{"": {Events: []Event{ev}}}
+		if err := g.poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	written := gatewayEvent(t, uuid.NewString(), "task", "written", "run")
+	written.Author = owner
+	poll(written)
+	g.wg.Wait()
+	if _, err := readGatewayRecord(gatewayRecordPath(g.dir, "written")); err == nil || runs.Load() != 0 {
+		t.Fatalf("a run without the gateway's stamp was taken (runs %d)", runs.Load())
+	}
+
+	id, digest := gatewayGatedRun(t, g, c, "task", "key", []string{"cp", "a", "b"})
+	yes := gatewayApproveEvent(t, uuid.NewString(), "task", "yes", sessionHostName(), id, digest, "approve", owner)
+	poll(yes)
+	if _, decided := ask.LoadDecision(id); decided {
+		t.Fatal("an approval without the gateway's stamp was accepted")
+	}
+	poll(stampedEvent(t, yes, owner))
+	g.wg.Wait()
+	if runs.Load() != 1 {
+		t.Fatalf("the owner's own approval ran the command %d times, want 1", runs.Load())
+	}
 }
 
 func waitGatewayState(t *testing.T, g *gatewayConductor, key, want string) {
@@ -823,6 +874,7 @@ func TestGatewayResultPostContinues(t *testing.T) {
 			t.Setenv("BASHY_GATEWAY_RESULT_BYTES", "256")
 			ctx := context.Background()
 			next := drainReq("next", "second", "ls")
+			next.Event = stampedEvent(t, next.Event, "owner@example.test")
 			c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{eventsByCursor: map[string]EventsResponse{"": {Events: []Event{next.Event}}}}, tasks: []TaskSummary{{ID: "next"}}, failTask: "stuck"}
 			g := newOwnerGatewayTestConductor(c, t.TempDir())
 			g.execute = func(context.Context, gatewayDirective) (string, int, bool) {

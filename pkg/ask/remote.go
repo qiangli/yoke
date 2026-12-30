@@ -141,6 +141,9 @@ func applyRemote(d RemoteDirective, pol RemotePolicy) (Request, Decision, error)
 		room.Record(room.EventApproval, d.By, approvalTarget(r), RemoteRejected, "would refuse remote approval: "+msg)
 		return Request{}, Decision{}, errors.New(msg)
 	}
+	if r.Approval.Source == SourceGateway && pol.GatewayTask != r.Approval.Session {
+		return Request{}, Decision{}, errors.New("a gateway request is answered on this machine or in the owner's chat for its own task, not through a repo session")
+	}
 	if !strings.EqualFold(d.Token, r.Approval.Token) {
 		return Request{}, Decision{}, fmt.Errorf("token %s does not match approval %s — the plan changed", d.Token, shortID(r.ID))
 	}

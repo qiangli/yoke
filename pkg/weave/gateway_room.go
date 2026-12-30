@@ -1,6 +1,7 @@
 package weave
 
 import (
+	"encoding/json"
 	"github.com/google/uuid"
 )
 
@@ -27,8 +28,22 @@ func authenticGatewayDirective(ev Event, d gatewayDirective) bool {
 	if ev.Author == "" || d.IdempotencyKey == "" {
 		return false
 	}
-	id := uuid.NewSHA1(uuid.NameSpaceURL, []byte("cloudbox:mcp:directive:"+ev.Author+":"+d.IdempotencyKey))
-	return ev.ID == id.String() && GatewayTaskMatchesMember(ev.Author, d.IdempotencyKey, d.TaskID)
+	return ev.ID == gatewayStampID(ev.Author, d.IdempotencyKey) && GatewayTaskMatchesMember(ev.Author, d.IdempotencyKey, d.TaskID)
+}
+
+func gatewayStampID(author, key string) string {
+	return uuid.NewSHA1(uuid.NameSpaceURL, []byte("cloudbox:mcp:directive:"+author+":"+key)).String()
+}
+
+// gatewayStamped reports whether the gateway itself wrote ev. A follow-up
+// (approve, cancel, say) has its own key on another request's task, so only
+// the event ID is compared here.
+func gatewayStamped(ev Event) bool {
+	var d struct {
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	return json.Unmarshal(ev.Detail, &d) == nil && ev.Author != "" && d.IdempotencyKey != "" &&
+		ev.ID == gatewayStampID(ev.Author, d.IdempotencyKey)
 }
 
 // GatewayTaskMatchesMember verifies the gateway's caller-bound task ID.
