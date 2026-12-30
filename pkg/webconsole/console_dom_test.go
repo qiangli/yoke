@@ -2316,7 +2316,7 @@ func TestTodayPhonePanel(t *testing.T) {
 		t.Fatal("opened a pass")
 	}
 	var reason string
-	if err := chromedp.Run(ctx, chromedp.Click("#pair-btn", chromedp.ByQuery), chromedp.Poll(`document.querySelector(".pair-qr")!==null||document.querySelector("#pair-panel").innerText.length>0&&!document.querySelector("#pair-panel").innerText.includes("Minting")`, nil), chromedp.Evaluate(`document.querySelector(".pair-qr")?"":document.querySelector("#pair-panel").innerText`, &reason)); err != nil || reason != "" {
+	if err := chromedp.Run(ctx, clickStill("#pair-btn"), chromedp.Poll(`document.querySelector(".pair-qr")!==null||document.querySelector("#pair-panel").innerText.length>0&&!document.querySelector("#pair-panel").innerText.includes("Minting")`, nil), chromedp.Evaluate(`document.querySelector(".pair-qr")?"":document.querySelector("#pair-panel").innerText`, &reason)); err != nil || reason != "" {
 		t.Fatal(err, reason, errs())
 	}
 	if err := chromedp.Run(ctx, chromedp.WaitVisible(".pair-qr", chromedp.ByQuery)); err != nil {

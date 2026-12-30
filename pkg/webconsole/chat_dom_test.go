@@ -99,10 +99,10 @@ func TestChatUIStatesAndDraft(t *testing.T) {
 		chromedp.Evaluate(`document.querySelectorAll('#today-chat-state').length`, &stateCount),
 		chromedp.Evaluate(`!document.querySelector('#today-chat-retry').hidden`, &retryVisible),
 		chromedp.SendKeys(`#today-chat-input`, "keep this draft", chromedp.ByQuery),
-		chromedp.Click(`#today-chat-send`, chromedp.ByQuery),
+		clickStill(`#today-chat-send`),
 		chromedp.Sleep(250*time.Millisecond),
 		chromedp.Value(`#today-chat-input`, &draftAfterFail, chromedp.ByQuery),
-		chromedp.Click(`#today-chat-retry`, chromedp.ByQuery),
+		clickStill(`#today-chat-retry`),
 		chromedp.Sleep(250*time.Millisecond),
 	); err != nil {
 		t.Fatal(err)
