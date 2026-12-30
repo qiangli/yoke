@@ -233,18 +233,18 @@ func (s *server) consoleGate(next http.Handler) http.Handler {
 }
 
 // publicCloudPrincipal is the principal a verified relationship stamp
-// proves on a public mount: the vouched account, else its visitor
-// pseudonym. An absent or disagreeing identity proves nothing.
+// proves on a public mount: the stamped account, else its visitor
+// pseudonym. The name comes from the stamp only: the relationship
+// signature covers Remote-User (coopauth.VerifyRelationship signs
+// "v2\n…\n<Remote-User>\n<prefix>\n<ts>") and outpost sets Remote-Email
+// to that same value when it stamps (it deletes inbound copies first),
+// but Remote-Email itself is never signed — a copy a visitor supplies
+// beside the stamp proves nothing and is ignored here. cloudPrincipal
+// on the login-required rung can afford to compare the two because it
+// first asks IdentityOf().Authenticated(), i.e. the identity signature
+// has also verified; this rung has only the relationship stamp.
 func publicCloudPrincipal(r *http.Request, rel coopauth.Relationship) string {
-	user := strings.TrimSpace(r.Header.Get(coopauth.HdrRemoteUser))
-	email := strings.TrimSpace(r.Header.Get(coopauth.HdrRemoteEmail))
-	if user != "" && email != "" && !strings.EqualFold(user, email) {
-		return ""
-	}
-	if user == "" {
-		user = email
-	}
-	if user != "" {
+	if user := strings.TrimSpace(r.Header.Get(coopauth.HdrRemoteUser)); user != "" {
 		return "cloud:" + strings.ToLower(user)
 	}
 	if rel.Visitor != "" {
@@ -253,10 +253,34 @@ func publicCloudPrincipal(r *http.Request, rel coopauth.Relationship) string {
 	return ""
 }
 
+// hasProxySign reports whether the request carries any sign that a proxy
+// or tunnel handled it before this hop: a forwarded header, a Via, or a
+// CDN/tunnel vendor header. Header names are matched case-insensitively
+// and by family, so a vendor header nobody listed still counts.
+func hasProxySign(r *http.Request) bool {
+	for name := range r.Header {
+		switch n := strings.ToLower(name); {
+		case n == "forwarded" || n == "via" || n == "x-real-ip",
+			strings.HasPrefix(n, "forwarded-"),
+			strings.HasPrefix(n, "x-forwarded-"),
+			strings.HasPrefix(n, "x-original-"),
+			strings.HasPrefix(n, "cf-"),
+			strings.HasPrefix(n, "tailscale-"),
+			strings.HasPrefix(n, "x-tailscale-"),
+			n == "x-client-ip" || n == "true-client-ip" || n == "x-cluster-client-ip",
+			n == "fastly-client-ip" || n == "x-proxyuser-ip":
+			return true
+		}
+	}
+	return false
+}
+
 // publicLocalPrincipal is the principal a local request to a public mount
 // proves without the cloud: an operator session, else the ungated loopback
 // owner. A paired device proves nothing extra here; it stays anonymous on
-// a public mount, exactly as a stranger does.
+// a public mount, exactly as a stranger does. The loopback owner holds
+// only when the request carries no sign of a proxy at all: other tunnels
+// also connect from 127.0.0.1, and a stranger behind one is not the owner.
 func (s *server) publicLocalPrincipal(r *http.Request) string {
 	if s.sessions != nil {
 		if c, err := r.Cookie(sessionCookie); err == nil {
@@ -268,7 +292,7 @@ func (s *server) publicLocalPrincipal(r *http.Request) string {
 			}
 		}
 	}
-	if !s.requireLogin && coopauth.IsLoopbackAddr(r.RemoteAddr) {
+	if !s.requireLogin && !hasProxySign(r) && coopauth.IsLoopbackAddr(r.RemoteAddr) {
 		return osPrincipal(currentOSUser())
 	}
 	return ""
