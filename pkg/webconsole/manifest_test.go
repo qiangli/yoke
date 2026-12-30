@@ -103,7 +103,7 @@ func TestTodayManifestScopedBehindPrefix(t *testing.T) {
 }
 
 // The direct page links the same manifest path and registers the same
-// narrowed worker the relayed page does — A-185's "both" is pinned on this
+// narrowed worker the relayed page does — A-189's "both" is pinned on this
 // side too, not just the relay (Zephyr round-2 non-blocking note). The link
 // also carries crossorigin="use-credentials" (Rilke round-2, point 1):
 // without it a signed-in-only place answers the manifest fetch with the
@@ -179,7 +179,7 @@ func TestTodayOfflinePageServed(t *testing.T) {
 
 // Both the direct page and the relayed one link the same manifest, with the
 // same crossorigin="use-credentials", and theme colour; the relay keeps the
-// house identity (A-83/A-183 together).
+// house identity (A-83/A-187 together).
 func TestTodayRelayedManifestLink(t *testing.T) {
 	page := todayMarkPage(t, true)
 	if !strings.Contains(page, `<link rel="manifest" href="today.webmanifest" crossorigin="use-credentials">`) || !strings.Contains(page, `<meta name="theme-color" content="#6141e8">`) {
@@ -213,7 +213,7 @@ func TestTodayRelayedManifestScoped(t *testing.T) {
 
 // The relayed page registers the same offline worker the direct page does,
 // scoped to its own true path (location.pathname), never "./" or "/" —
-// so an app installed from the relay also gets the offline fallback A-185
+// so an app installed from the relay also gets the offline fallback A-189
 // promises, and never one that could control Sprint, Team or the launcher.
 func TestTodayRelayedServiceWorkerRegistered(t *testing.T) {
 	page := todayMarkPage(t, true)
