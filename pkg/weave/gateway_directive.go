@@ -47,8 +47,9 @@ type gatewayDirective struct {
 		// Tool names the typed gateway tool a run stands for (atlas.TypedTools).
 		// It selects that tool's effects and gate in place of the verb's, and
 		// is honoured only when argv is exactly the tool's own command line.
-		Tool  string             `json:"tool"`
-		Today *meet.TodayRequest `json:"today,omitempty"`
+		Tool   string              `json:"tool"`
+		Today  *meet.TodayRequest  `json:"today,omitempty"`
+		Answer *TodayAnswerRequest `json:"answer,omitempty"`
 		// Client is the calling client's name (the OAuth client of a vendor
 		// chat UI). Attribution for the shape ledger, never an identity.
 		Client     string `json:"client"`
@@ -495,6 +496,9 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 	}
 	if d.Args.Tool == "today_chat" {
 		return g.todayChat(ctx, ev, d)
+	}
+	if d.Args.Tool == "today_answer" {
+		return g.todayAnswer(ctx, ev, d)
 	}
 	if d.Verb == "cancel" {
 		if err := g.cancel(ctx, d); err != nil {

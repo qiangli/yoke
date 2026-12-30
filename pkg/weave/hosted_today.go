@@ -98,11 +98,18 @@ func DrainAttachedToday(ctx context.Context, base, token, host string) error {
 	g := newGatewayConductor(client, "")
 	for _, req := range reqs {
 		var d gatewayDirective
-		if json.Unmarshal(req.Event.Detail, &d) != nil || d.TaskID != req.TaskID || d.Host != host || d.Args.Tool != "today_chat" {
+		if json.Unmarshal(req.Event.Detail, &d) != nil || d.TaskID != req.TaskID || d.Host != host {
 			continue
 		}
-		if err := g.todayChat(ctx, req.Event, d); err != nil {
-			return err
+		switch d.Args.Tool {
+		case "today_chat":
+			if err := g.todayChat(ctx, req.Event, d); err != nil {
+				return err
+			}
+		case "today_answer":
+			if err := g.todayAnswer(ctx, req.Event, d); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

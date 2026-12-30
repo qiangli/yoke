@@ -119,6 +119,9 @@ type Decision struct {
 	// answered on their behalf without a standing delegation
 	// (approve --on-instruction).
 	Instruction string `json:"instruction,omitempty"`
+	// ProposedBy is the short display label of the registered assistant that
+	// proposed this answer before the person confirmed it. Audit label only.
+	ProposedBy string `json:"proposed_by,omitempty"`
 }
 
 // Allowed reports a positive decision.
@@ -362,6 +365,12 @@ type DecideOpts struct {
 	// person's own assistant answer a request without delegable-risk limits
 	// being widened: a request with a non-delegable risk tag stays theirs.
 	Instruction string
+	// NeedDigest, when set, is verified against NeedDigest(r) under the
+	// approval lock so any change to the request between preview and
+	// confirmation is refused atomically.
+	NeedDigest string
+	// ExpiresAt, when non-zero, refuses a confirmation arriving after it.
+	ExpiresAt time.Time
 }
 
 // Decide settles an approval exactly once.
@@ -378,7 +387,7 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 		return Request{}, fmt.Errorf("ask: %s is a value request, not an approval — use `bashy ask claim`", shortID(r.ID))
 	}
 	var unlock func() error
-	if r.IsNeed() && r.Approval.Need.RequestRoute != nil {
+	if r.IsNeed() && (r.Approval.Need.RequestRoute != nil || opt.NeedDigest != "" || !opt.ExpiresAt.IsZero()) {
 		lock, err := lockApprovalRoutes()
 		if err != nil {
 			return Request{}, err
@@ -393,6 +402,26 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 		if err != nil {
 			return Request{}, err
 		}
+	}
+	now := time.Now().UTC()
+	if !opt.ExpiresAt.IsZero() && now.After(opt.ExpiresAt) {
+		return Request{}, ErrProposalExpired
+	}
+	if opt.NeedDigest != "" {
+		if !r.IsNeed() {
+			return Request{}, ErrDigestMismatch
+		}
+		if !r.Expires.IsZero() && now.After(r.Expires) {
+			return Request{}, ErrProposalExpired
+		}
+		if !strings.EqualFold(strings.TrimSpace(opt.NeedDigest), NeedDigest(r)) {
+			return Request{}, ErrDigestMismatch
+		}
+	}
+	if opt.Caller.Human != "" {
+		d.ProposedBy = SanitizeProposedBy(d.ProposedBy)
+	} else {
+		d.ProposedBy = ""
 	}
 	if opt.Token != "" && !strings.EqualFold(opt.Token, r.Approval.Token) {
 		return Request{}, fmt.Errorf("ask: token %s does not match approval %s (token %s) — the plan changed",
@@ -494,8 +523,11 @@ func settleApproval(r Request, d Decision, opt DecideOpts, release func()) (Requ
 	if release != nil {
 		release()
 	}
-	room.Record(room.EventApproval, d.By, approvalTarget(r), d.Verdict,
-		fmt.Sprintf("%s via %s (token %s)", d.Verdict, d.Via, r.Approval.Token))
+	detail := fmt.Sprintf("%s via %s (token %s)", d.Verdict, d.Via, r.Approval.Token)
+	if d.ProposedBy != "" {
+		detail += " proposed_by=" + d.ProposedBy
+	}
+	room.Record(room.EventApproval, d.By, approvalTarget(r), d.Verdict, detail)
 	if r.IsNeed() {
 		wakeRequester(r, d)
 	}

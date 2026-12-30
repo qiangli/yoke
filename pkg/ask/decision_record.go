@@ -64,6 +64,10 @@ func approvalRecord(r Request, d Decision, opt DecideOpts, prior string) decisio
 			authority = "on the instruction of " + d.OnBehalfOf + ": " + d.Instruction
 		}
 	}
+	replay := map[string]any{"verdict": d.Verdict, "source": a.Source, "mode": a.Mode, "always": d.Always, "need": a.Need}
+	if d.ProposedBy != "" {
+		replay["proposed_by"] = d.ProposedBy
+	}
 	return decision.Record{
 		ID:        d.RecordID,
 		At:        d.At.UTC(),
@@ -80,7 +84,7 @@ func approvalRecord(r Request, d Decision, opt DecideOpts, prior string) decisio
 		Links:     decision.Links{ApprovalID: r.ID, TraceID: firstNonEmpty(opt.TraceID, r.ID)},
 		Subject:   decision.Subject{Argv: argv, Effects: a.Effects, Token: a.Token, Cwd: r.Requester.Cwd},
 		Scope:     decision.Scope{Session: a.Session, Sprint: a.Sprint},
-		Replay:    map[string]any{"verdict": d.Verdict, "source": a.Source, "mode": a.Mode, "always": d.Always, "need": a.Need},
+		Replay:    replay,
 		Ref:       firstNonEmpty(prior, d.Precedent),
 		Reverses:  prior != "",
 	}

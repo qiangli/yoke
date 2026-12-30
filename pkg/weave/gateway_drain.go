@@ -186,7 +186,7 @@ func drainGatewayRequests(ctx context.Context, opts DrainOptions, g *gatewayCond
 				report.Skipped++
 				continue
 			}
-			if d.Args.Tool == "today_chat" && d.Host == sessionHostName() && d.TaskID == req.TaskID {
+			if (d.Args.Tool == "today_chat" || d.Args.Tool == "today_answer") && d.Host == sessionHostName() && d.TaskID == req.TaskID {
 				report.Ran++
 				continue
 			}
