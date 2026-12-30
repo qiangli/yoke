@@ -61,6 +61,12 @@ type Panel struct {
 	// Tip is the tile's title= tooltip. Empty means no tooltip.
 	Tip string `json:"tip,omitempty"`
 
+	// Views lists how the page can be shown (atlas.WebViews); absent means full
+	// only. Only what bashy ships sets it: a page beside the chat has the
+	// console's own address and could reach into the chat, so a registered app
+	// always opens as a full page.
+	Views []string `json:"views,omitempty"`
+
 	// Auth is this panel's gate tier: public | system | custom. Empty is
 	// treated as system. See consoleGate — the tier is resolved per panel, so
 	// a public app opens ITS MOUNT and nothing else.
@@ -138,15 +144,17 @@ func builtinPanels() []Panel {
 	accounts := Panel{
 		Name: "accounts", Label: "Accounts", Path: "/accounts/",
 		Mode: atlas.WebInProcess, Source: "builtin", Available: true,
-		Auth: AuthSystem,
-		Icon: "M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z",
-		Tip:  "Configured and observed service accounts, resources and usage",
+		Auth:  AuthSystem,
+		Icon:  "M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z",
+		Tip:   "Configured and observed service accounts, resources and usage",
+		Views: []string{atlas.WebViewBeside, atlas.WebViewFull},
 	}
 	team := Panel{
 		Name: "team", Label: "Team", Path: "/team/",
 		Mode: atlas.WebInProcess, Source: "builtin", Available: true, Auth: AuthSystem,
-		Icon: "M15 8a4 4 0 11-8 0 4 4 0 018 0zM3 21a8 8 0 0116 0M17 4a4 4 0 010 8M19 14a7 7 0 014 6",
-		Tip:  "Team members, tools, current work and limits",
+		Icon:  "M15 8a4 4 0 11-8 0 4 4 0 018 0zM3 21a8 8 0 0116 0M17 4a4 4 0 010 8M19 14a7 7 0 014 6",
+		Tip:   "Team members, tools, current work and limits",
+		Views: []string{atlas.WebViewBeside, atlas.WebViewFull},
 	}
 	return []Panel{term, files, loomPanel, hostBuiltinPanel(), accounts, team}
 }
@@ -319,6 +327,7 @@ func stockPanels() []Panel {
 			Start:     w.Start,
 			Icon:      w.Icon,
 			Tip:       w.Tip,
+			Views:     w.Views,
 			Auth:      AuthSystem,
 			Source:    "atlas",
 			Available: true,

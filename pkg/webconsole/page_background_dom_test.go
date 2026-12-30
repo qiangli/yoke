@@ -23,8 +23,8 @@ func TestContentPagesUseAppsBackground(t *testing.T) {
 	feed := newFakeTodayFeed(t, "<p>Feed</p>")
 	base, ctx, errs := domEnvWrapped(t, Options{Panels: []Panel{
 		{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
-		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Mode: atlas.WebInProcess},
-		{Name: "team", Label: "Team", Path: "/team/", Available: true, Mode: atlas.WebInProcess},
+		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Views: []string{atlas.WebViewBeside}, Mode: atlas.WebInProcess},
+		{Name: "team", Label: "Team", Path: "/team/", Available: true, Views: []string{atlas.WebViewBeside}, Mode: atlas.WebInProcess},
 	}}, nil)
 	const probe = `(()=>{const b=document.querySelector('#bg');return [b.dataset.bashyBg,document.body.classList.contains('has-bg'),getComputedStyle(b).backgroundImage!=='none',b.getBoundingClientRect().height>=innerHeight-1].join()})()`
 	run := func(what string, a ...chromedp.Action) {

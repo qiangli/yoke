@@ -11,24 +11,41 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/atlas"
 	"github.com/qiangli/yoke/pkg/coopauth"
 )
 
 // todayFrameCSP locks down the sandboxed Today feed frame: no network at all,
 // inline scripts and styles only, images/fonts as data URLs only, no forms,
 // no subframes, no base-uri rewrite.
+// besidePaths lists the pages this visitor may open beside the chat on Today:
+// those that report the view and that a paired device was given.
+func (s *server) besidePaths(r *http.Request) []string {
+	d, paired := pairedDevice(r)
+	var out []string
+	for _, p := range s.requestPanels(r) {
+		if p.Available && panelPath.MatchString(p.Path) && slices.Contains(p.Views, atlas.WebViewBeside) && (!paired || s.deviceAllows(d, p.Path)) {
+			out = append(out, p.Path)
+		}
+	}
+	return out
+}
+
+var panelPath = regexp.MustCompile(`^/[a-z0-9-]+/$`)
+
 // todayPageFrames keeps the srcdoc feed frame from navigating itself anywhere
-// but this console's own Sprint and Team pages, which the person can open
-// beside the chat. Behind a prefix the outside address is not known here, so
-// nothing is allowed and the page follows the link instead.
-func todayPageFrames(r *http.Request) string {
-	if r.Header.Get(coopauth.HdrForwardedPrefix) != "" || !plainHost.MatchString(r.Host) {
+// but to the pages in paths, which the person can open beside the chat. Behind a
+// prefix the outside address is not known here, so nothing is allowed and the
+// page follows the link instead.
+func todayPageFrames(r *http.Request, paths []string) string {
+	if len(paths) == 0 || r.Header.Get(coopauth.HdrForwardedPrefix) != "" || !plainHost.MatchString(r.Host) {
 		return "frame-src 'none'"
 	}
-	return "frame-src " + r.Host + "/sprint/ " + r.Host + "/team/"
+	return "frame-src " + r.Host + strings.Join(paths, " "+r.Host)
 }
 
 var plainHost = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?$`)
@@ -314,7 +331,7 @@ func (s *server) todayFrameHandler(next http.Handler) http.Handler {
 				if pfx := strings.TrimSuffix(r2.Header.Get(coopauth.HdrForwardedPrefix), "/"); strings.HasSuffix(pfx, "/today") {
 					r2.Header.Set(coopauth.HdrForwardedPrefix, strings.TrimSuffix(pfx, "/today"))
 				}
-				w.Header().Set("Content-Security-Policy", todayPageFrames(r2))
+				w.Header().Set("Content-Security-Policy", todayPageFrames(r2, s.besidePaths(r2)))
 				s.servePageFile(w, r2, "today.html")
 				return
 			}

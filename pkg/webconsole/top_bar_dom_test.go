@@ -24,8 +24,8 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	open := "2"
 	base, ctx, errs := domEnvWrapped(t, Options{Panels: []Panel{
 		{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
-		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Mode: atlas.WebInProcess},
-		{Name: "team", Label: "Team", Path: "/team/", Available: true, Mode: atlas.WebInProcess},
+		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Views: []string{atlas.WebViewBeside}, Mode: atlas.WebInProcess},
+		{Name: "team", Label: "Team", Path: "/team/", Available: true, Views: []string{atlas.WebViewBeside}, Mode: atlas.WebInProcess},
 	}}, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/sprint/needs" {
