@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/qiangli/yoke/pkg/atlas"
 	"os"
 	"path/filepath"
 	"slices"
@@ -121,7 +122,16 @@ func ExecCommands() []string {
 // when the subcommand (or a flag combination inside it) is not
 // implemented natively. Global options preceding the subcommand
 // (-c key=value, -C dir, --no-pager, …) are parsed and applied.
-func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+func Exec(ctx context.Context, dir string, args []string) (result *ExecResult, resultErr error) {
+	if os.Getenv(gitConfinedEnv) != "" && len(args) > 0 && atlas.GitReadSubcommand(args[0]) {
+		defer func() {
+			if recover() != nil {
+				result = &ExecResult{ExitCode: 1, Stderr: "The confined read could not be completed.\n"}
+				resultErr = nil
+			}
+		}()
+	}
+
 	// A caller may pass a logical cwd. Resolve it before any option is read.
 	physical, pathErr := ResolvePath("", dir, false)
 	if pathErr != nil {

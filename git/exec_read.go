@@ -982,6 +982,9 @@ flags:
 			if t, err := parseGitDate(val); err == nil {
 				sinceTime = &t
 			} else {
+				if os.Getenv(gitConfinedEnv) != "" {
+					return &ExecResult{ExitCode: 1, Stderr: "Cannot read that date; use --since=2026-12-30 or --since=yesterday.\n"}, nil
+				}
 				return nil, ErrUnsupported
 			}
 		case strings.HasPrefix(args[i], "--until=") || strings.HasPrefix(args[i], "--before="):
@@ -989,6 +992,9 @@ flags:
 			if t, err := parseGitDate(val); err == nil {
 				untilTime = &t
 			} else {
+				if os.Getenv(gitConfinedEnv) != "" {
+					return &ExecResult{ExitCode: 1, Stderr: "Cannot read that date; use --since=2026-12-30 or --since=yesterday.\n"}, nil
+				}
 				return nil, ErrUnsupported
 			}
 		case strings.HasPrefix(args[i], "--date="):
@@ -5409,6 +5415,13 @@ func showStagedPath(repo *gogit.Repository, name string) (*ExecResult, error) {
 		if e.Name != name || e.Stage != 0 || e.IntentToAdd || e.Mode == filemode.Submodule {
 			continue
 		}
+		notice, err := confinedBlobNotice(repo, e.Hash, name)
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		if notice != "" {
+			return &ExecResult{Stdout: notice}, nil
+		}
 		data, err := blobBytes(repo, e.Hash)
 		if err != nil {
 			return nil, ErrUnsupported
@@ -5464,6 +5477,13 @@ func showRevPath(dir, spec string) (*ExecResult, error) {
 		}
 		return &ExecResult{Stdout: b.String()}, nil
 	case filemode.Regular, filemode.Executable, filemode.Symlink, filemode.Deprecated:
+		notice, err := confinedBlobNotice(repo, rp.Hash, p)
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		if notice != "" {
+			return &ExecResult{Stdout: notice}, nil
+		}
 		data, err := blobBytes(repo, rp.Hash)
 		if err != nil {
 			return nil, ErrUnsupported
