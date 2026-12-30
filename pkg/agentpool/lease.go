@@ -42,19 +42,21 @@ func (p *Pool) Inventory() ([]string, []Session, error) {
 }
 
 type Request struct {
-	Today     bool   `json:"today,omitempty"`
-	Item      string `json:"item,omitempty"`
-	Branch    string `json:"-"`
-	Brief     string `json:"-"` // one-shot input, never written to inventory
-	Binding   string `json:"binding,omitempty"`
-	Member    string `json:"member,omitempty"` // a name, nick or id; recorded as the id
-	Task      string `json:"task,omitempty"`   // one short line describing what the session is working on
-	Workspace string `json:"workspace,omitempty"`
-	Band      int    `json:"band"`
-	Vendor    string `json:"vendor,omitempty"`
-	Repo      string `json:"repo"`
-	Role      string `json:"role"`
-	Sprint    int64  `json:"sprint,omitempty"`
+	Today      bool   `json:"today,omitempty"`
+	Item       string `json:"item,omitempty"`
+	Branch     string `json:"-"`
+	Brief      string `json:"-"` // one-shot input, never written to inventory
+	Binding    string `json:"binding,omitempty"`
+	Member     string `json:"member,omitempty"` // a name, nick or id; recorded as the id
+	TaskTodo   string `json:"task_todo,omitempty"`
+	TaskSprint int64  `json:"task_sprint,omitempty"` // display only, never grants a sprint lease
+	Task       string `json:"task,omitempty"`        // one short line describing what the session is working on
+	Workspace  string `json:"workspace,omitempty"`
+	Band       int    `json:"band"`
+	Vendor     string `json:"vendor,omitempty"`
+	Repo       string `json:"repo"`
+	Role       string `json:"role"`
+	Sprint     int64  `json:"sprint,omitempty"`
 
 	// For binds the lease to its holder's life and to this time limit. A
 	// sprint's lease has neither: the sprint outlives whoever started it.
@@ -191,6 +193,10 @@ func (p *Pool) LeaseManagerForOwner(ctx context.Context, r Request) (Session, er
 
 func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 	r.Task = cleanTask(r.Task)
+	r.TaskTodo = room.TaskTodo(r.Task)
+	if r.Sprint == 0 {
+		r.TaskSprint = room.TaskSprint(r.Task)
+	}
 	if r.Member != "" {
 		a, err := p.member(r.Member)
 		if err != nil {

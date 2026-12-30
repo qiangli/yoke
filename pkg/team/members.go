@@ -17,22 +17,31 @@ import (
 // and the session it works in now. State is leased, warm or live with a
 // session, and idle without one.
 type Member struct {
-	Level   int            `json:"level,omitempty"`
-	Label   string         `json:"label,omitempty"`
-	ID      string         `json:"id,omitempty"`
-	Name    string         `json:"name"`
-	Nick    string         `json:"nick,omitempty"`
-	Tool    string         `json:"tool,omitempty"`
-	Model   string         `json:"model,omitempty"`
-	Bench   bool           `json:"bench"` // the person enabled it for leases
-	Seats   []string       `json:"seats"`
-	State   string         `json:"state"`
-	Role    string         `json:"role,omitempty"` // the role it is leased in
-	Session string         `json:"session,omitempty"`
-	Sprint  int64          `json:"sprint,omitempty"`
-	Task    string         `json:"task,omitempty"`
-	Since   time.Time      `json:"since,omitzero"`
-	Turn    *room.TurnStop `json:"turn,omitempty"`
+	LeaseSprint int64          `json:"-"`
+	Todo        string         `json:"todo,omitempty"`
+	Joined      time.Time      `json:"-"`
+	Activity    string         `json:"activity"`
+	LastOutput  time.Time      `json:"last_output,omitzero"`
+	Starter     string         `json:"starter,omitempty"`
+	ReportsTo   string         `json:"reports_to,omitempty"`
+	OneShot     bool           `json:"one_shot,omitempty"`
+	WindowKey   string         `json:"-"`
+	Level       int            `json:"level,omitempty"`
+	Label       string         `json:"label,omitempty"`
+	ID          string         `json:"id,omitempty"`
+	Name        string         `json:"name"`
+	Nick        string         `json:"nick,omitempty"`
+	Tool        string         `json:"tool,omitempty"`
+	Model       string         `json:"model,omitempty"`
+	Bench       bool           `json:"bench"` // the person enabled it for leases
+	Seats       []string       `json:"seats"`
+	State       string         `json:"state"`
+	Role        string         `json:"role,omitempty"` // the role it is leased in
+	Session     string         `json:"session,omitempty"`
+	Sprint      int64          `json:"sprint,omitempty"`
+	Task        string         `json:"task,omitempty"`
+	Since       time.Time      `json:"since,omitzero"`
+	Turn        *room.TurnStop `json:"turn,omitempty"`
 }
 
 // PeekMembers returns the pool and session inventory without loading the
@@ -70,13 +79,27 @@ func members(g graph) ([]Member, error) {
 		return m
 	}
 	for _, x := range sessions {
+		// Pool start identifiers use the resource sampler's own format.
+		// Only a proven dead PID disqualifies a persisted lease here.
+		if x.PID > 0 && x.StartID != "" && !room.PidAlive(x.PID) {
+			continue
+		}
 		m := row(x.Agent.Name)
 		m.Session, m.State = x.ID, "warm"
 		if x.Lease != "" {
 			m.State = "leased"
 			m.Since = x.LeasedAt
+			m.Starter = x.Holder
 			if x.Request != nil {
+				m.LeaseSprint = x.Request.Sprint
+				m.Todo = x.Request.TaskTodo
+				if m.Todo == "" {
+					m.Todo = x.Request.Item
+				}
 				m.Role, m.Sprint, m.Task = x.Request.Role, x.Request.Sprint, x.Request.Task
+				if m.Sprint == 0 {
+					m.Sprint = x.Request.TaskSprint
+				}
 			}
 		}
 		rows = append(rows, m)
@@ -117,31 +140,69 @@ func members(g graph) ([]Member, error) {
 			rows[i].Sprint, _ = strconv.ParseInt(n, 10, 64)
 		}
 	}
-	now := time.Now()
-	for i := range rows {
-		if rows[i].Session != "" {
-			for _, c := range cards {
-				if c.ID == rows[i].Session { // not another session of the same name
-					if c.Turn.Active(now) {
-						rows[i].Turn = c.Turn
-					}
-					break
-				}
-			}
+	// Match pool sessions by exact ID before considering a named launch.
+	byID := map[string]room.Card{}
+	for _, c := range cards {
+		byID[c.ID] = c
+	}
+	for _, c := range cards {
+		if strings.HasPrefix(c.ID, "instance:") || c.Mode == "shell" {
 			continue
 		}
-		for _, c := range cards {
-			if c.Member == rows[i].Name || c.ID == rows[i].Name {
-				rows[i].Session, rows[i].State = c.ID, "live"
-				if c.Turn.Active(now) {
-					rows[i].Turn = c.Turn
+		if slices.ContainsFunc(rows, func(m Member) bool { return m.Session == c.ID }) {
+			continue
+		}
+		name := c.Member
+		if name == "" {
+			name = c.ID
+		}
+		m := row(name)
+		i := slices.IndexFunc(rows, func(r Member) bool { return r.Name == m.Name && r.Session == "" })
+		if i < 0 {
+			if m.ID == "" && !m.Bench {
+				continue
+			}
+			rows = append(rows, m)
+			i = len(rows) - 1
+		}
+		rows[i].Session, rows[i].State = c.ID, "live"
+	}
+	now := time.Now()
+	waits := map[string]string{}
+	if PendingActivity != nil {
+		waits = PendingActivity(now)
+	}
+	for i := range rows {
+		m := &rows[i]
+		c := byID[m.Session]
+		m.applyActivity(c, waits, now)
+		if parent, ok := byID[m.Starter]; ok {
+			if c.LaunchStart != "" && parent.HolderStart != c.LaunchStart {
+				m.Starter = ""
+			} else {
+				m.Starter = parent.Member
+				if m.Starter == "" {
+					m.Starter = parent.Nick
 				}
-				break
+			}
+		}
+		if m.Starter != "" {
+			m.Starter = row(m.Starter).Name
+		}
+		m.ReportsTo = m.Starter
+		if m.Sprint > 0 {
+			manager := fmt.Sprintf("conductor:%d", m.Sprint)
+			m.ReportsTo = manager
+			if slices.Contains(m.Seats, manager) {
+				m.ReportsTo = g[manager].ReportsTo
 			}
 		}
 	}
-	slices.SortFunc(rows, func(a, b Member) int {
-		return strings.Compare(a.Name+"\x00"+a.Session, b.Name+"\x00"+b.Session)
+	slices.SortStableFunc(rows, func(a, b Member) int {
+		if a.Name != b.Name {
+			return strings.Compare(a.Name, b.Name)
+		}
+		return ActivityRank(a.Activity) - ActivityRank(b.Activity)
 	})
 	return rows, nil
 }
@@ -170,6 +231,10 @@ func (m Member) line() string {
 	if m.Sprint > 0 {
 		s += fmt.Sprintf(", sprint %d", m.Sprint)
 	}
+	if m.Task != "" {
+		s += ", " + m.Task
+	}
+	s += ", " + m.Activity
 	if m.Turn.Active(time.Now()) {
 		s += ", " + m.Turn.String()
 	}

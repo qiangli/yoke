@@ -44,25 +44,28 @@ import (
 type Card struct {
 	Turn *TurnStop `json:"turn_stop,omitempty"`
 
-	Member       string   `json:"member,omitempty"`
-	HarnessPID   int      `json:"harness_pid,omitempty"`
-	HarnessStart string   `json:"harness_start,omitempty"`
-	ID           string   `json:"id"`
-	Principal    string   `json:"principal,omitempty"`    // who launched it
-	LaunchedBy   string   `json:"launched_by,omitempty"`  // the proven session that launched it
-	LaunchStart  string   `json:"launch_start,omitempty"` // HolderStart of that session: a later one of the same name is another
-	Instance     string   `json:"instance,omitempty"`     // this session's own instance, set by its launcher
-	Tool         string   `json:"tool"`
-	Model        string   `json:"model,omitempty"`
-	Binding      string   `json:"binding"` // tool:model
-	Nick         string   `json:"nick,omitempty"`
-	Band         int      `json:"band,omitempty"`
-	Mode         string   `json:"mode,omitempty"` // interactive | weave | foreman | meet | oneshot
-	Role         string   `json:"role,omitempty"` // role alias a launch was routed under (conductor, reviewer, …), when given
-	Task         string   `json:"task,omitempty"` // what it is working on, if known
-	Caps         []string `json:"caps,omitempty"`
-	CtlSock      string   `json:"ctl_sock,omitempty"` // same-host reach
-	LogPath      string   `json:"log_path,omitempty"`
+	Member          string    `json:"member,omitempty"`
+	HarnessPID      int       `json:"harness_pid,omitempty"`
+	HarnessStart    string    `json:"harness_start,omitempty"`
+	ID              string    `json:"id"`
+	Principal       string    `json:"principal,omitempty"`    // who launched it
+	LaunchedBy      string    `json:"launched_by,omitempty"`  // the proven session that launched it
+	LaunchStart     string    `json:"launch_start,omitempty"` // HolderStart of that session: a later one of the same name is another
+	Instance        string    `json:"instance,omitempty"`     // this session's own instance, set by its launcher
+	Tool            string    `json:"tool"`
+	Model           string    `json:"model,omitempty"`
+	Binding         string    `json:"binding"` // tool:model
+	Nick            string    `json:"nick,omitempty"`
+	Band            int       `json:"band,omitempty"`
+	Mode            string    `json:"mode,omitempty"` // interactive | weave | foreman | meet | oneshot
+	Role            string    `json:"role,omitempty"` // role alias a launch was routed under (conductor, reviewer, …), when given
+	Sprint          int64     `json:"sprint,omitempty"`
+	Todo            string    `json:"todo,omitempty"`
+	AssignmentStart time.Time `json:"assignment_start,omitzero"`
+	Task            string    `json:"task,omitempty"` // what it is working on, if known
+	Caps            []string  `json:"caps,omitempty"`
+	CtlSock         string    `json:"ctl_sock,omitempty"` // same-host reach
+	LogPath         string    `json:"log_path,omitempty"`
 	// Cols/Rows are the geometry of the PTY whose raw bytes LogPath captures, so
 	// a mirror can replay them at the size they were drawn for.
 	Cols int `json:"cols,omitempty"`
@@ -433,6 +436,10 @@ func Join(c Card) error {
 			// resize step rendered as dozens of joins for one session).
 			revision = cardAlive(prior)
 			c.Turn = prior.Turn
+			if !prior.AssignmentStart.IsZero() {
+				c.Todo = prior.Todo
+				c.Sprint, c.Task, c.AssignmentStart = prior.Sprint, prior.Task, prior.AssignmentStart
+			}
 			// The same holder revising its own card. Carry the fence forward:
 			// a card left in place but claiming nothing refuses nobody, which
 			// is the same end state as deleting it.

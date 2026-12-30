@@ -99,6 +99,13 @@ func ensureSprintOwnerSession(ctx context.Context, id int64, owner, brief, cwd s
 	if transport != room.TransportManaged {
 		return "", !session.Reused, fmt.Errorf("manager session %s did not publish managed inbox delivery for %s: %s", session.ID, owner, why)
 	}
+	if c, ok := room.PeekMember(session.ID); ok {
+		line, _, _ := strings.Cut(brief, "\n")
+		label := []rune(strings.Join(strings.Fields(line), " "))
+		if err := room.SetAssignment(c, id, string(label[:min(len(label), 80)])); err != nil {
+			return "", !session.Reused, err
+		}
+	}
 	verb := "started"
 	if session.Reused {
 		verb = "reused"

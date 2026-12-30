@@ -1,0 +1,130 @@
+package team
+
+import (
+	"fmt"
+	"github.com/qiangli/yoke/pkg/agentpty"
+	"github.com/qiangli/yoke/pkg/room"
+	"os"
+	"slices"
+	"time"
+)
+
+// The ask package installs this read-only projection to avoid a package cycle.
+var PendingActivity func(time.Time) map[string]string
+
+const QuietFor = 10 * time.Minute
+
+func ActivityRank(state string) int {
+	return slices.Index([]string{"waiting_owner", "quiet", "working", "waiting_member", "stopped", "free", "unknown"}, state)
+}
+func (m Member) Working() bool { return m.State == "leased" || m.State == "live" }
+func WindowKey(c room.Card) string {
+	return ConversationKey(fmt.Sprintf("session:%s:%d:%s", c.ID, c.PID, c.HolderStart))
+}
+func (m *Member) applyActivity(c room.Card, waits map[string]string, now time.Time) {
+	m.Activity = "free"
+	if m.Working() {
+		m.Activity = "working"
+	}
+	if c.ID != "" {
+		m.Joined, _ = time.Parse(time.RFC3339, c.Joined)
+		if m.Todo == "" || !c.AssignmentStart.IsZero() {
+			m.Todo = c.Todo
+		}
+		m.OneShot = c.Mode == "oneshot"
+		m.WindowKey = WindowKey(c)
+		if c.Turn.Active(now) {
+			m.Turn = c.Turn
+			m.Activity = "stopped"
+		}
+		if m.Starter == "" {
+			m.Starter = c.LaunchedBy
+		}
+		if m.Starter == "" {
+			m.Starter = c.Principal
+		}
+		if m.Since.IsZero() {
+			m.Since = m.Joined
+		}
+		if m.Task == "" || !c.AssignmentStart.IsZero() {
+			m.Task = c.Task
+		}
+		if c.Sprint > 0 && (m.Sprint == 0 || !c.AssignmentStart.IsZero()) {
+			m.Sprint = c.Sprint
+		}
+		if !c.AssignmentStart.IsZero() {
+			m.Since = c.AssignmentStart
+		}
+		if st, err := os.Lstat(c.LogPath); err == nil && st.Mode().IsRegular() && room.LocalOwner(c) {
+			last := st.ModTime()
+			if st.Size() > 0 {
+				m.LastOutput = last
+			}
+			if m.Since.After(last) {
+				last = m.Since
+			}
+			if m.Activity == "working" && now.Sub(last) >= QuietFor {
+				m.Activity = "quiet"
+			}
+			if m.Working() && m.Activity != "stopped" && now.Sub(last) >= 3*time.Second {
+				if tail, err := agentpty.ReadWaitTail(c.LogPath); err == nil {
+					if _, ok := agentpty.ParseWait(tail); ok {
+						m.Activity = "waiting_owner"
+					}
+				}
+			}
+		}
+	}
+	for _, key := range []string{m.Session, m.Name, m.Nick} {
+		if key == "" || !m.Working() {
+			continue
+		}
+		switch waits[key] {
+		case "waiting_owner":
+			m.Activity = "waiting_owner"
+		case "waiting_member":
+			if m.Activity == "working" {
+				m.Activity = "waiting_member"
+			}
+		}
+	}
+}
+
+// Work groups the inventory by lasting identity. The most urgent assignment
+// supplies the status, while chat follows the most recently joined window.
+type Work struct {
+	Member
+	Sessions   []string
+	Newest     Member
+	Leased     bool
+	StopSprint int64
+}
+
+func GroupWork(rows []Member) []Work {
+	var out []Work
+	index := map[string]int{}
+	for _, m := range rows {
+		i, ok := index[m.Name]
+		if !ok {
+			i = len(out)
+			index[m.Name] = i
+			out = append(out, Work{Member: m})
+		}
+		w := &out[i]
+		if ActivityRank(m.Activity) < ActivityRank(w.Activity) || m.Activity == w.Activity && m.Joined.After(w.Joined) {
+			w.Member = m
+		}
+		if m.State == "leased" {
+			w.Leased = true
+			w.StopSprint = m.LeaseSprint
+		}
+		if m.Session != "" && (m.Working() || m.WindowKey != "") {
+			w.Sessions = append(w.Sessions, m.Session)
+			if w.Newest.Session == "" || m.Joined.After(w.Newest.Joined) {
+				w.Newest = m
+			}
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Work) int { return ActivityRank(a.Activity) - ActivityRank(b.Activity) })
+	return out
+}

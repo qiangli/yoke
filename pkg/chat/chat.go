@@ -552,7 +552,7 @@ func recordDispatch(ctx context.Context, cmd *exec.Cmd) error {
 
 func (r execRunner) runPTY(ctx context.Context, cmd *exec.Cmd, agent string) (string, int, error) {
 	var buf bytes.Buffer
-	sink := io.Writer(&buf)
+	sink := captureOutput(ctx, &buf)
 	// Reflex coach (P2a): a pty invoke/delegate HAS a control socket, so this is
 	// the full detect+steer path — the same protection weave gets. Off with
 	// BASHY_NO_COACH.
@@ -706,6 +706,8 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 			return "", 127, err
 		}
 	}
+	cmd.Stdout = captureOutput(ctx, cmd.Stdout)
+	cmd.Stderr = captureOutput(ctx, cmd.Stderr)
 	var idleStarted chan struct{}
 	if g := delegation(ctx); g != nil && g.idle > 0 {
 		idleStarted = make(chan struct{})
@@ -1423,7 +1425,7 @@ func NewChatCmd() *cobra.Command {
 						"use -m/--instruction for a one-shot, or -i for a headless steerable session")
 				}
 				session := newFixSession(opt.Agent)
-				exit, err := Interact(cmd.Context(), opt.Agent, InteractOptions{
+				exit, err := Interact(cmd.Context(), opt.Agent, InteractOptions{Task: opt.Task,
 					fix:          session,
 					Prompt:       opt.Instruction,
 					Cwd:          opt.Cwd,
@@ -1722,7 +1724,10 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 	// other. Registration is fail-closed: invisible work defeats workload routing,
 	// so a failed room write prevents the child from starting. A successful card is
 	// removed on the deferred Leave whether the turn returns, errors, or is cancelled.
+	launcher, _ := proveCaller()
 	taskCard := room.Card{
+		Member: lnch.Nick, LaunchedBy: launcher.Session, LaunchStart: launcher.Start,
+		Sprint: room.TaskSprint(opt.Task), Todo: room.TaskTodo(opt.Task),
 		ID:        oneShotCardID(lnch),
 		Principal: principalName(),
 		Tool:      lnch.ToolName,
@@ -1735,6 +1740,11 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 		Task:      taskLabel(opt),
 		PID:       os.Getpid(),
 		Cwd:       cwd,
+	}
+	if capture, err := newTaskCapture(); err == nil {
+		defer capture.close()
+		taskCard.LogPath = capture.file.Name()
+		ctx = context.WithValue(ctx, captureKey{}, capture)
 	}
 	if err := room.Join(taskCard); err != nil {
 		// Join writes the membership before appending its timeline event. If the

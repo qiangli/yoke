@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpool"
+	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/resources"
+	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 )
 
@@ -28,6 +30,17 @@ var teamPoolOpen = resources.OpenAgentPool
 // teamMemberView is the public Team page record for one member. It carries no
 // session token, lease token, model identifier or internal id.
 type teamMemberView struct {
+	Sessions     int       `json:"sessions,omitempty"`
+	Todo         string    `json:"todo,omitempty"`
+	Outside      bool      `json:"outside,omitempty"`
+	State        string    `json:"state"`
+	LastOutput   time.Time `json:"last_output,omitzero"`
+	Starter      string    `json:"starter,omitempty"`
+	ReportsTo    string    `json:"reports_to,omitempty"`
+	OneShot      bool      `json:"one_shot,omitempty"`
+	Window       string    `json:"window,omitempty"`
+	StopSprint   int64     `json:"stop_sprint"`
+	Leased       bool      `json:"leased"`
 	Label        string    `json:"label,omitempty"`
 	AgentKey     string    `json:"agent_key"`
 	Name         string    `json:"name"`
@@ -103,6 +116,14 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
+	if key := r.URL.Query().Get("preview"); key != "" {
+		if !s.localViewer(r, false) {
+			http.Error(w, "Not available", http.StatusForbidden)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"lines": memberPreview(key)})
+		return
+	}
 	current, addable, err := team.TeamMemberList()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -111,27 +132,41 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	_, paired := pairedDevice(r)
 	members := make([]teamMemberView, 0, len(current))
-	seen := map[string]bool{}
+
 	now := time.Now()
-	for _, m := range current {
-		if !m.Bench || seen[m.Name] {
+	for _, work := range team.GroupWork(current) {
+		m := work.Member
+		if !m.Bench && (paired || !m.Working() && len(m.Seats) == 0) {
 			continue
 		}
-		seen[m.Name] = true
+
 		nick := strings.TrimSpace(m.Nick)
 		if nick == "" {
 			nick = m.Name
 		}
 		v := teamMemberView{
-			Label:    m.Label,
-			AgentKey: team.ConversationKey(m.Name),
-			Name:     m.Name,
-			Nick:     nick,
-			App:      team.FriendlyToolName(m.Tool),
-			Working:  m.State == "leased",
-			Task:     m.Task, Sprint: m.Sprint,
-			Since: m.Since,
+			Label:      m.Label,
+			AgentKey:   team.ConversationKey(m.Name),
+			Name:       m.Name,
+			Nick:       nick,
+			App:        team.FriendlyToolName(m.Tool),
+			Working:    m.Working(),
+			Leased:     work.Leased,
+			StopSprint: work.StopSprint,
+			Sessions:   len(work.Sessions),
+			Outside:    !m.Bench,
+			Todo:       m.Todo,
+			State:      m.Activity,
+			LastOutput: m.LastOutput,
+			Starter:    work.Newest.Starter,
+			ReportsTo:  m.ReportsTo,
+			OneShot:    work.Newest.OneShot,
+			Window:     work.Newest.WindowKey,
+			Task:       m.Task,
+			Sprint:     m.Sprint,
+			Since:      m.Since,
 		}
 		if m.Turn.Active(now) {
 			v.StopState = m.Turn.State
@@ -144,7 +179,6 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		}
 		members = append(members, v)
 	}
-	_, paired := pairedDevice(r)
 	// The members still help when the roles cannot be read.
 	chain, err := teamChain(currentOSUser(), paired)
 	if err != nil {
@@ -157,7 +191,9 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for i := range members {
-			members[i].Task = ""
+			members[i].Todo, members[i].Task = "", ""
+			members[i].Starter, members[i].ReportsTo, members[i].Window = "", "", ""
+			members[i].LastOutput = time.Time{}
 			members[i].StopReason = ""
 		}
 		if r.Context().Value(phoneConnKey{}) == nil || !live.TeamWrite || !s.scopeAllows(live.Scope, "/api/team/add") {
@@ -354,4 +390,25 @@ func (s *server) handleTeamRemove(w http.ResponseWriter, r *http.Request) {
 		"nick":    nick,
 		"message": nick + " was removed from your team.",
 	})
+}
+
+// Only a signed-in local terminal viewer can read this launch's last lines.
+func memberPreview(key string) string {
+	cards, _ := room.PeekMembers()
+	for _, c := range cards {
+		if team.WindowKey(c) != key || !terminalAccess(c).Watch {
+			continue
+		}
+		tail, err := agentpty.ReadWaitTail(c.LogPath)
+		if err != nil {
+			return ""
+		}
+		if p, ok := agentpty.ParseWait(tail); ok && (p.Sensitive || p.Kind == agentpty.WaitKindSignIn) {
+			return "Sign in at the terminal."
+		}
+		lines := strings.Split(strings.TrimSpace(agentpty.ScreenText(tail)), "\n")
+		text := []rune(strings.Join(lines[max(0, len(lines)-6):], "\n"))
+		return string(text[max(0, len(text)-800):])
+	}
+	return ""
 }

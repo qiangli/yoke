@@ -90,15 +90,50 @@ func Reporting() ([]ReportLine, error) {
 		}
 		out = append(out, line)
 	}
+	roles := map[string]string{}
+	for _, l := range out {
+		if l.Member != "" {
+			roles[l.Member] = l.Role
+		}
+	}
+	seen := map[string]bool{}
 	for _, m := range all {
-		if m.Role != "worker" || m.Sprint == 0 {
+		key := fmt.Sprintf("%s/%d", m.Name, m.Sprint)
+		if !m.Working() || seen[key] {
 			continue
 		}
-		parent := fmt.Sprintf("conductor:%d", m.Sprint)
-		if !slices.ContainsFunc(out, func(l ReportLine) bool { return l.Role == parent }) {
-			continue
+		seen[key] = true
+		parent := m.ReportsTo
+		if m.Sprint == 0 {
+			if roles[m.Name] != "" {
+				continue
+			}
+			parent = roles[m.Starter]
+			if parent == "" && m.Starter != "" && m.Starter != m.Name {
+				for _, starter := range all {
+					if starter.Name == m.Starter && starter.Working() && starter.Sprint == 0 {
+						parent = "member:" + starter.Name
+						break
+					}
+				}
+			}
+			if parent == "" {
+				parent = "owner"
+			}
+		} else {
+			parent = fmt.Sprintf("conductor:%d", m.Sprint)
+			if slices.Contains(m.Seats, parent) {
+				continue
+			}
+			if !slices.ContainsFunc(out, func(l ReportLine) bool { return l.Role == parent }) {
+				out = append(out, ReportLine{Role: parent, Kind: "manager", Sprint: m.Sprint, ReportsTo: "steward"})
+			}
 		}
-		out = append(out, ReportLine{Role: "worker", Kind: "worker", ReportsTo: parent, Sprint: m.Sprint,
+		roleID := "worker"
+		if m.Sprint == 0 {
+			roleID = "member:" + m.Name
+		}
+		out = append(out, ReportLine{Role: roleID, Kind: "worker", ReportsTo: parent, Sprint: m.Sprint,
 			Member: m.Name, Name: memberName(m), Running: m.Session != "", Task: m.Task})
 	}
 	order := []string{"owner", "assistant", "steward", "deputy", "manager", "worker", "role"}

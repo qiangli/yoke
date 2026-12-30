@@ -55,7 +55,8 @@ func osAccountName() string {
 
 // InteractOptions configures a foreground, human-driven session.
 type InteractOptions struct {
-	fix *fixSession
+	Task string
+	fix  *fixSession
 	// Prompt optionally opens the conversation. A tool whose steerable launch
 	// takes a prompt on the command line gets it there; one that opens an empty
 	// session is left at its prompt for the human to type into.
@@ -206,12 +207,20 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 		Caps:    []string{room.CapInboxDelivery, room.CapKeyboardControl, newSteerInboxCap()},
 		Joined:  time.Now().UTC().Format(time.RFC3339),
 	}
+	if strings.TrimSpace(opt.Task) != "" {
+		card.Task = taskLabel(Options{Task: opt.Task})
+		card.Sprint = room.TaskSprint(opt.Task)
+		card.Todo = room.TaskTodo(opt.Task)
+	}
 	// An ad hoc launch (a bare tool or tool:model, no named agent behind it) is
 	// not a lasting identity, so it never claims the bare name. Its id is the
 	// name plus the short form of the UUID its instance will open with — unique
 	// to this launch, so no later session inherits its inbox.
 	var instUUID string
 	adHoc := !toAgentLaunch(l).Named()
+	if !adHoc {
+		card.Member = l.Nick
+	}
 	if adHoc && opt.Attach {
 		prior, n := liveAdHocSessions(id, l)
 		if n > 1 {

@@ -63,7 +63,7 @@ func TestTeamChainInBrowser(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	run("rows", chromedp.Navigate(base+"/team/"), chromedp.WaitVisible(at("assistant")+" button", chromedp.ByQuery),
+	run("rows", chromedp.Navigate(base+"/team/"), chromedp.Click(`[data-view="chain"]`, chromedp.ByQuery), chromedp.WaitVisible(at("assistant")+" button", chromedp.ByQuery),
 		chromedp.Text("#team-chain", &text, chromedp.ByQuery))
 	for _, want := range []string{"You", currentOSUser(), "Personal assistant", "Nobody has this role.", "Steward", "Manager of Sprint 12: Private garden plan"} {
 		if !strings.Contains(text, want) {
@@ -141,7 +141,7 @@ func TestTeamChoiceSurvivesRefresh(t *testing.T) {
 		return chromedp.Poll(js, nil, chromedp.WithPollingTimeout(5*time.Second))
 	}
 	const assistant, steward = `.tm-row[data-role="assistant"]`, `.tm-row[data-role="steward"]`
-	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/team/"),
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/team/"), chromedp.Click(`[data-view="chain"]`, chromedp.ByQuery),
 		chromedp.WaitVisible(assistant+" button", chromedp.ByQuery),
 		// Hold every list from here until the page is told to go on.
 		chromedp.Evaluate(`(() => {

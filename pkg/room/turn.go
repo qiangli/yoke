@@ -64,6 +64,17 @@ func TurnFor(cards []Card, holder string, now time.Time) *TurnStop {
 // SetTurn shares Join's lock with resize and heartbeat publishers. Never
 // recreate a departed card, or write a late result into the next launch.
 func SetTurn(c Card, stop *TurnStop) error {
+	return reviseCard(c, func(current *Card) { current.Turn = stop })
+}
+
+func SetAssignment(c Card, sprint int64, task string) error {
+	return reviseCard(c, func(current *Card) {
+		current.Todo = TaskTodo(task)
+		current.Sprint, current.Task, current.AssignmentStart = sprint, task, time.Now().UTC()
+	})
+}
+
+func reviseCard(c Card, change func(*Card)) error {
 	dir, err := membersDir()
 	if err != nil {
 		return err
@@ -78,6 +89,6 @@ func SetTurn(c Card, stop *TurnStop) error {
 	if !ok || current.PID != c.PID || current.Joined != c.Joined {
 		return fmt.Errorf("session changed")
 	}
-	current.Turn = stop
+	change(&current)
 	return writeCardFile(path, current)
 }

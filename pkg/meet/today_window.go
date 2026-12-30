@@ -1,7 +1,6 @@
 package meet
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -16,7 +15,7 @@ import (
 // A terminal address can be reused after exit. Replies and conversation
 // history belong to this launch only, even if the next one has the same name.
 func windowKey(c room.Card) string {
-	return team.ConversationKey(fmt.Sprintf("session:%s:%d:%s", c.ID, c.PID, c.HolderStart))
+	return team.WindowKey(c)
 }
 
 // TodayWindow resolves a local launch key independently of a seat or role.

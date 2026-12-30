@@ -93,7 +93,8 @@
   }
 
   // One mark for a member and for a role: a shape and a word, never colour alone.
-  const MARKS = { working: ['●', 'Working'], free: ['○', 'Free'], stopped: ['▲', 'Stopped'], limit: ['■', 'Limit reached'] };
+  const MARKS = { waiting_owner: ['?', 'Waits for you'], quiet: ['!', 'Quiet too long'],
+    waiting_member: ['◷', 'Waits for another member'], unknown: ['–', 'Unknown'], working: ['●', 'Working'], free: ['○', 'Free'], stopped: ['▲', 'Stopped'], limit: ['■', 'Limit reached'] };
   function mark(state, count) {
     const badge = node('span', 'tm-badge');
     const shape = node('span', 'tm-mark', MARKS[state][0]);
@@ -106,6 +107,7 @@
   // One state for a member, the same in the chain and in the list. running is
   // what the chain says: a role can run without a task from the list.
   function stateOf(m, running) {
+    if (m?.state && m.state !== 'stopped' && Object.hasOwn(MARKS, m.state)) return m.state;
     if (m && m.stop_state) return m.stop_state === 'limit' ? 'limit' : 'stopped';
     return (m && m.working) || running ? 'working' : 'free';
   }
@@ -117,7 +119,7 @@
       case 'steward': return 'Steward, looks after this computer';
       case 'deputy': return 'Stands in for the steward';
       case 'manager': return 'Manager of Sprint ' + r.sprint + (r.sprint_title ? ': ' + r.sprint_title : '');
-      case 'worker': return 'Worker on Sprint ' + r.sprint + (r.task ? ': ' + r.task : '');
+      case 'worker': return (r.sprint ? 'Worker on Sprint ' + r.sprint : 'Team member') + (r.task ? ': ' + r.task : '');
       default: return r.role;
     }
   }
@@ -135,6 +137,66 @@
     return n;
   }
 
+  function details(meta, m, showTask) {
+    if (!m?.working || !m.state) return;
+    if (showTask) meta.append(node('span', 'tm-state', m.task || 'Task unknown'));
+    const when = formatSince(m.since) || 'unknown';
+    const last = formatSince(m.last_output) || 'unknown';
+    meta.append(node('span', 'tm-state', 'Since ' + when + (m.window ?
+      ' · Last output ' + last : '')));
+    if (m.one_shot) meta.append(node('span', 'tm-state', m.starter ?
+      'One-shot · Contact ' + m.starter + ' to reply.' : 'One-shot · Starter unknown.'));
+  }
+
+  function chatLink(m) {
+    const label = 'Open chat with ' + (m.nick || m.name);
+    const link = window.bashyBoard.conversationLink('dm', m.name, label);
+    link.classList.add('tm-chat');
+    const url = new URL('today/', document.baseURI);
+    url.searchParams.set('seat', m.window ? 'window:' + m.window : 'member:' + m.agent_key);
+    link.href = url.href;
+    link.onclick = () => {
+      try {
+        sessionStorage.setItem('today.chat','open');
+        sessionStorage.setItem('today.beside',location.pathname);
+        sessionStorage.setItem('team.view',selected);
+      } catch {}
+    };
+    return link;
+  }
+
+  const views = document.getElementById('team-views');
+  const work = document.getElementById('team-work');
+  let selected = '';
+  function switchView(value) {
+    selected = value;
+    for (const b of views.children) b.setAttribute('aria-pressed', String(b.dataset.view === value));
+    chainEl.hidden = value !== 'chain';
+    work.hidden = value !== 'work';
+    membersTitleEl.hidden = listEl.hidden = value !== 'members';
+    if (value !== 'members') pickerEl.hidden = true;
+    if (value !== 'chain') closeChoices();
+    hideConfirm();
+  }
+  function renderWork(members) {
+    const header = node('div','tm-work');
+    for (const title of ['State','Member','Sprint','Task','Since','Chat']) header.append(node('span','',title));
+    work.replaceChildren(header);
+    for (const m of members) {
+      const row = node('div','tm-work');
+      row.dataset.state = stateOf(m);
+      const name = node('strong','',m.nick || m.name);
+      if (m.sessions > 1) name.append(node('small','',m.sessions + ' sessions'));
+      const since = node('span','tm-since',formatSince(m.since) || (m.working ? 'Unknown' : '—'));
+      if (m.working) since.append(node('small','', 'Last output ' + (formatSince(m.last_output) || 'unknown')));
+      const task = node('span','',m.task || (m.working ? 'Task unknown' : '—'));
+      if (m.todo) task.append(node('small','','Todo #' + m.todo));
+      row.append(mark(row.dataset.state), name, node('span','',m.sprint ? 'Sprint #' + m.sprint : m.working ? 'Sprint unknown' : '—'), task, since, chatLink(m));
+      work.append(row);
+    }
+    if (!members.length) work.append(node('p','tm-empty','No team members yet.'));
+  }
+
   function renderChain(rows, members) {
     chainEl.hidden = membersTitleEl.hidden = !rows.length;
     const byRole = new Map(rows.map(function (r) { return [r.role, r]; }));
@@ -142,7 +204,17 @@
     const open = openRole && [...chainRowsEl.children].find(function (e) { return e.dataset.role === openRole; });
     if (!byRole.has(openRole)) openRole = '';
     chainRowsEl.replaceChildren();
-    for (const r of rows) {
+    // Keep a starter and its descendants together even when names sort
+    // in the opposite order. A broken parent or cycle cannot hide a row.
+    const ordered = new Set();
+    function visit(r) {
+      if (ordered.has(r)) return;
+      ordered.add(r);
+      for (const child of rows) if (child.reports_to === r.role) visit(child);
+    }
+    for (const r of rows) if (!byRole.has(r.reports_to)) visit(r);
+    rows.forEach(visit);
+    for (const r of ordered) {
       if (open && r.role === openRole) {
         chainRowsEl.append(open);
         continue;
@@ -159,11 +231,14 @@
         if (r.member || r.running) {
           row.dataset.state = stateOf(members.find(function (m) { return r.member && m.name === r.member; }), r.running);
           meta.append(mark(row.dataset.state));
+          details(meta, members.find(m => m.name === r.member), !r.task && !r.sprint_title);
         }
       }
       const state = roleState(r);
       if (state) meta.append(node('span', 'tm-state', state));
       main.append(meta);
+      const member = members.find(m => m.name === r.member);
+      if (member) main.append(chatLink(member));
       row.append(main);
       if (r.can_change) {
         const change = node('button', 'tm-btn', r.name ? 'Change' : 'Choose');
@@ -307,7 +382,7 @@
     }
     // Who works stands first, then who needs a look, then who is free. The sort
     // keeps the order inside each group.
-    const count = { working: 0, stopped: 0, limit: 0, free: 0 };
+    const count = { waiting_owner: 0, quiet: 0, working: 0, waiting_member: 0, stopped: 0, limit: 0, free: 0, unknown: 0 };
     const order = Object.keys(count);
     const shown = members.map(function (m) {
       const role = chain.find(function (r) { return r.running && r.member === m.name; });
@@ -338,7 +413,10 @@
 
       const stateText = document.createElement('div');
       stateText.className = 'tm-state';
-      if (m.stop_state === 'limit') {
+      if (m.state && m.working && m.state !== 'stopped') {
+        stateText.textContent = [m.sprint && 'Sprint #' + m.sprint, m.task ? (m.state === 'working' ? 'Working on: ' : '') + m.task : (m.window ? 'Task unknown' : '')].filter(Boolean).join(' · ');
+
+      } else if (m.stop_state === 'limit') {
         const until = formatSince(m.stop_reset);
         stateText.textContent = until
           ? "Stopped: the plan's limit is used up until " + until
@@ -356,8 +434,9 @@
         stateText.hidden = !role; // the mark says the rest
       }
       meta.append(stateText);
+
       meta.insertBefore(mark(stateKey), stateText);
-      if (readOnly && m.sprint) meta.append(document.createTextNode('Sprint #' + m.sprint));
+      if (readOnly && m.sprint && !m.state) meta.append(document.createTextNode('Sprint #' + m.sprint));
       if (readOnly) {
         card.append(meta);
         listEl.append(card);
@@ -367,7 +446,7 @@
       const actions = document.createElement('div');
       actions.className = 'tm-actions';
       const who = m.nick || m.name;
-      if (m.working) { // a session the team did not start cannot be ended here
+      if (m.leased ?? m.working) { // a session the team did not start cannot be ended here
         const stopBtn = document.createElement('button');
         stopBtn.type = 'button';
         stopBtn.className = 'tm-btn';
@@ -380,7 +459,8 @@
             });
             return;
           }
-          const q = m.sprint ? 'Stop ' + who + ' on Sprint ' + m.sprint + '?' : 'Stop ' + who + '?';
+          const stopSprint = m.stop_sprint ?? m.sprint;
+          const q = stopSprint ? 'Stop ' + who + ' on Sprint ' + stopSprint + '?' : 'Stop ' + who + '?';
           askConfirm(q, 'Yes, stop', function () {
             return postAction('api/team/stop', m.name);
           });
@@ -420,6 +500,8 @@
           listEl.replaceChildren();
           countEl.hidden = true;
           renderChain([], []);
+          work.replaceChildren();
+          views.hidden = work.hidden = true;
           return;
         }
         setStatus((data && data.error) || 'Could not load your team right now.');
@@ -435,7 +517,14 @@
       }
       lastAddable = Array.isArray(data.addable) ? data.addable : [];
       renderChain(data.chain || [], data.members || []);
-      renderMembers(data.members || [], data.read_only, data.chain || []);
+      const members = data.members || [];
+      renderMembers(members.filter(m => !m.outside), data.read_only, data.chain || []);
+      renderWork(members);
+      views.hidden = false;
+      if (!selected) {
+        try { selected = sessionStorage.getItem('team.view'); sessionStorage.removeItem('team.view'); } catch {}
+      }
+      switchView(selected || 'members');
     } catch (e) {
       setStatus('Could not load your team right now.');
     }
@@ -447,6 +536,8 @@
     };
     return;
   }
+  for (const b of views.children) b.onclick = () => switchView(b.dataset.view);
+  addBtn.addEventListener('click', () => { if (selected !== 'members') switchView('members'); }, true);
   loadTeam();
   // Keep the list current, but never under a question or an open choice.
   setInterval(function () {

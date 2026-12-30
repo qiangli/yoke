@@ -211,6 +211,29 @@
     border-width: 2px;
   }
   .tm-row[data-state="working"] { background: color-mix(in srgb, var(--ok) 8%, transparent); box-shadow: inset 3px 0 var(--ok); }
+  #team-page [hidden] { display:none }
+  #team-status:empty { display:none }
+  #team-views { display:flex; margin-bottom:1rem; gap:.25rem }
+  #team-views .tm-btn { padding:.6rem clamp(.35rem,2vw,1rem); font-size:.85rem }
+  #team-views [aria-pressed=true] { background:var(--foreground); color:var(--background) }
+  .tm-chat { display:grid; place-items:center; width:40px; height:40px; color:inherit; border:1px solid var(--border); border-radius:50% }
+  .tm-chat:hover { background:var(--muted) }
+  .tm-chat svg { width:20px; height:20px }
+  .tm-work { display:grid; grid-template-columns: 1.4fr 1.3fr 1fr 2fr 1.25fr 42px; align-items:center; gap:.65rem; padding:.8rem; border-bottom:1px solid var(--border); overflow-wrap:anywhere }
+  .tm-work > * { min-width:0 }
+  .tm-work .tm-badge { justify-self:start; white-space:normal }
+  .tm-work small { display:block; color:var(--muted-foreground); margin-top:.25rem }
+  .tm-work:first-child { font-size:.85rem; font-weight:600; color:var(--muted-foreground) }
+  @media(max-width:760px) {
+    .tm-work:first-child { display:none }
+    .tm-since::before { content:"Since " }
+    .tm-work { grid-template-columns:1fr 42px; gap:.4rem; padding:.85rem .25rem }
+    .tm-work > * { grid-column:1 }
+    .tm-work .tm-chat { grid-column:2; grid-row:1/3 }
+  }
+  .tm-badge[data-state="waiting_owner"], .tm-badge[data-state="quiet"] {
+    background: #ffedc7; color: #743600;
+  }
   .tm-badge[data-state="working"] {
     border-color: var(--ok);
     color: var(--foreground);
@@ -271,6 +294,11 @@
       <button id="team-add-btn" class="tm-btn primary" type="button" hidden>Add a member</button>
     </div>
   </div>
+  <nav id="team-views" aria-label="Team view" hidden>
+    <button class="tm-btn" data-view="chain">Chain of command</button>
+    <button class="tm-btn" data-view="work">Work</button>
+    <button class="tm-btn" data-view="members">Members</button>
+  </nav>
   <p id="team-count" hidden></p>
 
   <p id="team-status" role="status"></p>
@@ -285,6 +313,7 @@
     </div>
   </section>
 
+  <section id="team-work" aria-label="Work" hidden></section>
   <section id="team-chain" hidden aria-labelledby="team-chain-title">
     <h2 id="team-chain-title">Who reports to whom</h2>
     <ul id="team-chain-rows"></ul>
@@ -295,6 +324,7 @@
   <section id="team-list" aria-live="polite"></section>
 </main>
 
+<script src="dashboard.js"></script>
 <script src="team.js"></script>
 </body>
 </html>

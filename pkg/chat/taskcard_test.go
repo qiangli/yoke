@@ -70,7 +70,7 @@ func TestInvokePublishesTaskCardWhileRunningAndRemovesOnCompletion(t *testing.T)
 	cwd := t.TempDir()
 	go func() {
 		res, err := Invoke(context.Background(), Options{
-			Agent: "codex", Role: "reviewer", Task: "review login visibility",
+			Agent: "codex", Role: "reviewer", Task: "sprint 1008 review login visibility",
 			Instruction: "fix the login\nbug in detail", Cwd: cwd, ReadOnly: true,
 		}, r)
 		done <- invokeOutcome{res, err}
@@ -85,7 +85,7 @@ func TestInvokePublishesTaskCardWhileRunningAndRemovesOnCompletion(t *testing.T)
 	if c.Mode != "oneshot" || c.Role != "reviewer" || c.PID != os.Getpid() {
 		t.Errorf("card attribution = %+v", c)
 	}
-	if c.Tool == "" || c.Cwd != cwd || c.Task != "review login visibility" {
+	if c.Sprint != 1008 || c.Tool == "" || c.Cwd != cwd || c.Task != "sprint 1008 review login visibility" {
 		t.Errorf("card details = %+v", c)
 	}
 	if !strings.HasPrefix(c.ID, "oneshot-") {

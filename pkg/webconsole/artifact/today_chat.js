@@ -328,7 +328,7 @@
     if (current() === a && !terminal.hidden && !terminal.disabled) terminal.click();
   }
   document.addEventListener('today-wait-open', e => openWaitingTerminal(e.detail.session));
-  const seatName = /^(manager|supervisor):[1-9][0-9]*$/;
+  const seatName = /^(?:(manager|supervisor):[1-9][0-9]*|(?:window|member):[a-f0-9]{32})$/;
   // Use the same controls around the local feed, the hosted frame and the
   // hosted text view. Neither pane is remounted when the layout changes.
   function installLayout() {
@@ -830,10 +830,9 @@
       }
     }
   })();
-  // A link from another page names a sprint's seat, never a session: the seat
-  // finds whoever holds it now. It outlives the sign-in page.
+  // Sprint follows a role. Team can pin a specific launch or an idle member.
   const opening = 'today.open.' + account;
-  let wanted = '', fresh = '';
+  let wanted = '', fresh = '', preview;
   try {
     wanted = new URLSearchParams(location.search).get('seat') || sessionStorage.getItem(opening) || '';
     if (!seatName.test(wanted)) wanted = '';
@@ -841,10 +840,24 @@
   } catch {}
   function openWanted(focus = false) {
     const [role, number] = wanted.split(':');
-    const a = agents.find(a => a.seats.includes(wanted));
+    const a = agents.find(a => role === 'window' ?
+      a.session_key === number || a.one_shot && a.window === number : role === "member" ? a.id === number : a.seats.includes(wanted));
     wanted = '';
     try { sessionStorage.removeItem(opening) } catch {}
-    if (a) choose(a, focus);
+    if (a) {
+      choose(a, focus);
+      if (role === 'member' && !a.running && !a.busy && view.can_start && !account) showIdle(a);
+      if (role === 'window' && !account) {
+        fetch('/api/team?preview=' + number, {cache:'no-store'}).then(r => r.ok ? r.json() : null)
+          .then(data => {
+            if (!data?.lines || current()?.id !== a.id) return;
+            preview = {key:number, lines:data.lines};
+            draw();
+          }).catch(() => {});
+      }
+    } else if (role === 'window' || role === 'member') {
+      unavailable('This session is no longer available.');
+    }
     else {
       if (agents.length && !active) choose(drafts.agent() || agents[0], false);
       status('Sprint ' + number + ' has no ' + role + ' to chat with here.');
@@ -1031,7 +1044,7 @@
     for (const seat of seats) {
       if (!seat.name && seat.id !== 'assistant') continue;
       const member = members.find(m => seat.agent_key ?
-        m.agent_key === seat.agent_key || seat.role_key && m.agent_key === seat.role_key :
+        m.window === seat.session_key && !!m.window || !m.one_shot && (m.agent_key === seat.agent_key || seat.role_key && m.agent_key === seat.role_key) :
         m.name === seat.name || m.nick === seat.name);
       if (view.needs_assistant && !account && seat.id === 'assistant') continue;
       if (member) assigned.add(member);
@@ -1069,16 +1082,18 @@
       if (seat.id.startsWith('manager:')) a.work = seat.task;
       map.set(id, a);
     }
-    for (const m of members)
-      if (!assigned.has(m) && !map.has(m.agent_key || m.name)) map.set(m.agent_key || m.name, {
+    for (const m of members) {
+      const id = m.one_shot && m.window || m.agent_key || m.name;
+      if (!assigned.has(m) && !map.has(id)) map.set(id, {
         ...m,
-        id: m.agent_key || m.name,
+        id,
         memberName: m.name,
         nick: m.nick || m.name,
         seats: [],
         busy: !!m.working,
         running: false
       });
+    }
     // A member's session that ended is no address. The next message starts one.
     for (const a of map.values())
       if (!a.running && !a.stopped && a.memberName && a.seat?.startsWith('member:')) a.seat = undefined;
@@ -1299,18 +1314,27 @@
     const a = current();
     if (!a) return;
     terminalButton(a);
-    form.hidden = !!a.busy || !!ended || !!a.stopped;
+    form.hidden = !!a.one_shot || !!a.busy || !!ended || !!a.stopped;
     if (ended || a.stopped) {
       send.disabled = true;
       notice.replaceChildren();
     }
     assistantAction();
     const task = (a.task || '').trim().replace(/[.]+$/, '');
-    availability.textContent = ended ? a.nick + "'s session has ended." : a.stopped ?
+    availability.textContent = a.one_shot ? 'This one-shot cannot take an answer. ' +
+      (a.starter ? 'Contact ' + a.starter + ' instead.' : 'Starter unknown.') : ended ? a.nick + "'s session has ended." : a.stopped ?
       'This session cannot take messages while stopped.' : a.busy ? a.nick + ' is busy with other work' + (task ? ': ' + task : '') +
       '.' :
       a.seat && !a.running && a.seat !== 'assistant' ? a.nick +
       "'s session has ended. Your message waits for the next one." : '';
+    if (a.one_shot && a.starter) {
+      const starter = agents.find(other => other !== a && [other.name,other.memberName,other.nick].includes(a.starter));
+      if (starter) {
+        const contact = button('starter','Chat with ' + starter.nick);
+        contact.onclick = () => choose(starter);
+        availability.append(' ', contact);
+      }
+    }
     availability.hidden = !availability.textContent;
     agent.replaceChildren(...label(a, false));
     agent.querySelector('strong').id = 'today-chat-title';
@@ -1324,7 +1348,8 @@
       ['waiting', 'delivered', 'sent'].includes(sent.status) &&
       Date.now() - Date.parse(sent.ts) >= 60000;
     const canWatch = overdue && !terminal.hidden && !terminal.disabled && !!a.session_key && a.running;
-    const hash = JSON.stringify([messages, working(a), !!ended, a.stopped, overdue, canWatch]);
+    const recent = preview && preview.key === (a.session_key || a.window) ? preview.lines : '';
+    const hash = JSON.stringify([recent, messages, working(a), !!ended, a.stopped, overdue, canWatch]);
     if (rendered === hash) return;
     const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
     rendered = hash;
@@ -1373,7 +1398,9 @@
       }, m.delivery || m.status));
       list.append(box);
     }
-    if (overdue) {
+    if (recent) list.append(el('pre', {class:'tc-empty', style:'white-space:pre-wrap;overflow-wrap:anywhere'}, recent));
+    else if (a.one_shot) list.append(el('div', {class:'tc-empty'}, 'No recent output available.'));
+    else if (overdue) {
       const wait = el('div', {class:'tc-empty', role:'status'},
         'No reply yet. The agent may still be working or may have answered only in the terminal.');
       if (canWatch) {
@@ -1750,7 +1777,7 @@
     e.preventDefault();
     const a = current(),
       text = input.value;
-    if (a?.stopped || ended || !text.trim() || send.disabled || agent.disabled) return;
+    if (a?.one_shot || a?.stopped || ended || !text.trim() || send.disabled || agent.disabled) return;
     if (!a) {
       if (view.phone) return;
       if (view.needs_assistant) return agent.click();
