@@ -168,6 +168,13 @@
   const form = el('form', {
     id: 'today-chat-form'
   }, input, send);
+  const replying = button('cancel-reply', '');
+  replying.hidden = true;
+  replying.onclick = () => {
+    replying.hidden = true;
+    delete replying.dataset.update;
+  };
+  form.prepend(replying);
   const alertHost = el('div', { id: 'today-chat-alert', role: 'alert' });
   alertHost.hidden = true;
   alertHost.dataset.sounds = '0';
@@ -1099,6 +1106,7 @@
     if (active) drafts.set(key(), input.value);
     ended = null;
     if (a.id !== active) {
+      replying.onclick();
       fresh = '';
       closeViewer();
     }
@@ -1249,6 +1257,17 @@
         class: 'tc-msg' + (own ? ' tc-owner' : '')
       });
       (own ? appendSafeText : appendAnswer)(box, m.text || '');
+      if (m.recipient) box.append(el('div', {class:'tc-who'}, 'To ' + m.recipient));
+      if (m.update_id && !ended && !a.stopped && a.seats.includes(m.seat)) {
+        const reply = el('button', {type:'button', class:'tc-msg-retry'}, 'Reply to ' + (m.speaker || a.nick));
+        reply.onclick = () => {
+          replying.dataset.update = m.update_id;
+          replying.textContent = 'Reply to ' + (m.speaker || a.nick) + ' ×';
+          replying.hidden = false;
+          input.focus();
+        };
+        box.append(reply);
+      }
       if (m.status === 'error' && last && !ended && !a.stopped) {
         const text = last,
           retry = el('button', {
@@ -1655,6 +1674,11 @@
       if (view.phone) return;
       if (view.needs_assistant) return agent.click();
       return deliver(text, 'assistant', pending?.text === text ? pending.id : undefined)
+    }
+    if (replying.dataset.update) {
+      const update = replying.dataset.update;
+      replying.onclick();
+      return deliver(text, update);
     }
     if (!a.seat || fresh === a.id) return start?.();
     const previous = failures.get(key()) || pending;

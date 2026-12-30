@@ -99,7 +99,7 @@ func (d relayDM) promptAt(request string, text string) func() (string, error) {
 		}
 		brief, err := agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
 		if d.Agent == "assistant" {
-			brief = assistantBrief + brief
+			brief = assistantBrief + openUpdateBrief(events) + brief
 		}
 		return brief + text, err
 	}
@@ -255,7 +255,7 @@ func relayDMRoomEvents(st *State, debugRaw bool) ([]relayDMEvent, error) {
 					out[pos].Status = "not delivered"
 				} else {
 					out[pos].Status = "answered"
-					out[pos].Today = &TodayRef{ID: ref.ID, Seat: ref.Seat, AgentKey: ref.AgentKey}
+					out[pos].Today = &TodayRef{ID: ref.ID, Seat: ref.Seat, AgentKey: ref.AgentKey, ReplyTo: out[pos].Today.ReplyTo}
 				}
 			}
 			if e.Kind == "today-status" {

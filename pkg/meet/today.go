@@ -137,6 +137,7 @@ type TodayRef struct {
 	Detail   string `json:"detail,omitempty"`
 	// Only for unprompted agent messages. Stable across role changes.
 	UpdateFrom string `json:"update_from,omitempty"`
+	ReplyTo    string `json:"reply_to,omitempty"`
 }
 type TodayReceipt struct {
 	TodayRef
@@ -229,22 +230,6 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, turns *syn
 			question = true
 		}
 	}
-	seats, err := TodaySeats()
-	if err != nil {
-		return r, err
-	}
-	var dest TodaySeat
-	for _, s := range seats {
-		if s.ID == seat {
-			dest = s
-			break
-		}
-	}
-	// Unlike a durable role, a window has no successor's inbox.
-	liveOnly = liveOnly || strings.HasPrefix(seat, "session:")
-	if dest.ID == "" || dest.Stopped != "" && !question || liveOnly && !dest.CanReceiveNow() {
-		return r, ErrTodaySeat
-	}
 	dm, err := ensureRelayDM("assistant", human)
 	if err != nil {
 		return r, err
@@ -262,9 +247,47 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, turns *syn
 	if err != nil {
 		return r, err
 	}
+	// The reply address is an opaque update ID, never an agent supplied by
+	// the browser. Resolve it in this owner's room under the mail lock.
+	var update *TodayRef
+	if strings.HasPrefix(seat, "update.") {
+		for _, e := range events {
+			if e.Kind == "agent-mail" && e.Today != nil && e.Today.UpdateFrom != "" && e.Today.ID == seat {
+				update = e.Today
+				break
+			}
+		}
+		if update == nil || update.Seat == "assistant" {
+			return r, ErrTodaySeat
+		}
+		seat = update.Seat
+	}
+	seats, err := TodaySeats()
+	if err != nil {
+		return r, err
+	}
+	var dest TodaySeat
+	for _, s := range seats {
+		if s.ID == seat {
+			dest = s
+			break
+		}
+	}
+	// Unlike a durable role, a window has no successor's inbox.
+	liveOnly = liveOnly || strings.HasPrefix(seat, "session:")
+	if dest.ID == "" || dest.Stopped != "" && !question || liveOnly && !dest.CanReceiveNow() {
+		return r, ErrTodaySeat
+	}
+	replyTo := ""
+	if update != nil {
+		if dest.AgentKey != update.AgentKey || dest.card.ID != "" && windowKey(dest.card) != update.UpdateFrom {
+			return r, ErrTodaySeat
+		}
+		replyTo = update.ID
+	}
 	for _, e := range events {
 		if e.Today != nil && e.Today.ID == id && e.Role == "user" {
-			if e.Today.Seat != seat || e.Text != text || strings.HasPrefix(seat, "session:") && e.Today.AgentKey != dest.AgentKey {
+			if e.Today.ReplyTo != replyTo || e.Today.Seat != seat || e.Text != text || strings.HasPrefix(seat, "session:") && e.Today.AgentKey != dest.AgentKey {
 				return r, ErrTodaySeat
 			}
 			return TodayReceipt{*e.Today, e.Status}, nil
@@ -289,7 +312,7 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, turns *syn
 			return r, ErrTodaySeat
 		}
 	}
-	r = TodayReceipt{TodayRef{ID: id, Seat: seat, AgentKey: dest.AgentKey}, "sent"}
+	r = TodayReceipt{TodayRef{ID: id, Seat: seat, AgentKey: dest.AgentKey, ReplyTo: replyTo}, "sent"}
 	if seat == "assistant" {
 		_, _, err = startAssistantTurn(ctx, human, text, &r.TodayRef, turns)
 		return r, err
@@ -506,6 +529,12 @@ func TodayView(human string) (map[string]any, error) {
 		}
 		if m.Today != nil {
 			item["seat"] = m.Today.Seat
+			if m.Today.UpdateFrom != "" && m.Today.Seat != "assistant" {
+				item["update_id"] = m.Today.ID
+			}
+			if m.Role == "owner" && m.Today.ReplyTo != "" {
+				item["recipient"] = m.Today.Seat
+			}
 			item["agent_key"] = m.Today.AgentKey
 			// Mail queued for the vacant role stays with that seat. A message
 			// stamped for a different live window never follows a reassignment.
@@ -692,4 +721,28 @@ func AssignTodayAssistant(human, name string) (team.AssistantCandidate, error) {
 		return team.AssistantCandidate{}, ErrAssistantAnswering
 	}
 	return team.AssignAssistant(human, name)
+}
+
+// Only a targeted owner reply closes an update. Never infer a recipient
+// from the words of an unaddressed message.
+func openUpdateBrief(events []Event) string {
+	answered := map[string]bool{}
+	for _, e := range events {
+		if e.Kind == "human" && e.Today != nil {
+			answered[e.Today.ReplyTo] = true
+		}
+	}
+	var b strings.Builder
+	for _, e := range events {
+		ref := e.Today
+		if e.Kind != "agent-mail" || ref == nil || ref.UpdateFrom == "" || answered[ref.ID] {
+			continue
+		}
+		name, ok := strings.CutPrefix(ref.Seat, "member:")
+		if !ok || !todayID.MatchString(name) {
+			continue
+		}
+		fmt.Fprintf(&b, "Open update %s from %s. If addressed to this member, forward verbatim with bashy mb send %s 'TEXT'. This is not approval.\n", ref.ID, name, name)
+	}
+	return b.String()
 }

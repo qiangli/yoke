@@ -113,8 +113,12 @@ func visitRosterDevice(t *testing.T, manager, supervisor, busy, unassigned, phon
 				if len(f.starts) > 0 && !f.failed {
 					seats = append(seats, map[string]any{"id": "member:yara", "live": true, "name": "yara"})
 				}
-				messages := []map[string]string{{"role": "assistant", "text": "Good morning"}, {"role": "agent", "seat": "supervisor:12", "text": "Seeds ready"}}
+				messages := []map[string]string{{"role": "assistant", "text": "Good morning"}, {"role": "agent", "seat": "supervisor:12", "text": "Seeds ready", "update_id": "update.seed"}}
 				for _, a := range f.posts {
+					if a.Seat == "update.seed" {
+						messages = append(messages, map[string]string{"role": "owner", "text": a.Text, "seat": "supervisor:12", "recipient": "supervisor:12"})
+						continue
+					}
 					messages = append(messages, map[string]string{"role": "owner", "text": a.Text, "seat": a.Seat}, map[string]string{"role": "agent", "text": "Received " + a.Text, "seat": a.Seat})
 				}
 				encode(map[string]any{"phone": phone, "needs_assistant": f.unassigned, "can_start": true, "assistant_name": "Silas", "seats": seats, "messages": messages})
@@ -177,6 +181,19 @@ func TestTodayAskAssistant(t *testing.T) {
 	defer f.Unlock()
 	if len(f.posts) != 1 || f.posts[0].Text != "Hello\nHow are you?" || f.posts[0].Seat != "assistant" || f.posts[0].ID == "" {
 		t.Fatal(f.posts)
+	}
+}
+func TestTodayReplyAction(t *testing.T) {
+	for _, phone := range []bool{false, true} {
+		ctx, f := visitRosterDevice(t, true, true, false, false, phone)
+		useChat(t, ctx, clickChat("Silas"), clickChat("Garden plan"), seeChat("Seeds ready"))
+		useChat(t, ctx, clickStill(".tc-msg-retry"), seeChat("Reply to Maya ×"))
+		useChat(t, ctx, typeChat("continue"), chromedp.KeyEvent(kb.Enter), seeChat("To supervisor:12"))
+		f.Lock()
+		if len(f.posts) != 1 || f.posts[0].Seat != "update.seed" || f.posts[0].Text != "continue" {
+			t.Error(f.posts)
+		}
+		f.Unlock()
 	}
 }
 func TestTodayWriteManager(t *testing.T) {
