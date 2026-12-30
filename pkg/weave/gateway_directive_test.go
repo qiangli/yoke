@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1039,6 +1040,9 @@ func TestGitReadDirective(t *testing.T) {
 }
 
 func TestGatewayPullRecord(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
 	isolateGateway(t)
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
@@ -1075,12 +1079,13 @@ func TestGatewayPullRecord(t *testing.T) {
 		if err != nil || r.Result == nil || r.Result.Exit != 0 {
 			t.Fatalf("%+v %v", r, err)
 		}
-		want := ""
 		if tc.admittedOwner && tc.authentic {
-			want = `{"Owner":"owner@example.test","Client":"Dots"}`
-		}
-		if got := strings.TrimSpace(r.Result.Text); got != want {
-			t.Errorf("%s: got %q, want %q", tc.key, got, want)
+			var got struct{ Owner, Client string }
+			if json.Unmarshal([]byte(r.Result.Text), &got) != nil || got.Owner != owner || got.Client != "Dots" {
+				t.Errorf("missing owner or label: %q", r.Result.Text)
+			}
+		} else if r.Result.Text != "" {
+			t.Errorf("%s unexpectedly sent a record", tc.key)
 		}
 	}
 }

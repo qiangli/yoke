@@ -1271,7 +1271,8 @@ func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir st
 		cmd.Env = os.Environ()
 		// Plain pulls have no caller stdin. Give only the gate this display
 		// record, separate from both the caller flag and the approved argv.
-		if gatewayPlainRun(d) && d.record.Owner != "" && (argvForRecord(d.Args.Argv)) {
+		if gatewayPlainRun(d) && d.record.Owner != "" && argvForRecord(d.Args.Argv) {
+			d.record.Client = strings.TrimSpace(d.record.Client)
 			if len(d.record.Client) > 40 {
 				d.record.Client = ""
 			}
