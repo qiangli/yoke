@@ -275,7 +275,8 @@ func TestShellShimEmptyArgs(t *testing.T) {
 		in   *os.File
 		want string
 	}{{slave, "-i"}, {nil, "-s"}} {
-		cmd := exec.Command(shim)
+		cmd := exec.Command("/bin/sh", "-c", `exec "$SHELL"`)
+		cmd.Env = forcedShellEnv(os.Environ(), target, dir)
 		if tt.in != nil {
 			cmd.Stdin = tt.in
 		}

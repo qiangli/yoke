@@ -431,8 +431,8 @@ func TestForcedShellEnv(t *testing.T) {
 			}
 		}
 	} else {
-		if s := find("SHELL="); s != "/opt/bashy" {
-			t.Fatalf("SHELL not pinned to bashy: %q", s)
+		if s := find("SHELL="); s != "/shims/bash" {
+			t.Fatalf("SHELL not pinned to bash shim: %q", s)
 		}
 	}
 	if s := find("CLAUDE_CODE_SHELL="); s != "/opt/bashy" {
@@ -446,6 +446,9 @@ func TestForcedShellEnv(t *testing.T) {
 func TestForcedShellEnvNoShimNoPath(t *testing.T) {
 	// With no shim dir, PATH is left untouched and no PATH entry is invented.
 	got := forcedShellEnv([]string{"PATH=/usr/bin", "HOME=/h"}, "/opt/bashy", "")
+	if runtime.GOOS != "windows" && !slices.Contains(got, "SHELL=/bin/sh") {
+		t.Fatalf("missing fallback shell: %q", got)
+	}
 	if !slices.Contains(got, "PATH=/usr/bin") {
 		t.Fatalf("PATH should be unchanged when shimDir empty: %#v", got)
 	}

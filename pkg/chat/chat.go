@@ -1255,8 +1255,8 @@ func ensureShims(bashy string) string {
 }
 
 // forcedShellEnv returns base with the bashy-shell routing vars applied: shimDir
-// prepended to PATH (when non-empty), and SHELL + CLAUDE_CODE_SHELL pinned to
-// bashy. Pure and deterministic so it can be tested without spawning a process.
+// prepended to PATH (when non-empty), SHELL pointing to the bash shim,
+// and CLAUDE_CODE_SHELL pinned to bashy. Pure and deterministic so it can be tested without spawning a process.
 func forcedShellEnv(base []string, bashy, shimDir string) []string {
 	return forcedShellEnvFor(base, bashy, shimDir, runtime.GOOS == "windows")
 }
@@ -1284,7 +1284,11 @@ func forcedShellEnvFor(base []string, bashy, shimDir string, windows bool) []str
 		out = nativepath.SetPath(out, windows, cur)
 	}
 	if !windows {
-		out = append(out, "SHELL="+bashy)
+		shell := "/bin/sh" // Still provide a shell if the shim could not be written.
+		if shimDir != "" {
+			shell = filepath.Join(shimDir, "bash")
+		}
+		out = append(out, "SHELL="+shell)
 	}
 	out = append(out, "CLAUDE_CODE_SHELL="+bashy)
 	return out
