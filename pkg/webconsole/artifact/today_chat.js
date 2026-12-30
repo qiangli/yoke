@@ -227,7 +227,7 @@
       .tc-layout.tc-stack > #today-chat-slot {grid-area:3/1;margin-top:16px}
       .tc-layout[data-only=chat] > #today-chat-slot {grid-area:1/1/3/2;margin-top:0}
       .tc-layout[data-only=chat] > #today-feed-pane,.tc-layout[data-only=chat] > .tc-edge,.tc-layout[data-only=page] > #today-chat-slot,
-      .tc-layout > [hidden],.tc-layout .tc-bar-button[hidden],body.tc-chat-only #today-needs {display:none!important}
+      .tc-layout > [hidden],.tc-layout .tc-bar-button[hidden] {display:none!important}
       .tc-layout.tc-stack {grid-template-rows:46px auto auto}
       .tc-layout.tc-stack[data-only=chat] {grid-template-rows:auto}
       .tc-layout.tc-stack[data-only=chat] > #today-chat-slot {grid-area:1/1}
@@ -297,7 +297,6 @@
     function display() {
       if (closed) layout.dataset.only = closed === 'chat' ? 'page' : 'chat';
       else delete layout.dataset.only;
-      document.body.classList.toggle('tc-chat-only', closed === 'page');
       document.dispatchEvent(new Event('bashy-panes'));
       closeChat.hidden = closePage.hidden = !!closed;
       reopen.hidden = !closed || wayBack() !== reopen;
@@ -391,7 +390,13 @@
         // A link to a chat belongs to the chat beside it.
         inside?.addEventListener('click', e => {
           const a = e.target.closest?.('a[href]');
-          if (!a || !plain(e) || a.origin !== location.origin || a.pathname !== home) return;
+          if (!a || !plain(e) || a.origin !== location.origin) return;
+          // The sign-in page opens in no frame. Today brings this page back.
+          if (a.pathname === new URL('login', document.baseURI).pathname) {
+            e.preventDefault();
+            return location.assign('login?next=%2Ftoday%2F');
+          }
+          if (a.pathname !== home) return;
           e.preventDefault();
           const seat = new URL(a.href).searchParams.get('seat') || '';
           if (!seatName.test(seat)) return beside([...nav.children].find(l => l.pathname === home));

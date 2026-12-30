@@ -79,10 +79,16 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	}
 	run("open the list", chromedp.Click("#needs-btn", chromedp.ByQuery))
 	is("the list", seen+`('#bd-plan')`)
-	run("chat only", chromedp.Evaluate(`localStorage.setItem('bashy.apps.config','{"v":2}')`, nil), chromedp.Navigate(base+"/today/"))
+	run("Today", chromedp.Evaluate(`localStorage.setItem('bashy.apps.config','{"v":2}')`, nil), chromedp.Navigate(base+"/today/"))
 	is("no bell beside the list", `!`+seen+`('#needs-btn')&&document.querySelector('#today-needs').compareDocumentPosition(document.querySelector('#today-status'))===4`)
-	run("close the page", chromedp.Evaluate(`document.body.classList.add('tc-chat-only');document.dispatchEvent(new Event('bashy-panes'))`, nil))
-	is("bell with the page closed", seen+`('#needs-btn')`)
+	needs := chromedp.Tasks{chromedp.Click("#look-menu summary", chromedp.ByQuery), chromedp.Click("[data-look=showNeeds]", chromedp.ByQuery), chromedp.Click("#look-menu summary", chromedp.ByQuery)}
+	run("chat only", chromedp.Click("#today-chat-hide-page", chromedp.ByQuery), chromedp.Evaluate(`document.querySelector('#today-needs').hidden=false`, nil))
+	is("the list above the chat", seen+`('#today-needs')&&!`+seen+`('#needs-btn')&&!`+seen+`('#today-feed-pane')`)
+	run("off", needs)
+	is("off above the chat", `!`+seen+`('#today-needs')&&`+seen+`('#needs-btn')`)
+	run("on", needs)
+	is("on again above the chat", seen+`('#today-needs')&&!`+seen+`('#needs-btn')`)
+	run("the page again", chromedp.Click("#today-chat-reopen", chromedp.ByQuery))
 	run("beside", chromedp.Navigate(base+"/today/"), chromedp.Click(`#today-nav a[href="sprint/"]`, chromedp.ByQuery))
 	is("Sprint beside the chat has no second Needs you", inFrame+`('#bd-page > bashy-stats')&&!`+inFrame+`('#bd-needs-box')`)
 	// Every page has the same frame: the bar and the content start at the same
