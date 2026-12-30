@@ -413,7 +413,7 @@ body.standalone #bar { flex: none; }
    would stand on the picture itself get a card under them. */
 body.standalone > #bg { z-index: -1; }
 body.standalone.has-bg #app-foot { margin-top: auto; }
-body.standalone.has-bg :is(#bd-body, #bd-page > bashy-stats, #team-page, #today-needs, #app-foot) {
+body.standalone.has-bg :is(#bd-body, #bd-page > bashy-stats, #bd-plan, #team-page, #today-needs, #app-foot) {
   background: color-mix(in srgb, var(--card) 88%, transparent);
 }
 body.standalone.has-bg #bd-body { padding: 1rem; }
