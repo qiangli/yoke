@@ -155,8 +155,7 @@ document.addEventListener('DOMContentLoaded', () => {
     for (const c of checks) c.checked = cfg[c.dataset.look] !== false;
     if (bell) {
       const lost = failed > 1; // one missed reading is a restart, not news
-      // Today with its page closed (chat only) hides its list too.
-      bell.hidden = framed || !lost && !(open && (noNeeds || document.body.classList.contains('tc-chat-only')));
+      bell.hidden = framed || !lost && !(open && noNeeds);
       bell.querySelector('b').textContent = lost ? '!' : open > 99 ? '99+' : open || '';
       bell.title = lost ? 'What waits for you cannot be read now' : open === 1 ? '1 request waits for you' : open + ' requests wait for you';
       bell.setAttribute('aria-label', bell.title);
