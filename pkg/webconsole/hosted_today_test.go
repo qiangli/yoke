@@ -117,6 +117,43 @@ func TestHostedTodayComputer(t *testing.T) {
 	}
 }
 
+// TestHostedTodayComputerNameVisible: with two computers and no stored
+// choice, the chosen computer's name must be visible under the header
+// without clicking the "..." menu (Sirin's must-fix before the tag).
+func TestHostedTodayComputerNameVisible(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte(`<div id="today-chat-slot" data-hosted="account"></div><script src="/chat.js"></script>`))
+		case "/chat.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			w.Write([]byte(artifact.TodayChat))
+		case "/api/today/chat/messages":
+			w.Header().Set("X-Today-Computers", `[{"name":"desk","id":"one"},{"name":"work","id":"two"}]`)
+			w.Header().Set("X-Today-Machine", "one")
+			w.Write([]byte(`{"messages":[{"text":"only on desk","role":"assistant"}]}`))
+		}
+	}))
+	defer srv.Close()
+	alloc, stop := chromedp.NewExecAllocator(t.Context(), browserOpts()...)
+	defer stop()
+	browser, finish := chromedp.NewContext(alloc)
+	defer finish()
+	ctx, cancel := context.WithTimeout(browser, 16*time.Second)
+	defer cancel()
+	wait := func(s string) chromedp.Action {
+		return chromedp.Poll(s, nil, chromedp.WithPollingTimeout(4*time.Second))
+	}
+	// Visible without any click: no #today-chat-more / #today-chat-menu interaction before this check.
+	visible := `(()=>{const l=document.querySelector('#today-chat-computer')?.closest('label');const m=document.querySelector('#today-chat-menu');return !!l&&!l.hidden&&l.checkVisibility()&&m.hidden&&document.body.innerText.includes('work')})()`
+	if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL),
+		wait(`document.querySelector('#today-chat-computer')?.value==='one'`),
+		wait(visible)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHostedTodayPolling(t *testing.T) {
 	times := make(chan time.Time, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

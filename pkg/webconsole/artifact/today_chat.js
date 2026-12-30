@@ -388,8 +388,7 @@
     id: 'today-chat-computer'
   });
   const computerLabel = el('label', {}, 'Computer ', computer);
-  computerLabel.hidden = true;
-  menu.append(computerLabel);
+  computerLabel.style.cssText = "display:block;padding:8px 16px 0;font-size:13px"; computerLabel.hidden = true; card.firstChild.after(computerLabel);
   const appoint = button('assign', '');
   function updateMenu() {
     more.hidden = !Array.from(menu.children).some(item => !item.hidden);
@@ -472,7 +471,7 @@
     }
     computer.replaceChildren(...choices.map(c => new Option(c.name, c.id)));
     computer.value = machine;
-    computerLabel.hidden = choices.length === 1 && !!computer.value;
+    computerLabel.hidden = choices.length === 1 && !!computer.value; computerLabel.style.display = computerLabel.hidden ? 'none' : 'block';
     updateMenu();
   }
   computer.onchange = () => {
