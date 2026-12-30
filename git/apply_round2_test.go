@@ -51,7 +51,7 @@ func TestApplyRoundTwo(t *testing.T) {
 					rc := 0
 					msg := ""
 					if host {
-						c := exec.Command("/usr/bin/git", args...)
+						c := exec.Command("git", args...)
 						c.Dir = cwd
 						c.Stdin = strings.NewReader(tc.patch)
 						b, e := c.CombinedOutput()
@@ -166,7 +166,7 @@ func TestApplyConflictAndGitlink(t *testing.T) {
 				want := 128
 				if conflict {
 					runHostApply(t, d, "update-index", "--force-remove", "f")
-					cmd := exec.Command("/usr/bin/git", "update-index", "--index-info")
+					cmd := exec.Command("git", "update-index", "--index-info")
 					cmd.Dir = d
 					cmd.Stdin = strings.NewReader("100644 " + hash + " 2\tf\n")
 					if b, e := cmd.CombinedOutput(); e != nil {

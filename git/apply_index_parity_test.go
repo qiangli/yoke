@@ -49,7 +49,7 @@ func TestApplyIndexParity(t *testing.T) {
 			hostMessage, hostErr := c.CombinedOutput()
 			hostRC := 0
 			if hostErr != nil {
-				hostRC = hostErr.(*exec.ExitError).ExitCode()
+				hostRC = parityGitExitCode(t, hostErr)
 			}
 			res, err := Exec(t.Context(), ours, append([]string{"apply"}, args...))
 			if err != nil {
@@ -94,13 +94,13 @@ func TestApplyIndexStdinAndEmptyParity(t *testing.T) {
 			if err := os.CopyFS(ours, os.DirFS(host)); err != nil {
 				t.Fatal(err)
 			}
-			c := exec.Command("/usr/bin/git", "apply", "--index", "-")
+			c := exec.Command("git", "apply", "--index", "-")
 			c.Dir = host
 			c.Stdin = strings.NewReader(tc.patch)
 			message, hostErr := c.CombinedOutput()
 			rc := 0
 			if hostErr != nil {
-				rc = hostErr.(*exec.ExitError).ExitCode()
+				rc = parityGitExitCode(t, hostErr)
 			}
 			ctx := WithCommandInput(context.Background(), strings.NewReader(tc.patch))
 			res, err := Exec(ctx, ours, []string{"apply", "--index", "-"})
@@ -190,12 +190,12 @@ func TestApplyGeneratedPatchParity(t *testing.T) {
 				args = append(args, "-R")
 			}
 			args = append(args, "p")
-			c := exec.Command("/usr/bin/git", args...)
+			c := exec.Command("git", args...)
 			c.Dir = host
 			hostMessage, hostErr := c.CombinedOutput()
 			hostRC := 0
 			if hostErr != nil {
-				hostRC = hostErr.(*exec.ExitError).ExitCode()
+				hostRC = parityGitExitCode(t, hostErr)
 			}
 			res, err := Exec(t.Context(), ours, args)
 			if err != nil {
@@ -287,7 +287,7 @@ func TestApplyMultiFileAndLinkParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			args := []string{"apply", "--index", "p"}
-			c := exec.Command("/usr/bin/git", args...)
+			c := exec.Command("git", args...)
 			c.Dir = host
 			if b, err := c.CombinedOutput(); err != nil {
 				t.Fatalf("host: %v: %s", err, b)
@@ -347,7 +347,7 @@ func TestApplyIndexFromSubfolder(t *testing.T) {
 	if err := os.CopyFS(ours, os.DirFS(host)); err != nil {
 		t.Fatal(err)
 	}
-	c := exec.Command("/usr/bin/git", "apply", "--index", "p")
+	c := exec.Command("git", "apply", "--index", "p")
 	c.Dir = filepath.Join(host, "sub")
 	if b, err := c.CombinedOutput(); err != nil {
 		t.Fatalf("host: %v: %s", err, b)
@@ -390,12 +390,12 @@ func TestApplyIndexSecondFailureIsAtomic(t *testing.T) {
 	for _, option := range []string{"--index", "--check --index", "--cached"} {
 		args := append([]string{"apply"}, strings.Fields(option)...)
 		args = append(args, "p")
-		c := exec.Command("/usr/bin/git", args...)
+		c := exec.Command("git", args...)
 		c.Dir = host
 		hostMessage, hostErr := c.CombinedOutput()
 		hostRC := 0
 		if hostErr != nil {
-			hostRC = hostErr.(*exec.ExitError).ExitCode()
+			hostRC = parityGitExitCode(t, hostErr)
 		}
 		res, err := Exec(t.Context(), ours, args)
 		if err != nil {
@@ -444,12 +444,12 @@ func TestApplyIndexStripParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			args := []string{"apply", "--index", tc.flag, "p"}
-			c := exec.Command("/usr/bin/git", args...)
+			c := exec.Command("git", args...)
 			c.Dir = host
 			hostMessage, hostErr := c.CombinedOutput()
 			rc := 0
 			if hostErr != nil {
-				rc = hostErr.(*exec.ExitError).ExitCode()
+				rc = parityGitExitCode(t, hostErr)
 			}
 			res, err := Exec(t.Context(), ours, args)
 			if err != nil || res.ExitCode != rc || strings.SplitN(res.Stderr, "\n", 2)[0] != strings.SplitN(string(hostMessage), "\n", 2)[0] {
@@ -488,12 +488,12 @@ func TestApplyBinaryMismatchParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := []string{"apply", "--cached", "p"}
-	c := exec.Command("/usr/bin/git", args...)
+	c := exec.Command("git", args...)
 	c.Dir = host
 	message, hostErr := c.CombinedOutput()
 	rc := 0
 	if hostErr != nil {
-		rc = hostErr.(*exec.ExitError).ExitCode()
+		rc = parityGitExitCode(t, hostErr)
 	}
 	res, err := Exec(t.Context(), ours, args)
 	if err != nil || res.ExitCode != rc || strings.SplitN(res.Stderr, "\n", 2)[0] != strings.SplitN(string(message), "\n", 2)[0] {
@@ -518,13 +518,13 @@ func TestApplyCheckStdinUntrackedParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	patch := "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n"
-	c := exec.Command("/usr/bin/git", "apply", "--check", "-")
+	c := exec.Command("git", "apply", "--check", "-")
 	c.Dir = host
 	c.Stdin = strings.NewReader(patch)
 	message, hostErr := c.CombinedOutput()
 	rc := 0
 	if hostErr != nil {
-		rc = hostErr.(*exec.ExitError).ExitCode()
+		rc = parityGitExitCode(t, hostErr)
 	}
 	res, err := Exec(WithCommandInput(t.Context(), strings.NewReader(patch)), ours, []string{"apply", "--check"})
 	if err != nil || res.ExitCode != rc || strings.SplitN(res.Stderr, "\n", 2)[0] != strings.SplitN(string(message), "\n", 2)[0] {
@@ -535,4 +535,14 @@ func TestApplyCheckStdinUntrackedParity(t *testing.T) {
 			t.Errorf("%s changed to %q", d, b)
 		}
 	}
+}
+
+// parityGitExitCode distinguishes a Git failure from a failure to launch Git.
+func parityGitExitCode(t *testing.T, err error) int {
+	t.Helper()
+	exit, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("launch host git: %v", err)
+	}
+	return exit.ExitCode()
 }
