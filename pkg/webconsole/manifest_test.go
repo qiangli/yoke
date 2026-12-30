@@ -104,7 +104,10 @@ func TestTodayManifestScopedBehindPrefix(t *testing.T) {
 
 // The direct page links the same manifest path and registers the same
 // narrowed worker the relayed page does — A-185's "both" is pinned on this
-// side too, not just the relay (Zephyr round-2 non-blocking note).
+// side too, not just the relay (Zephyr round-2 non-blocking note). The link
+// also carries crossorigin="use-credentials" (Rilke round-2, point 1):
+// without it a signed-in-only place answers the manifest fetch with the
+// sign-in page, and nothing installs.
 func TestTodayDirectManifestLinkAndServiceWorkerRegistered(t *testing.T) {
 	_, s, _ := newTodayChatTestServer(t)
 	h := s.todayFrameHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
@@ -115,8 +118,8 @@ func TestTodayDirectManifestLinkAndServiceWorkerRegistered(t *testing.T) {
 		t.Fatalf("GET / (direct Today page): %d", w.Code)
 	}
 	page := w.Body.String()
-	if !strings.Contains(page, `<link rel="manifest" href="today/today.webmanifest">`) {
-		t.Fatal("direct page missing the manifest link")
+	if !strings.Contains(page, `<link rel="manifest" href="today/today.webmanifest" crossorigin="use-credentials">`) {
+		t.Fatal("direct page missing the manifest link, or missing crossorigin=\"use-credentials\" (without it the manifest fetch omits cookies, a signed-in-only place answers with the sign-in page, and nothing installs)")
 	}
 	if !strings.Contains(page, `navigator.serviceWorker.register("today-sw.js", {scope: location.pathname})`) {
 		t.Fatal("direct page does not register today-sw.js scoped to its own path")
@@ -174,12 +177,13 @@ func TestTodayOfflinePageServed(t *testing.T) {
 	}
 }
 
-// Both the direct page and the relayed one link the same manifest and
-// theme colour; the relay keeps the house identity (A-83/A-183 together).
+// Both the direct page and the relayed one link the same manifest, with the
+// same crossorigin="use-credentials", and theme colour; the relay keeps the
+// house identity (A-83/A-183 together).
 func TestTodayRelayedManifestLink(t *testing.T) {
 	page := todayMarkPage(t, true)
-	if !strings.Contains(page, `<link rel="manifest" href="today.webmanifest">`) || !strings.Contains(page, `<meta name="theme-color" content="#6141e8">`) {
-		t.Fatal("relayed page missing the manifest link or theme colour")
+	if !strings.Contains(page, `<link rel="manifest" href="today.webmanifest" crossorigin="use-credentials">`) || !strings.Contains(page, `<meta name="theme-color" content="#6141e8">`) {
+		t.Fatal("relayed page missing the manifest link, its crossorigin=\"use-credentials\" (see TestTodayDirectManifestLinkAndServiceWorkerRegistered), or the theme colour")
 	}
 }
 

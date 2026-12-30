@@ -102,10 +102,19 @@ func markTodayHeading(doc []byte) []byte {
 	// The registration mirrors today.html's own: location.pathname is this
 	// document's true external path whether the relay's own <base href> was
 	// widened or not, so the worker never gets a scope wider than this place.
+	//
+	// crossorigin="use-credentials" on the manifest link: the manifest fetch
+	// is the ONE request on this page the spec omits cookies from by default,
+	// even same-origin (https://www.w3.org/TR/appmanifest/) — without it, a
+	// signed-in-only place like this one answers with the sign-in page
+	// instead of JSON, and nothing installs. Icon fetches and the service
+	// worker's own script fetch are ordinary same-origin requests (image
+	// and classic-worker-script fetches are credentialed by default), so
+	// they need no equivalent attribute.
 	const head = `<title>Today · this computer</title>
 <link rel="icon" type="image/png" sizes="16x16" href="assets/today-house-16.png">
 <link rel="apple-touch-icon" sizes="180x180" href="assets/today-house-180.png">
-<link rel="manifest" href="today.webmanifest">
+<link rel="manifest" href="today.webmanifest" crossorigin="use-credentials">
 <meta name="theme-color" content="#6141e8">
 <script>
 if ("serviceWorker" in navigator) {
