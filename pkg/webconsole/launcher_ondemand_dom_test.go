@@ -284,7 +284,7 @@ func TestDOMLauncherOpensUnderBasePrefix(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+prefix+"/"),
 		chromedp.WaitVisible(`a.tile[data-app="slowapp"]`, chromedp.ByQuery),
-		chromedp.Click(`a.tile[data-app="slowapp"]`, chromedp.ByQuery),
+		clickStill(`a.tile[data-app="slowapp"]`),
 		chromedp.WaitVisible(`#up`, chromedp.ByQuery),
 		chromedp.Text(`#up`, &landed, chromedp.ByQuery),
 		chromedp.Evaluate(`location.pathname`, &path),

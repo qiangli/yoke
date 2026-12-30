@@ -137,6 +137,17 @@ func seeChat(text string) chromedp.Action {
 	b, _ := json.Marshal(text)
 	return chromedp.Poll("document.body.innerText.includes("+string(b)+")", nil, chromedp.WithPollingTimeout(5*time.Second))
 }
+
+// clickStill clicks once the target has been the same element in the same place for a moment. A page that
+// just opened still fills in, and a click aimed at the old place hits what is
+// there now (seen: the target 22 px lower 79 ms after the page started).
+func clickStill(sel string) chromedp.Action {
+	b, _ := json.Marshal(sel)
+	return chromedp.Tasks{
+		chromedp.Poll(`(s=>{const n=document.querySelector(s),r=n?.getBoundingClientRect();if(!r?.width)return false;const at=[r.top,r.left].map(Math.round)+"";if(window.stillAt!==at||window.stillNode!==n){window.stillAt=at;window.stillNode=n;window.stillSince=performance.now();return false}return performance.now()-window.stillSince>200})(`+string(b)+`)`, nil, chromedp.WithPollingTimeout(10*time.Second)),
+		chromedp.Click(sel, chromedp.ByQuery),
+	}
+}
 func clickChat(label string) chromedp.Action {
 	target := `//button[not(ancestor::*[@hidden]) and contains(.,'` + label + `')]`
 	// Right after a scroll or a resize the browser still sends a click to what
