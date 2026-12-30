@@ -50,11 +50,14 @@ func TestTodayFrameHTTP(t *testing.T) {
 	h := newTestHandler(t, Options{
 		Panels: []Panel{
 			{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: port, Available: true},
+			{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Views: []string{atlas.WebViewBeside, atlas.WebViewFull}},
+			{Name: "team", Label: "Team", Path: "/team/", Available: true, Views: []string{atlas.WebViewBeside, atlas.WebViewFull}},
+			{Name: "files", Label: "Files", Path: "/files/", Available: true},
 		},
 	})
 
-	// Local GET /today/ serves the core console page; only its own Sprint and
-	// Team pages may be framed, and nothing behind a prefix or an odd host.
+	// Local GET /today/ serves the core console page; only pages that report the
+	// view beside the chat may be framed, and nothing behind a prefix or an odd host.
 	w := do(h, http.MethodGet, "/today/", "127.0.0.1:1234", nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /today/ = %d body=%q", w.Code, w.Body.String())
@@ -68,7 +71,7 @@ func TestTodayFrameHTTP(t *testing.T) {
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/today/", nil)
 		change(r)
-		if got := todayPageFrames(r); got != "frame-src 'none'" {
+		if got := todayPageFrames(r, []string{"/sprint/"}); got != "frame-src 'none'" {
 			t.Fatalf("frames = %q", got)
 		}
 	}

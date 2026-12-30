@@ -126,7 +126,7 @@ func todayDOMEnv(t *testing.T, feedHTML string, wrap func(http.Handler) http.Han
 	opts := Options{
 		Panels: []Panel{
 			{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
-			{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true},
+			{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Views: []string{atlas.WebViewBeside}},
 		},
 	}
 	return domEnvWrapped(t, opts, wrap)
@@ -1218,7 +1218,7 @@ func TestTodayRealShippedFeed(t *testing.T) {
 	opts := Options{
 		Panels: []Panel{
 			{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
-			{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true},
+			{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Views: []string{atlas.WebViewBeside}},
 		},
 	}
 	base, ctx, _ := domEnvWrapped(t, opts, wrap)

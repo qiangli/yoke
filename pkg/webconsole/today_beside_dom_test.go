@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,8 +24,8 @@ func TestTodayAppBesideChat(t *testing.T) {
 	feed := newFakeTodayFeed(t, "<p>Feed</p>")
 	base, ctx, errs := domEnvWrapped(t, Options{Panels: []Panel{
 		{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
-		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true},
-		{Name: "team", Label: "Team", Path: "/team/", Available: true},
+		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Views: []string{atlas.WebViewBeside}},
+		{Name: "team", Label: "Team", Path: "/team/", Available: true, Views: []string{atlas.WebViewBeside}},
 	}}, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/today/chat/messages" {
@@ -104,6 +105,76 @@ func TestTodayAppBesideChat(t *testing.T) {
 	assertNoJSErrors(t, "beside", errs())
 }
 
+// Every page that reports the view opens beside the chat, fits there and keeps no
+// header of its own; a page that does not report it opens as a full page.
+func TestTodayReportedPagesBesideChat(t *testing.T) {
+	feed := newFakeTodayFeed(t, "<p>Feed</p>")
+	panels := []Panel{{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true}}
+	var beside []Panel
+	for _, p := range stockPanels() {
+		if slices.Contains(p.Views, atlas.WebViewBeside) {
+			beside = append(beside, p)
+			panels = append(panels, p)
+		} else if p.Name == "files" {
+			panels = append(panels, p)
+		}
+	}
+	base, ctx, errs := domEnvWrapped(t, Options{Panels: panels}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/today/chat/messages" {
+				json.NewEncoder(w).Encode(map[string]any{"seats": []any{
+					map[string]any{"id": "manager:1", "agent_key": "one", "name": "Ada", "live": true},
+				}, "messages": []map[string]string{{"role": "agent", "agent_key": "one", "text": "From Ada"}}})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	run := func(what string, a ...chromedp.Action) {
+		t.Helper()
+		if err := chromedp.Run(ctx, a...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	wait := func(js string) chromedp.Action {
+		return chromedp.Poll(js, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(6*time.Second))
+	}
+	choose := func(name string) chromedp.Action {
+		return chromedp.Evaluate(`document.querySelector('.page-links a[data-app="`+name+`"]').click()`, nil)
+	}
+	run("open", chromedp.EmulateViewport(1280, 900), chromedp.Navigate(base+"/today/"), seeChat("From Ada"), typeChat("half a thought"),
+		chromedp.Evaluate(`window.samePage=true`, nil))
+	if len(beside) < 5 {
+		t.Fatalf("only %d pages report the view", len(beside))
+	}
+	for _, p := range beside {
+		run(p.Name, choose(p.Name),
+			wait(`(d=>d?.readyState==='complete'&&d.location.pathname==='`+p.Path+`'&&getComputedStyle(d.querySelector('#bar')).display==='none')(document.querySelector('#today-app-frame')?.contentDocument)`),
+			wait(`window.samePage===true&&document.querySelector('#today-chat-input').value==='half a thought'`), chromedp.Sleep(400*time.Millisecond))
+		if dir := os.Getenv("BASHY_TEST_SHOTS"); dir != "" {
+			var buf []byte
+			run("picture", chromedp.CaptureScreenshot(&buf))
+			_ = os.WriteFile(filepath.Join(dir, "views-"+p.Name+".png"), buf, 0o644)
+		}
+		var over int
+		run(p.Name+" width", chromedp.Evaluate(`(d=>d.scrollWidth-d.clientWidth)(document.querySelector('#today-app-frame').contentDocument.documentElement)`, &over))
+		if over > 0 {
+			t.Errorf("%s is %d px too wide beside the chat", p.Name, over)
+		}
+	}
+	// Inbox and Messages keep their filter in the address, and it stays theirs.
+	for _, path := range []string{"/inbox/", "/mb/"} {
+		run("reload "+path, chromedp.Navigate(base+path+"?x=1"), chromedp.Sleep(500*time.Millisecond), chromedp.Reload(),
+			wait(`location.pathname==='`+path+`'&&location.search==='?x=1'`))
+	}
+	run("back on today", chromedp.Navigate(base+"/today/"), seeChat("From Ada"))
+	run("files is a full page", chromedp.ActionFunc(func(ctx context.Context) error {
+		_, err := chromedp.RunResponse(ctx, choose("files"))
+		return err
+	}), wait(`location.pathname.startsWith('/files/')`))
+	assertNoJSErrors(t, "reported pages", errs())
+}
+
 // The feed is hostile by assumption. It may now load Sprint in its own frame,
 // but as a stranger: no session, no way to call the console, the page around
 // it unchanged.
@@ -116,7 +187,7 @@ func TestTodayFeedGainsNothingFromFrames(t *testing.T) {
 	</script>`)
 	base, ctx, _ := domEnvWrapped(t, Options{Panels: []Panel{
 		{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
-		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true},
+		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Views: []string{atlas.WebViewBeside}},
 	}}, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Origin") == "null" || r.URL.Query().Get("from") == "feed" {

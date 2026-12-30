@@ -24,8 +24,8 @@ func TestPageLinksStarredAndAll(t *testing.T) {
 	feed := newFakeTodayFeed(t, "<p>Feed</p>")
 	base, ctx, errs := domEnvWrapped(t, Options{Panels: []Panel{
 		{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
-		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Mode: atlas.WebInProcess},
-		{Name: "team", Label: "Team", Path: "/team/", Available: true, Mode: atlas.WebInProcess},
+		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Views: []string{atlas.WebViewBeside}, Mode: atlas.WebInProcess},
+		{Name: "team", Label: "Team", Path: "/team/", Available: true, Views: []string{atlas.WebViewBeside}, Mode: atlas.WebInProcess},
 		{Name: "inbox", Label: "Inbox", Path: "/inbox/", Available: true, Mode: atlas.WebInProcess},
 		{Name: "mb", Label: "Messages", Path: "/mb/", Available: true, Mode: atlas.WebInProcess},
 		{Name: "gone", Label: "<b>Gone</b>", Path: "/gone/", Mode: atlas.WebInProcess},
