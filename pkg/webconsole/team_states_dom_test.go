@@ -20,9 +20,9 @@ func TestTeamPageStates(t *testing.T) {
 {"role":"owner","kind":"owner","name":"You","running":true},
 {"role":"assistant","kind":"assistant","member":"mira","reports_to":"owner","name":"Mira","running":true},
 {"role":"m12","kind":"manager","member":"pavel","reports_to":"assistant","sprint":12,"name":"Pavel","running":true},
-{"role":"w1","kind":"worker","member":"jonas","reports_to":"m12","sprint":12,"name":"Jonas","running":true}],
+{"role":"w1","kind":"worker","member":"jonas","reports_to":"m12","sprint":12,"task":"Compare the prices of three nurseries and write a short list","name":"Jonas","running":true}],
 "members":[
-{"name":"otto","nick":"Otto"},
+{"name":"otto","nick":"Otto-with-a-name-that-is-longer-than-the-phone-is-wide","app":"Claude Code"},
 {"name":"runa","nick":"Runa","stop_state":"limit"},
 {"name":"pavel","nick":"Pavel","working":true,"stop_state":"error","stop_reason":"it lost the connection to the computer where the work was going on"},
 {"name":"mira","nick":"Mira"},
@@ -44,7 +44,7 @@ func TestTeamPageStates(t *testing.T) {
 		chromedp.Evaluate(`[...document.querySelectorAll('#team-list .tm-card')].map(c => c.dataset.member + '=' + c.querySelector('.tm-badge span:last-child').textContent).join(', ')`, &cards),
 		chromedp.Evaluate(`[...document.querySelectorAll('#team-chain-rows .tm-row')].filter(r => r.querySelector('.tm-badge')).map(r => r.querySelector('.tm-name').textContent + '=' + r.querySelector('.tm-badge span:last-child').textContent).join(', ')`, &chain),
 		chromedp.Evaluate(`[...document.querySelectorAll('#team-count .tm-badge span:last-child')].map(e => e.textContent).join(', ')`, &count),
-		chromedp.Evaluate(`[...document.querySelectorAll('.tm-state')].filter(e => e.scrollWidth > e.clientWidth).length`, &cut),
+		chromedp.Evaluate(`[...document.querySelectorAll('.tm-state, .tm-name, .tm-role')].filter(e => e.scrollWidth > e.clientWidth).length`, &cut),
 		chromedp.Evaluate(`[...document.querySelectorAll('.tm-card')].filter(c => /End the work|Stop$/m.test(c.querySelector('.tm-actions').innerText)).map(c => c.dataset.member).join(', ')`, &end),
 	); err != nil {
 		t.Fatal(err)
@@ -60,6 +60,6 @@ func TestTeamPageStates(t *testing.T) {
 		}
 	}
 	if cut != 0 {
-		t.Errorf("%d state lines are cut off on a phone", cut)
+		t.Errorf("%d names, roles or state lines are cut off on a phone", cut)
 	}
 }

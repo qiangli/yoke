@@ -177,9 +177,7 @@
     font-weight: 600;
     font-size: 1rem;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .tm-app {
     font-size: .85rem;
@@ -237,7 +235,6 @@
     #team-page { padding: 1rem .75rem 2rem; }
     .tm-card { align-items: stretch; flex-direction: column; }
     .tm-actions { flex-wrap: wrap; }
-    .tm-role { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .tm-row { padding-left: calc(.9rem + var(--depth, 0) * .55rem); }
     .tm-row::before { left: calc(.5rem + var(--depth, 0) * .55rem); }
     .tm-row-main { flex-wrap: nowrap; }

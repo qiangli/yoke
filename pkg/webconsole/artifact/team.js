@@ -370,7 +370,7 @@
         stopBtn.textContent = m.stop_state ? 'End the work' : 'Stop';
         stopBtn.addEventListener('click', function () {
           if (m.stop_state) {
-            const then = stateKey === 'limit' ? ' can start something new when the limit is reset.' : ' is free for something new.';
+            const then = stateKey === 'limit' ? ' can start something new when the limit is reset.' : ' can start something new when its app has closed.';
             askConfirm('End the work of ' + who + '? Then ' + who + then, 'Yes, end it', function () {
               return postAction('api/team/stop', m.name);
             });
