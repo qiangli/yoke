@@ -3,6 +3,7 @@ package bus
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 
 	"github.com/qiangli/yoke/pkg/principal"
@@ -10,23 +11,75 @@ import (
 
 // GatewayRecord is display data for the single verb in a gateway child.
 // It never participates in speaker, seat, or caller resolution.
-type GatewayRecord struct{ Owner, Client string }
+type GatewayRecord struct {
+	Owner     string
+	Client    string
+	Assistant bool
+}
 
 var gatewayRecord atomic.Pointer[GatewayRecord]
 
 func SetGatewayRecord(owner, client string) {
-	gatewayRecord.Store(&GatewayRecord{Owner: owner, Client: client})
+	gatewayRecord.Store(&GatewayRecord{Owner: owner, Client: client, Assistant: owner != ""})
+}
+
+// SetGatewayAssistant marks a gateway verb child when the host OS cannot carry
+// a verified owner pipe. A named agent keeps its own launch identity.
+func SetGatewayAssistant() {
+	if r := gatewayRecord.Load(); r != nil && r.Owner != "" {
+		return
+	}
+	gatewayRecord.Store(&GatewayRecord{Assistant: true})
 }
 
 func CurrentGatewayRecord() GatewayRecord {
-	if r := gatewayRecord.Load(); r != nil {
-		return *r
+	r := gatewayRecord.Load()
+	if r == nil {
+		return GatewayRecord{}
 	}
-	return GatewayRecord{}
+	if r.Owner == "" && r.Assistant && hasNamedAgentIdentity() {
+		return GatewayRecord{}
+	}
+	return *r
+}
+
+func hasNamedAgentIdentity() bool {
+	if s, ok := CurrentSpeaker(); ok && s.Name != "" && s.Channel == "" {
+		return true
+	}
+	stamp := strings.TrimSpace(os.Getenv("BASHY_PRINCIPAL"))
+	if _, ok := agentNameFromPrincipal(stamp); ok {
+		return true
+	}
+	if selfInstanceIDFromEnv(stamp) != "" {
+		return true
+	}
+	if _, ok := principal.SelfInstanceUUID(); ok {
+		return true
+	}
+	_, ok := declaredAgentIdentity()
+	return ok
+}
+
+func (r GatewayRecord) Present() bool {
+	return r.Owner != "" || r.Assistant
+}
+
+func (r GatewayRecord) Author() string {
+	if r.Owner != "" {
+		return r.Owner
+	}
+	if r.Assistant {
+		return "assistant via gateway"
+	}
+	return ""
 }
 
 func (r GatewayRecord) String() string {
 	if r.Owner == "" {
+		if r.Assistant {
+			return "assistant via gateway"
+		}
 		return ""
 	}
 	if r.Client == "" {
@@ -36,7 +89,13 @@ func (r GatewayRecord) String() string {
 }
 
 func (r GatewayRecord) Identity() *principal.Identity {
-	id := &principal.Identity{Tool: "gateway", ModelSource: principal.ModelUnknown, StartedBy: []principal.Starter{{Kind: "person", Name: r.Owner}}}
+	if !r.Present() {
+		return nil
+	}
+	id := &principal.Identity{Tool: "gateway", ModelSource: principal.ModelUnknown}
+	if r.Owner != "" {
+		id.StartedBy = []principal.Starter{{Kind: "person", Name: r.Owner}}
+	}
 	if r.Client != "" {
 		id.Model, id.ModelSource = r.Client, principal.ModelDeclared
 	}

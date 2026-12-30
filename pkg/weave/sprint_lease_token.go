@@ -181,7 +181,7 @@ func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) e
 	// token was not read for it) nor presenting the token itself.
 	msg := fmt.Sprintf("%s without the lease token for sprint %d", verb, s.ID)
 	record := bus.CurrentGatewayRecord()
-	if record.Owner == "" {
+	if !record.Present() {
 		msg = "detected bypass: " + msg
 	}
 	holder := ""
@@ -203,8 +203,8 @@ func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) e
 	}
 	fmt.Fprintln(cmd.ErrOrStderr(), notice)
 	// The bypass audit is the caller's act, so it is authored by the caller.
-	if record.Owner != "" {
-		weaveStoryAppend(s, record.Owner, "gateway", verb+" without the lease token")
+	if record.Present() {
+		weaveStoryAppend(s, record.Author(), "gateway", verb+" without the lease token")
 	} else {
 		weaveStoryAppend(s, weaveStoryCallerName(s, ""), "bypass", verb)
 	}

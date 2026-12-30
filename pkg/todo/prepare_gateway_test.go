@@ -80,3 +80,32 @@ func TestGatewayTodoReporter(t *testing.T) {
 		t.Fatal(items, err)
 	}
 }
+
+func TestGatewayAssistantWithoutOwnerNamesAssistant(t *testing.T) {
+	isolatedHome(t)
+	bus.SetGatewayAssistant()
+	t.Cleanup(func() { bus.SetGatewayRecord("", "") })
+	if out, err := runTodo(t, "add", "win-story", "--no-sprint", "--reporter", "owner@example.test"); err != nil {
+		t.Fatalf("todo add: %v\n%s", err, out)
+	}
+	st, err := UserStore(DefaultOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := List(st, "")
+	if err != nil || len(items) != 1 || items[0].Reporter != "assistant via gateway" {
+		t.Fatalf("reporter: %+v %v", items, err)
+	}
+	id := items[0].ID
+	if out, err := runTodo(t, "prepare", id[:8], "--as", "owner@example.test"); err == nil || !strings.Contains(err.Error(), "different speaker") {
+		t.Fatalf("prepare --as should refuse: %v %q", err, out)
+	}
+	out, err := runTodo(t, "prepare", id[:8])
+	if err != nil || !strings.Contains(out, "prepared by assistant via gateway") {
+		t.Fatalf("prepare: %v %q", err, out)
+	}
+	it, err := ResolveRef(st, id)
+	if err != nil || it.PreparedBy != "assistant via gateway" {
+		t.Fatalf("prepare record: %v %+v", err, it)
+	}
+}

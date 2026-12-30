@@ -127,3 +127,28 @@ func sprintOwnerSnapshotT(t *testing.T, id int64) *weaveStory {
 	}
 	return s
 }
+
+func TestSprintThreadNamesGatewayAssistantWithoutOwner(t *testing.T) {
+	newAuthorshipSprint(t, "agent-a")
+	clearCallerIdentity(t)
+	bus.SetGatewayAssistant()
+	t.Cleanup(func() { bus.SetGatewayRecord("", "") })
+
+	if out, code := runSprint(t, "comment", "1", "--author", "owner@example.test", "-m", "spoken from windows assistant"); code != 0 {
+		t.Fatal(out)
+	}
+	c := lastThreadEntry(t, 1)
+	if c.Author != "assistant via gateway" || c.Identity == nil || c.Identity.String() != "gateway:unknown" {
+		t.Fatalf("comment entry=%+v identity=%v", c, c.Identity)
+	}
+	if by, err := resolveSprintDirectiveActor(nil, "owner@example.test"); err != nil || by != "assistant via gateway" {
+		t.Fatalf("directive actor=%q err=%v", by, err)
+	}
+	t.Setenv("BASHY_SPRINT_ENFORCE", "")
+	s := &weaveStory{ID: 9, Lease: &weaveStoryLease{Holder: "agent-a", At: time.Now(), TokenHash: sprintLeaseTokenHash("secret")}}
+	cmd := &cobra.Command{}
+	cmd.SetErr(&bytes.Buffer{})
+	if err := authorizeSprintLeaseToken(cmd, s, "move"); err != nil || len(s.Thread) != 1 || s.Thread[0].Author != "assistant via gateway" || s.Thread[0].Kind != "gateway" {
+		t.Fatalf("lease audit=%+v err=%v", s.Thread, err)
+	}
+}

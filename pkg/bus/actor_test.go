@@ -76,6 +76,11 @@ func TestGatewayRecordKeepsNamedAgent(t *testing.T) {
 		t.Fatal("missing gateway record")
 	}
 	checkDottedAgentClaim(t)
+	SetGatewayRecord("", "")
+	SetGatewayAssistant()
+	if got := CurrentGatewayRecord(); got.Present() {
+		t.Fatalf("named agent kept assistant fallback record: %+v", got)
+	}
 }
 
 func TestResolveAuthoredActorUsesCanonicalDottedAgentClaim(t *testing.T) {
