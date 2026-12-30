@@ -393,7 +393,7 @@ func GitReadRefusal(argv []string) string {
 	if !GitReadSubcommand(sub) {
 		return gitOptionReason(sub, "is unavailable remotely")
 	}
-	for _, a := range argv[2:] {
+	for i, a := range argv[2:] {
 		if a == "--" {
 			break
 		}
@@ -402,6 +402,15 @@ func GitReadRefusal(argv []string) string {
 		}
 		if !strings.HasPrefix(a, "-") || gitReadOptions[sub][a] || gitReadPrefixOption(sub, a) {
 			continue
+		}
+		switch {
+		case sub == "log" && a == "-p":
+			return "-p requests a patch, which is unavailable remotely"
+		case sub == "log" && a == "-n" && i+3 < len(argv):
+			value := argv[i+3]
+			if value != "" && strings.Trim(value, "0123456789") == "" {
+				return "-n takes a separate value; use -" + value
+			}
 		}
 		switch a {
 		case "-z", "-zb", "-bz":

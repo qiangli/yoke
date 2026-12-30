@@ -125,3 +125,17 @@ func TestGatewayGitUnservedOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayGitLogHints(t *testing.T) {
+	for _, tc := range []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"git", "log", "-p"}, "patch"},
+		{[]string{"git", "log", "-n", "5"}, "-5"},
+	} {
+		if got := GitReadRefusal(tc.argv); !strings.Contains(got, tc.want) {
+			t.Errorf("%v: %q", tc.argv, got)
+		}
+	}
+}
