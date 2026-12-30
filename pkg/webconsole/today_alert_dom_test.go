@@ -20,7 +20,7 @@ import (
 // alertFixture serves the two Needs reads the chat alert uses (the light
 // count and the full board) from a test phase, and records answers.
 type alertFixture struct {
-	phase  atomic.Int32 // 0 none, 1 new asking, 2 old at load, 3 report only, 4 second asking, 5 two asking
+	phase  atomic.Int32 // 0 none, 1 new asking, 2 old at load, 3 report only, 4 second asking, 5 two asking, 6 third asking, 7 denied
 	mu     sync.Mutex
 	posted []string
 }
@@ -29,14 +29,17 @@ func (f *alertFixture) board() map[string]any {
 	ask1 := map[string]any{"id": "alert-need-1", "short": "alertnee", "kind": "decision",
 		"title": "Ship the fix?", "description": "Ship the fix?", "state": "open",
 		"urgency": "high", "age_seconds": 5,
-		"options": []any{map[string]any{"id": "yes", "name": "Yes, ship it"}, map[string]any{"id": "no", "name": "Not yet"}},
+		"options":   []any{map[string]any{"id": "yes", "name": "Yes, ship it"}, map[string]any{"id": "no", "name": "Not yet"}},
 		"recommend": "yes"}
 	ask2 := map[string]any{"id": "alert-need-2", "short": "alertne2", "kind": "decision",
 		"title": "Book the room?", "description": "Book the room?", "state": "open",
 		"urgency": "high", "age_seconds": 2,
-		"options": []any{map[string]any{"id": "yes", "name": "Yes, book it"}},
+		"options":   []any{map[string]any{"id": "yes", "name": "Yes, book it"}},
 		"recommend": "yes"}
 	switch f.phase.Load() {
+	case 6:
+		ask1["id"], ask1["title"], ask1["description"] = "alert-need-3", "Third question?", "Third question?"
+		fallthrough
 	case 1, 2:
 		return map[string]any{"needs_you": []any{ask1}, "can_answer": true}
 	case 3:
@@ -54,6 +57,8 @@ func (f *alertFixture) board() map[string]any {
 
 func (f *alertFixture) light() map[string]any {
 	switch f.phase.Load() {
+	case 6:
+		return map[string]any{"count": 1, "approvals": 1, "newest_approval": map[string]any{"id": "alert-need-3"}}
 	case 1, 2:
 		return map[string]any{"count": 1, "approvals": 1, "severity": "red", "newest_approval": map[string]any{"id": "alert-need-1", "title": "Ship the fix?"}}
 	case 4:
@@ -191,12 +196,19 @@ func TestTodayChatAlertSound(t *testing.T) {
 	if sounds != 0 {
 		t.Fatalf("sounds = %d for a report, want 0", sounds)
 	}
+	fx.phase.Store(1)
+	if err := chromedp.Run(ctx, alertPoll(`document.querySelector('#today-chat-alert')?.innerText.includes('Ship the fix?')`), chromedp.Evaluate(`Number(document.querySelector('#today-chat-alert').dataset.sounds||0)`, &sounds)); err != nil {
+		t.Fatal(err)
+	}
+	if sounds != 0 {
+		t.Errorf("old ID after empty read sounded %d times", sounds)
+	}
 	// A new question sounds once; turning sound off is remembered and the
 	// next new question stays silent.
-	fx.phase.Store(1)
+	fx.phase.Store(6)
 	if err := chromedp.Run(ctx,
-		alertPoll(`Number(document.querySelector('#today-chat-alert')?.dataset.sounds || 0) === 1`),
-		chromedp.Evaluate(`document.querySelector('#today-chat-sound')?.click(); true`, nil),
+		alertPoll(`document.querySelector('#today-chat-alert')?.innerText.includes('Third question?') && Number(document.querySelector('#today-chat-alert').dataset.sounds) === 1`),
+		chromedp.Evaluate(`navigator.vibrate=()=>{window.__muted=true}; document.querySelector('#today-chat-sound')?.click(); true`, nil),
 		alertPoll(`localStorage.getItem('today.chat.sound') === 'off'`),
 	); err != nil {
 		t.Fatal(err)
@@ -208,6 +220,10 @@ func TestTodayChatAlertSound(t *testing.T) {
 		chromedp.Evaluate(`Number(document.querySelector('#today-chat-alert')?.dataset.sounds || 0)`, &sounds),
 	); err != nil {
 		t.Fatal(err)
+	}
+	var muted bool
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`!!window.__muted`, &muted)); err != nil || muted {
+		t.Fatalf("muted vibration %v, error %v", muted, err)
 	}
 	if sounds != 1 {
 		t.Errorf("sounds = %d with sound off, want still 1", sounds)

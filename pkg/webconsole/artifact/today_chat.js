@@ -254,26 +254,23 @@
       const board = await full.json();
       if (document.hidden) return;
       const asks = (board.needs_you || []).filter(n => n && !n.report);
-      if (!alertPrimed) {
-        for (const n of asks) alertSeen.add(String(n.id || n.short));
-        if (newestID) alertSeen.add(newestID);
-        alertPrimed = true;
-        alertLastCount = count;
-        alertLastNewest = newestID;
-        return;
+      const mine = asks.find(n => String(n.id || n.short) === newestID);
+      // The board can lag the light read. Leave the previous pair intact
+      // so the next tick retries even if the light response stays the same.
+      if (newestID ? !mine : asks.length) return;
+      alertLastCount = count;
+      alertLastNewest = newestID;
+      for (const n of asks) {
+        const id = String(n.id || n.short);
+        if (alertSeen.has(id)) continue;
+        if (alertPrimed) { alertVibrate(); playAlertSound(); }
+        alertSeen.add(id);
       }
-      if (!asks.length) {
+      if (!alertPrimed) { alertPrimed = true; return; }
+      if (!mine) {
         if (alertShownID) { alertHost.hidden = true; alertHost.replaceChildren(); alertShownID = ''; }
-        if (count === 0) alertSeen.clear();
-        alertLastCount = count;
-        alertLastNewest = newestID;
         return;
       }
-      const fresh = asks.filter(n => !alertSeen.has(String(n.id || n.short)));
-      // A newer count, or the same count with a swapped-in newest, is an
-      // arrival; a falling count only reveals an older waiting question.
-      const arrived = fresh.length > 0 && (count > alertLastCount || (count === alertLastCount && newestID !== alertLastNewest));
-      const mine = asks.find(n => String(n.id || n.short) === newestID) || asks[asks.length - 1];
       if (window.bashyBoard && typeof window.bashyBoard.renderNeeds === 'function') {
         window.bashyBoard.renderNeeds({ needs_you: [mine], can_answer: board.can_answer, phone: board.phone }, alertHost, pollChatAlert, { plain: true });
         alertHost.hidden = false;
@@ -289,13 +286,6 @@
         alertHost.hidden = false;
       }
       alertShownID = String(mine.id || mine.short);
-      alertSeen.clear();
-      for (const n of asks) alertSeen.add(String(n.id || n.short));
-      alertLastCount = count;
-      alertLastNewest = newestID;
-      if (arrived) {
-        for (let i = 0; i < fresh.length; i++) { alertVibrate(); playAlertSound(); }
-      }
     } catch {}
     finally { alertReading = false; }
   }
