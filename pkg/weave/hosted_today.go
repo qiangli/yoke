@@ -22,6 +22,16 @@ func validTodayDirective(ev Event, d gatewayDirective, owner string) bool {
 		owner == "" || !strings.EqualFold(ev.Author, owner) || d.Verb != "run" || d.Args.Tool != "today_chat" || len(d.Args.Argv) != 0 || d.Args.Today == nil || !d.Args.Today.Valid() {
 		return false
 	}
+	if d.Args.Today.IsBoardRead() {
+		// Check the raw envelope too. The general gateway argument struct
+		// otherwise silently accepts unrelated fields alongside the read.
+		var wire struct {
+			Args map[string]json.RawMessage `json:"args"`
+		}
+		if json.Unmarshal(ev.Detail, &wire) != nil || len(wire.Args) != 2 || wire.Args["tool"] == nil || wire.Args["today"] == nil {
+			return false
+		}
+	}
 	return ev.ID == uuid.NewSHA1(uuid.NameSpaceURL, []byte("cloudbox:mcp:directive:"+ev.Author+":"+d.TaskID)).String()
 }
 

@@ -69,6 +69,12 @@ func TestHostedTodayReject(t *testing.T) {
 }
 
 func TestHostedTodayDrain(t *testing.T) {
+	for _, op := range []string{"read", "sprint", "team"} {
+		t.Run(op, func(t *testing.T) { testHostedTodayDrain(t, op) })
+	}
+}
+
+func testHostedTodayDrain(t *testing.T, op string) {
 	isolateGateway(t)
 	config := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", config)
@@ -84,7 +90,22 @@ func TestHostedTodayDrain(t *testing.T) {
 	}
 	ev, d := hostedPair()
 	ev.Kind = "directive"
+	d.Args.Today.Op = op
 	ev.Detail, _ = json.Marshal(d)
+	if d.Args.Today.IsBoardRead() {
+		var envelope map[string]any
+		if err := json.Unmarshal(ev.Detail, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		args := map[string]any{"tool": "today_chat", "today": d.Args.Today, "text": ""}
+		envelope["args"] = args
+		ev.Detail, _ = json.Marshal(envelope)
+		if validTodayDirective(ev, d, "paired") {
+			t.Fatal("extra gateway argument accepted")
+		}
+		delete(args, "text")
+		ev.Detail, _ = json.Marshal(envelope)
+	}
 	client := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
 	g, count, _ := newDrainTestConductor(client, t.TempDir())
 	stub := &drainFetchStub{batches: [][]outpostGatewayRequest{{{TaskID: d.TaskID, Event: ev}}, {}}}
@@ -93,7 +114,8 @@ func TestHostedTodayDrain(t *testing.T) {
 		t.Fatal(r, err)
 	}
 	events := client.snapshot()
-	if len(events) != 1 || events[0].Kind != "result" || !strings.Contains(string(events[0].Detail), "messages") {
+	want := map[string]string{"read": "messages", "team": "members", "sprint": "sprints"}[op]
+	if len(events) != 1 || events[0].Kind != "result" || !strings.Contains(string(events[0].Detail), want) {
 		t.Fatal(events)
 	}
 	if _, err := os.Stat(gatewayRecordPath(g.dir, d.TaskID)); !os.IsNotExist(err) {
