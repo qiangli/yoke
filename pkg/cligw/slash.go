@@ -401,7 +401,7 @@ func (s *Server) serveSlash(w http.ResponseWriter, r *http.Request, body []byte,
 		if cmd.Args != nil {
 			// The typed values are the operands; keep them apart, and judge the
 			// JSON text too, because a template may pass it on.
-			if err = refusePeerWord(strings.ReplaceAll(args, "bashy://", "")); err == nil {
+			if err = refusePeerJSON(args); err == nil {
 				opts, release, err = preparePeerArgv(ctx, opts)
 			}
 		} else {

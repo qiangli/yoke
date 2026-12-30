@@ -25,13 +25,20 @@ func preparePeerFiles(ctx context.Context, args string, opts toolcmd.Options) (s
 		return args, opts, nil, err
 	}
 	release := func() { _ = os.RemoveAll(dir) }
-	rest := args // what the tool gets, without the URIs that are fetched below
 	words := strings.Fields(args)
 	if split, err := toolcmd.SplitArgs(args); err == nil {
 		words = split
 	}
 	if len(words) == 0 && args != "" {
 		words = []string{args}
+	}
+	// Judge everything before the first fetch: the words, and the whole text,
+	// because the split drops backslashes and the tool gets them.
+	for _, word := range append([]string{args}, words...) {
+		if err := refusePeerWord(word); err != nil {
+			release()
+			return args, opts, nil, err
+		}
 	}
 	for i, word := range words {
 		candidate := strings.Trim(word, "\"'(),")
@@ -51,18 +58,8 @@ func preparePeerFiles(ctx context.Context, args string, opts toolcmd.Options) (s
 				return args, opts, nil, err
 			}
 			args = strings.Replace(args, prefix+candidate, prefix+dst, 1)
-			rest = strings.Replace(rest, prefix+candidate, prefix, 1)
 			continue
 		}
-		if err := refusePeerWord(word); err != nil {
-			release()
-			return args, opts, nil, err
-		}
-	}
-	// The split drops backslashes, the tool gets them.
-	if err := refusePeerWord(rest); err != nil {
-		release()
-		return args, opts, nil, err
 	}
 	opts.Dir = dir
 	if opts.Argv != nil {
@@ -99,6 +96,12 @@ func preparePeerArgv(ctx context.Context, opts toolcmd.Options) (toolcmd.Options
 	}
 	release := func() { _ = os.RemoveAll(dir) }
 	argv := append([]string(nil), opts.Argv...)
+	for _, word := range argv { // all of them before the first fetch
+		if err := refusePeerWord(word); err != nil {
+			release()
+			return opts, nil, err
+		}
+	}
 	for i, word := range argv {
 		candidate := strings.Trim(word, "\"'(),")
 		prefix := ""
@@ -118,10 +121,6 @@ func preparePeerArgv(ctx context.Context, opts toolcmd.Options) (toolcmd.Options
 			}
 			argv[i] = strings.Replace(word, prefix+candidate, prefix+dst, 1)
 			continue
-		}
-		if err := refusePeerWord(word); err != nil {
-			release()
-			return opts, nil, err
 		}
 	}
 	opts.Argv, opts.Dir = argv, dir

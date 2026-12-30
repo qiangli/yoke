@@ -1,6 +1,7 @@
 package cligw
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"runtime"
@@ -39,9 +40,26 @@ func refusePeerWord(word string) error {
 	return fmt.Errorf("host paths are refused for peer tool calls: %q reads as one; pass the file as a bashy://HOST/files-NAME/PATH URI, or write it without the leading / ~ or ..", part)
 }
 
+// refusePeerJSON judges every text in a typed call's JSON, decoded, also one
+// that a later member of the same name hides.
+func refusePeerJSON(raw string) error {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	for {
+		tok, err := dec.Token()
+		if err != nil { // the end; the binder has read the same text before
+			return nil
+		}
+		if s, ok := tok.(string); ok {
+			if err := refusePeerWord(s); err != nil {
+				return err
+			}
+		}
+	}
+}
+
 // webSchemes are the addresses a word may hold. Any other scheme with a slash
 // after it is read as a path, because //x is a path too.
-var webSchemes = []string{"http://", "https://", "ws://", "wss://"}
+var webSchemes = []string{"http://", "https://", "ws://", "wss://", "bashy://"}
 
 // namesHostPath returns the part of s that reads as a path outside the tool's
 // own folder, or "". It looks at every place where a path can begin: at the
@@ -95,8 +113,10 @@ func namesHostPath(s string, windows bool) string {
 			return rest
 		case windows && s[i] == '\\':
 			return rest
-		case windows && len(rest) >= 3 && isLetter(rest[0]) && rest[1] == ':' && sep(rest[2]):
+		case windows && len(rest) == 2 && isLetter(rest[0]) && rest[1] == ':' && (i == 0 || inFlag || prev == '='):
 			return rest
+		case windows && len(rest) > 2 && isLetter(rest[0]) && rest[1] == ':' && !unicode.IsSpace(rune(rest[2])):
+			return rest // also D:x, a file in the current folder of drive D
 		}
 	}
 	return ""
@@ -105,10 +125,19 @@ func namesHostPath(s string, windows bool) string {
 // continuesWord reports whether the character before i belongs to the same
 // word, as in and/or, 12/25, C++/Rust, </b> and s/a/b/.
 func continuesWord(s string, i int, prev rune) bool {
-	if prev == '<' { // curl reads x=<FILE, HTML writes </b>
-		return i < 2 || s[i-2] != '='
+	if prev == '<' {
+		return (i < 2 || s[i-2] != '=') && closingTag(s[i:])
 	}
-	return unicode.IsLetter(prev) || unicode.IsDigit(prev) || strings.ContainsRune("_.-+*?#%$~)]}>/\\", prev)
+	return unicode.IsLetter(prev) || unicode.IsDigit(prev) || strings.ContainsRune("_.-+*?#%$~)]}/\\", prev)
+}
+
+// closingTag recognises /NAME> as in </b>.
+func closingTag(s string) bool {
+	n := 1
+	for n < len(s) && isWordByte(s[n]) {
+		n++
+	}
+	return s[0] == '/' && n > 1 && n < len(s) && s[n] == '>'
 }
 
 // webAddress returns the length of the web address s starts with, or 0.

@@ -23,10 +23,14 @@ func TestNamesHostPath(t *testing.T) {
 			"file:///etc/x", "file:/etc/x", "FILE:///etc/x", "-ofile:///etc/x", "readfile:///etc/x",
 			"$HOME/x", "${HOME}/x", "--file=$HOME/x", "a$HOME/x",
 			"https:///etc/x", "https://a.example,/etc/x", "https://a.example /etc/x", "bashy:///etc/x",
+			">/etc/x", "</etc/x", "x>/etc/x", "x</etc/x", "2>/etc/x", "</etc/x>", "x=</b>", "</~/x", ">~/x", "<../x",
+			"-f/etc/x,x=bashy://peer/files-a/x", "bashy://peer/files-a/x,/etc/x",
 		}},
 		{true, []string{
 			`C:\x`, `C:/x`, `--file=C:\x`, `-fC:\x`, `@C:\x`, `--a=b=C:\x`, `x:C:\y`, `"C:\x"`, `{"file":"C:\\x"}`, `read C:\x`,
 			`\\server\share`, `--file=\\server\share`, `-f\\server\share`, `\Users\x`, `\\?\C:\x`, `..\x`, `a\..\x`, `-f..\x`, `%USERPROFILE%\x`, `--file=%TEMP%\x`,
+			`D:secret.txt`, `--file=D:secret.txt`, `-fD:secret.txt`, `@D:secret.txt`, `D:`, `--file=D:`, `</D:x`, `>\x`,
+			`x:y`, // reads as drive x: here; accepted, the message says how to write it
 		}},
 	} {
 		for _, w := range c.words {
@@ -41,7 +45,7 @@ func TestNamesHostPath(t *testing.T) {
 	for _, w := range []string{
 		"", "hello", "https://a.example/x/../y?next=/team/&t=16:9#top", "see https://a.example/x.", "-uhttps://a.example/x", "--url=http://a.example:80/x", "wss://a.example/x",
 		"16:9", "12/25/2026", "2026-12-29T19:10:42", "and/or", "this / that", "application/json", "text/*", "C++/Rust", "C#/Java", "<b>bold</b>", "s/a/b/", "1..10", "wait...", "wait..", "main..topic",
-		"sub/file.txt", "./file.txt", "--out=sub/file.txt", "about ~5 minutes", "$5/month", "50%/50%", "100% sure", "a=b", "key: value", "who@a.example", "10:30", "note: yes", "**/*.go",
+		"sub/file.txt", "./file.txt", "--out=sub/file.txt", "about ~5 minutes", "$5/month", "50%/50%", "100% sure", "a=b", "key: value", "Hello!\nSecond line", "plan C: wait", "ab:cd", "</b>", "<p>one</p><br>", "bashy://peer/files-a/x", "--file=bashy://peer/files-a/x", "read bashy://peer/files-a/x now", "who@a.example", "10:30", "note: yes", "**/*.go",
 	} {
 		for _, windows := range []bool{false, true} {
 			if part := namesHostPath(w, windows); part != "" {
@@ -84,5 +88,35 @@ func TestPeerWordsRefusedBothWays(t *testing.T) {
 	release()
 	if len(opts.Argv) != 1 || opts.Argv[0] != text {
 		t.Fatalf("text changed: %q", opts.Argv)
+	}
+}
+
+// A refused call fetches nothing, also when the path stands beside an address.
+func TestPeerWordsJudgedBeforeFetch(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	for _, argv := range [][]string{
+		{"-f/etc/x,x=bashy://peer/files-a/x"},
+		{"bashy://peer/files-a/x", "/etc/x"},
+	} {
+		if _, _, err := preparePeerArgv(t.Context(), toolcmd.Options{Argv: argv}); err == nil || !strings.Contains(err.Error(), "refused") {
+			t.Errorf("operands %q: %v", argv, err)
+		}
+		text := strings.Join(argv, " ")
+		if _, _, _, err := preparePeerFiles(t.Context(), text, toolcmd.Options{Argv: []string{text}}); err == nil || !strings.Contains(err.Error(), "refused") {
+			t.Errorf("text %q: %v", text, err)
+		}
+	}
+}
+
+func TestPeerJSONJudgedDecoded(t *testing.T) {
+	for _, raw := range []string{`{"a":"/etc/x"}`, `{"a":"\u002fetc/x"}`, `{"a":"/etc/x","a":"ok"}`, `{"a":["ok","~/x"]}`, `{"/etc/x":1}`} {
+		if refusePeerJSON(raw) == nil {
+			t.Errorf("%s: allowed", raw)
+		}
+	}
+	for _, raw := range []string{`{"phrase":"Hello!\nSecond line"}`, `{"phrase":"say: \"yes\", then go","n":1,"b":true}`, `{"file":"bashy://peer/files-a/x"}`} {
+		if err := refusePeerJSON(raw); err != nil {
+			t.Errorf("%s: %v", raw, err)
+		}
 	}
 }
