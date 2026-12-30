@@ -2,6 +2,7 @@
   'use strict';
 
   const statusEl = document.getElementById('team-status');
+  const countEl = document.getElementById('team-count');
   const signInEl = document.getElementById('team-signin');
   const addBtn = document.getElementById('team-add-btn');
   const confirmEl = document.getElementById('team-confirm');
@@ -91,6 +92,24 @@
     return e;
   }
 
+  // One mark for a member and for a role: a shape and a word, never colour alone.
+  const MARKS = { working: ['●', 'Working'], free: ['○', 'Free'], stopped: ['▲', 'Stopped'], limit: ['■', 'Limit reached'] };
+  function mark(state, count) {
+    const badge = node('span', 'tm-badge');
+    const shape = node('span', 'tm-mark', MARKS[state][0]);
+    shape.setAttribute('aria-hidden', 'true');
+    badge.append(shape, node('span', '', count ? count + ' ' + MARKS[state][1].toLowerCase() : MARKS[state][1]));
+    badge.dataset.state = state;
+    return badge;
+  }
+
+  // One state for a member, the same in the chain and in the list. running is
+  // what the chain says: a role can run without a task from the list.
+  function stateOf(m, running) {
+    if (m && m.stop_state) return m.stop_state === 'limit' ? 'limit' : 'stopped';
+    return (m && m.working) || running ? 'working' : 'free';
+  }
+
   function roleTitle(r) {
     switch (r.kind) {
       case 'owner': return 'You';
@@ -106,8 +125,7 @@
   function roleState(r) {
     if (r.kind === 'owner') return '';
     if (!r.name) return 'Nobody has this role.';
-    if (r.running) return 'Running';
-    return r.kind === 'assistant' ? 'Not running, answers when you write' : 'Not running';
+    return r.kind === 'assistant' && !r.running ? 'Answers when you write' : ''; // the mark says the rest
   }
 
   // How far a role stands below the owner, by the roles it reports to.
@@ -117,7 +135,7 @@
     return n;
   }
 
-  function renderChain(rows) {
+  function renderChain(rows, members) {
     chainEl.hidden = membersTitleEl.hidden = !rows.length;
     const byRole = new Map(rows.map(function (r) { return [r.role, r]; }));
     // An open choice keeps its row; a list that arrives late must not close it.
@@ -136,6 +154,10 @@
       const meta = node('div', 'tm-meta');
       meta.append(node('span', 'tm-role', roleTitle(r)));
       if (r.name) meta.append(node('span', 'tm-name', r.name));
+      if (r.kind !== 'owner' && r.name) {
+        row.dataset.state = stateOf(members.find(function (m) { return r.member && m.name === r.member; }), r.running);
+        meta.append(mark(row.dataset.state));
+      }
       const state = roleState(r);
       if (state) meta.append(node('span', 'tm-state', state));
       main.append(meta);
@@ -270,19 +292,30 @@
     pickerEl.hidden = false;
   });
 
-  function renderMembers(members, readOnly) {
+  function renderMembers(members, readOnly, chain) {
     listEl.replaceChildren();
     if (!members || !members.length) {
+      countEl.hidden = true;
       const empty = document.createElement('div');
       empty.className = 'tm-empty';
       empty.textContent = readOnly ? 'No one is on your team yet.' : 'No one is on your team yet. Click Add a member to get started.';
       listEl.append(empty);
       return;
     }
-    for (const m of members) {
+    // Who works stands first, then who needs a look, then who is free. The sort
+    // keeps the order inside each group.
+    const count = { working: 0, stopped: 0, limit: 0, free: 0 };
+    const order = Object.keys(count);
+    const shown = members.map(function (m) {
+      const role = chain.find(function (r) { return r.running && r.member === m.name; });
+      return { m: m, role: role, stateKey: stateOf(m, !!role) };
+    }).sort(function (a, b) { return order.indexOf(a.stateKey) - order.indexOf(b.stateKey); });
+    for (const { m, role, stateKey } of shown) {
+      count[stateKey]++;
       const card = document.createElement('div');
       card.className = 'tm-card';
       card.dataset.member = m.name;
+      card.dataset.state = stateKey;
 
       const meta = document.createElement('div');
       meta.className = 'tm-meta';
@@ -316,9 +349,11 @@
           ? 'Working on: ' + taskPart + ', since ' + sincePart
           : 'Working on: ' + taskPart;
       } else {
-        stateText.textContent = 'Free';
+        stateText.textContent = role ? roleTitle(role) : '';
+        stateText.hidden = !role; // the mark says the rest
       }
       meta.append(stateText);
+      meta.insertBefore(mark(stateKey), stateText);
       if (readOnly) {
         card.append(meta);
         listEl.append(card);
@@ -328,12 +363,19 @@
       const actions = document.createElement('div');
       actions.className = 'tm-actions';
       const who = m.nick || m.name;
-      if (m.working || m.stop_state) {
+      if (m.working) { // a session the team did not start cannot be ended here
         const stopBtn = document.createElement('button');
         stopBtn.type = 'button';
         stopBtn.className = 'tm-btn';
-        stopBtn.textContent = 'Stop';
+        stopBtn.textContent = m.stop_state ? 'End the work' : 'Stop';
         stopBtn.addEventListener('click', function () {
+          if (m.stop_state) {
+            const then = stateKey === 'limit' ? ' can start something new when the limit is reset.' : ' can start something new when its app has closed.';
+            askConfirm('End the work of ' + who + '? Then ' + who + then, 'Yes, end it', function () {
+              return postAction('api/team/stop', m.name);
+            });
+            return;
+          }
           const q = m.sprint ? 'Stop ' + who + ' on Sprint ' + m.sprint + '?' : 'Stop ' + who + '?';
           askConfirm(q, 'Yes, stop', function () {
             return postAction('api/team/stop', m.name);
@@ -355,6 +397,8 @@
       card.append(meta, actions);
       listEl.append(card);
     }
+    countEl.replaceChildren(...order.filter(function (k) { return count[k]; }).map(function (k) { return mark(k, count[k]); }));
+    countEl.hidden = false;
   }
 
   async function loadTeam() {
@@ -370,7 +414,8 @@
           addBtn.hidden = true;
           setStatus('Sign in to see and manage your team.');
           listEl.replaceChildren();
-          renderChain([]);
+          countEl.hidden = true;
+          renderChain([], []);
           return;
         }
         setStatus((data && data.error) || 'Could not load your team right now.');
@@ -385,8 +430,8 @@
         setStatus('Phone codes, app passes, shaping and terminal access stay on your computer.');
       }
       lastAddable = Array.isArray(data.addable) ? data.addable : [];
-      renderChain(data.chain || []);
-      renderMembers(data.members || [], data.read_only);
+      renderChain(data.chain || [], data.members || []);
+      renderMembers(data.members || [], data.read_only, data.chain || []);
     } catch (e) {
       setStatus('Could not load your team right now.');
     }

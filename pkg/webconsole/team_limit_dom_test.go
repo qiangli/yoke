@@ -21,7 +21,8 @@ import (
 )
 
 // A-152: on /team/, a member whose plan limit is used up shows plain words
-// with the local reset time (or without a time when unknown), and Stop works.
+// with the local reset time (or without a time when unknown), and one
+// button ends the work.
 func TestTeamPageShowsLimitStop(t *testing.T) {
 	h, _, owner, p := setupTeamTestEnv(t)
 	if _, err := p.Bind(context.Background(), "yara-tm"); err != nil {
@@ -72,7 +73,21 @@ func TestTeamPageShowsLimitStop(t *testing.T) {
 	if !strings.Contains(text, want) {
 		t.Fatalf("expected %q in card text, got %q", want, text)
 	}
-	if !strings.Contains(text, "Stop") {
-		t.Fatalf("expected Stop button to remain visible on limit-stopped card, got %q", text)
+	if err := chromedp.Run(ctx,
+		clickStill(`.tm-card[data-member="yara-tm"] .tm-actions button`),
+		chromedp.WaitVisible(`#team-confirm`, chromedp.ByQuery),
+		chromedp.Text(`#team-confirm`, &text, chromedp.ByQuery),
+		clickStill(`#team-confirm-yes`),
+		chromedp.Poll(`document.querySelector('#team-status').textContent === 'Yara was stopped.'`, nil, chromedp.WithPollingTimeout(10*time.Second)),
+	); err != nil {
+		t.Fatalf("end the work: %v", err)
+	}
+	room.Leave(card.ID) // its app closes
+	if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL+"/team/"),
+		chromedp.WaitVisible(`.tm-card[data-member="yara-tm"][data-state="free"]`, chromedp.ByQuery)); err != nil {
+		t.Fatalf("not free after the app closed: %v", err)
+	}
+	if !strings.Contains(text, "End the work of Yara?") || !strings.Contains(text, "when the limit is reset") {
+		t.Fatalf("question = %q", text)
 	}
 }
