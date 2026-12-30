@@ -134,8 +134,10 @@ func TestTeamPageEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected stop confirm/status: q=%q s=%q", confirmQ, statusMsg)
 	}
 
-	// Add Silas with plain confirmation.
+	// Add Silas with plain confirmation. Stop had scrolled the page down, and the
+	// button would be half under the fixed header.
 	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`scrollTo(0,0)`, nil),
 		chromedp.Click(`#team-add-btn`, chromedp.ByQuery),
 		chromedp.WaitVisible(`#team-picker .tm-card[data-member="silas-tm"] button`, chromedp.ByQuery),
 		chromedp.Click(`#team-picker .tm-card[data-member="silas-tm"] button`, chromedp.ByQuery),

@@ -31,6 +31,9 @@
     font-size: .92rem;
     color: var(--muted-foreground);
   }
+  #team-count { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 .75rem; }
+  #team-count .tm-badge { font-size: .95rem; padding: .2rem .8rem; }
+  #team-count[hidden] { display: none; }
   .tm-btn {
     font: inherit;
     font-size: .88rem;
@@ -93,10 +96,21 @@
     border: 1px solid var(--border);
     border-radius: 12px;
     background: var(--card);
+    overflow: hidden;
   }
   .tm-row {
+    position: relative;
     padding: .65rem 1rem .65rem calc(1rem + var(--depth, 0) * 1.25rem);
   }
+  .tm-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(.55rem + var(--depth, 0) * 1.25rem);
+    border-left: 2px solid var(--border);
+  }
+  .tm-row:first-child::before { display: none; }
   .tm-row + .tm-row { border-top: 1px solid var(--border); }
   .tm-row-main {
     display: flex;
@@ -104,7 +118,9 @@
     align-items: center;
     justify-content: space-between;
     gap: .5rem .75rem;
+    min-width: 0;
   }
+  .tm-row-main > .tm-meta { flex: 1 1 auto; }
   .tm-role {
     font-size: .85rem;
     color: var(--muted-foreground);
@@ -149,24 +165,84 @@
     flex-direction: column;
     gap: .15rem;
     min-width: 0;
+    flex: 1 1 auto;
   }
   .tm-name-row {
     display: flex;
     align-items: baseline;
     gap: .5rem;
+    min-width: 0;
   }
   .tm-name {
     font-weight: 600;
     font-size: 1rem;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .tm-app {
     font-size: .85rem;
     color: var(--muted-foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .tm-state {
     font-size: .9rem;
     color: var(--muted-foreground);
-    overflow-wrap: anywhere;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tm-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    align-self: flex-start;
+    font-size: .78rem;
+    font-weight: 700;
+    line-height: 1.4;
+    padding: .05rem .55rem;
+    border-radius: 9999px;
+    border: 1px solid var(--border);
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+  .tm-badge .tm-mark { font-size: .8rem; line-height: 1; }
+  .tm-card[data-state="working"] {
+    border-color: var(--ok);
+    border-width: 2px;
+  }
+  .tm-row[data-state="working"] { background: color-mix(in srgb, var(--ok) 8%, transparent); box-shadow: inset 3px 0 var(--ok); }
+  .tm-badge[data-state="working"] {
+    border-color: var(--ok);
+    color: var(--foreground);
+    background: color-mix(in srgb, var(--ok) 14%, transparent);
+  }
+  [data-state="working"] .tm-mark { color: var(--ok); animation: tm-pulse 1.6s ease-in-out infinite; }
+  @keyframes tm-pulse { 50% { opacity: .45; } }
+  .tm-card[data-state="stopped"], .tm-card[data-state="limit"] {
+    border-color: var(--warn);
+    border-width: 2px;
+  }
+  .tm-badge[data-state="stopped"], .tm-badge[data-state="limit"] {
+    border-color: var(--warn);
+    color: var(--foreground);
+    background: color-mix(in srgb, var(--warn) 14%, transparent);
+  }
+  .tm-row[data-state="stopped"], .tm-row[data-state="limit"] { box-shadow: inset 3px 0 var(--warn); }
+  @media (prefers-reduced-motion: reduce) {
+    [data-state="working"] .tm-mark { color: var(--ok); animation: none; }
+  }
+  @media (max-width: 600px) {
+    #team-page { padding: 1rem .75rem 2rem; }
+    .tm-card { align-items: stretch; flex-direction: column; }
+    .tm-actions { flex-wrap: wrap; }
+    .tm-role { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tm-row { padding-left: calc(.9rem + var(--depth, 0) * .55rem); }
+    .tm-row::before { left: calc(.5rem + var(--depth, 0) * .55rem); }
+    .tm-row-main { flex-wrap: nowrap; }
   }
   .tm-actions {
     display: flex;
@@ -200,6 +276,7 @@
       <button id="team-add-btn" class="tm-btn primary" type="button" hidden>Add a member</button>
     </div>
   </div>
+  <p id="team-count" hidden></p>
 
   <p id="team-status" role="status"></p>
 
