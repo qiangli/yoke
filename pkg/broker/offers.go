@@ -38,6 +38,9 @@ type OfferRecord struct {
 	TokenCap  int64     `json:"token_cap,omitempty"`
 	WorkSet   string    `json:"work_set,omitempty"`
 	SSOSecret string    `json:"sso_secret"`
+	// ShareAgent is the owner's yes to an offer that starts an agent for
+	// other people. Without it such an offer refuses their calls.
+	ShareAgent bool `json:"share_agent,omitempty"`
 }
 
 // OfferDigestHeader carries the definition digest a mounted tool pinned.

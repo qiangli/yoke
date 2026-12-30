@@ -25,6 +25,7 @@ type capCLI struct {
 	*fakeCLI
 	mu       sync.Mutex
 	hits     int
+	shared   bool // the last call may start agents (cligw.WithAgentShared)
 	lastCap  string
 	lastCall string
 	lastAuth string
@@ -32,6 +33,9 @@ type capCLI struct {
 
 func (c *capCLI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	capText := r.Header.Get(cligw.CapabilityHeader)
+	c.mu.Lock()
+	c.shared = cligw.AgentShared(r.Context())
+	c.mu.Unlock()
 	if capText == "" {
 		c.fakeCLI.ServeHTTP(w, r)
 		return
@@ -434,6 +438,58 @@ func TestPeerNamedCommandAllowList(t *testing.T) {
 	}
 }
 
+// The owner's yes belongs to one command list; the door reads it from there.
+func TestPeerShareAgent(t *testing.T) {
+	h, cli, peers := peerHarness(t)
+	cred, err := MintPeerCredential(peers, "bob", ShareAllow, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPath := peersPath
+	peersPath = func() (string, error) { return peers, nil }
+	t.Cleanup(func() { peersPath = oldPath })
+	set := func(args ...string) (string, error) {
+		var out strings.Builder
+		cmd := newPeerSetCmd()
+		cmd.SilenceUsage = true
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(append([]string{"bob"}, args...))
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	shared := func() bool {
+		t.Helper()
+		if code, _ := peerPost(t, h, "/v1/chat/completions", cred, map[string]string{cligw.FilterHeader: "slash=plan"}); code == http.StatusForbidden {
+			t.Fatalf("HTTP %d", code)
+		}
+		cli.mu.Lock()
+		defer cli.mu.Unlock()
+		return cli.shared
+	}
+	if _, err := set("--command", "plan"); err == nil || !strings.Contains(err.Error(), "bashy llm peer set bob --command plan --share-agent") {
+		t.Fatalf("an agent command without the yes: %v", err)
+	}
+	if err := SetPeerCommands(peers, "bob", []string{"plan"}, time.Now()); err != nil { // a list from before the switch
+		t.Fatal(err)
+	}
+	if shared() {
+		t.Fatal("an earlier list starts agents")
+	}
+	if out, err := set("--share-agent"); err != nil || !strings.Contains(out, "warning: ") || !shared() {
+		t.Fatalf("after the yes: %v %s", err, out)
+	}
+	if _, err := set("--share-agent=false"); err != nil || shared() {
+		t.Fatalf("switched off: %v", err)
+	}
+	if _, err := set("--command", "plan", "--share-agent"); err != nil || !shared() {
+		t.Fatalf("list with the yes: %v", err)
+	}
+	if err := SetPeerCommands(peers, "bob", []string{"plan"}, time.Now()); err != nil || shared() {
+		t.Fatalf("a new list kept the old yes: %v", err)
+	}
+}
+
 func TestPeerSetCommands(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "peers.json")
 	if _, err := MintPeerCredential(path, "bob", ShareAllow, time.Now()); err != nil {
@@ -444,7 +500,7 @@ func TestPeerSetCommands(t *testing.T) {
 	t.Cleanup(func() { peersPath = oldPath })
 	cmd := newPeerSetCmd()
 	cmd.SetOut(io.Discard)
-	cmd.SetArgs([]string{"bob", "--command", "review", "--command", "plan"})
+	cmd.SetArgs([]string{"bob", "--command", "review", "--command", "plan", "--share-agent"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}

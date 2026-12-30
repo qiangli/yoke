@@ -11,6 +11,7 @@ import (
 	"github.com/qiangli/yoke/pkg/broker"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/cligw"
+	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/fleet"
 )
 
@@ -22,6 +23,9 @@ func runOffer(ctx context.Context, rec broker.OfferRecord, args map[string]any) 
 	var d ToolDefinition
 	if err := json.Unmarshal(rec.Definition, &d); err != nil {
 		return nil, nil, err
+	}
+	if !rec.ShareAgent && rec.WorkSet == "" && !ownCall(ctx) && startsAgent(fleet.New(), d) {
+		return nil, nil, fmt.Errorf("%s starts an agent on this computer, and an agent can read the files there. The owner of the computer allows it with: bashy offer %s --share-agent", d.Name, d.Name)
 	}
 	if args == nil {
 		args = map[string]any{}
@@ -68,45 +72,9 @@ func runOffer(ctx context.Context, rec broker.OfferRecord, args map[string]any) 
 			return runWork(ctx, rec, args)
 		}
 		cat := fleet.New()
-		toolName, command, qualified := strings.Cut(d.Name, ":")
-		var t fleet.Tool
-		var c fleet.ToolCommand
-		var ok bool
-		if _, found := cat.Command(d.Name); found {
-			c, _ = cat.RegisteredOfferCommand(d.Name)
-			t, ok = cat.Tool(fleet.OffersTool)
-			if !ok {
-				return nil, nil, fmt.Errorf("offers tool unavailable")
-			}
-		} else if qualified {
-			t, ok = cat.Tool(toolName)
-			if ok {
-				c, ok = t.Command(command)
-			}
-		} else {
-			t, ok = cat.Tool(d.Name)
-			if ok && len(t.Commands) == 1 {
-				c = t.Commands[0]
-			} else {
-				ok = false
-			}
-			if !ok {
-				tools, _ := cat.Tools(true)
-				for _, candidate := range tools {
-					if candidate.Name == fleet.OffersTool {
-						continue
-					}
-					if command, found := candidate.Command(d.Name); found {
-						if ok {
-							return nil, nil, fmt.Errorf("several tools declare %s", d.Name)
-						}
-						t, c, ok = candidate, command, true
-					}
-				}
-			}
-		}
-		if !ok {
-			return nil, nil, fmt.Errorf("offered command unavailable")
+		t, c, err := offeredCommand(cat, d.Name)
+		if err != nil {
+			return nil, nil, err
 		}
 		argv, err := toolArgs(d, args)
 		if err != nil {
@@ -123,6 +91,71 @@ func runOffer(ctx context.Context, rec broker.OfferRecord, args map[string]any) 
 		return value, nil, nil
 	}
 	return nil, nil, fmt.Errorf("unknown offer class %q", d.Class)
+}
+
+// ownCall reports whether the owner calls: from this computer, or signed in to
+// the same account on another one.
+func ownCall(ctx context.Context) bool {
+	caller, ok := coopauth.CallerFromOffer(ctx)
+	return cligw.OwnerCall(ctx) || ok && caller.Relation == coopauth.RelOwner
+}
+
+// startsAgent decides by what runs, not by the class name. The offer and every
+// call ask it, so an earlier offer or a changed command is judged too.
+func startsAgent(cat *fleet.Catalog, d ToolDefinition) bool {
+	switch d.Class {
+	case "model":
+		return false
+	case "tool":
+		t, c, err := offeredCommand(cat, d.Name)
+		return err == nil && cat.RunsAgent(t, c)
+	}
+	return true
+}
+
+// offeredCommand finds the command that an offer of class tool runs.
+func offeredCommand(cat *fleet.Catalog, name string) (fleet.Tool, fleet.ToolCommand, error) {
+	if _, found := cat.Command(name); found {
+		c, err := cat.RegisteredOfferCommand(name)
+		if err != nil {
+			return fleet.Tool{}, c, err
+		}
+		t, ok := cat.Tool(fleet.OffersTool)
+		if !ok {
+			return t, c, fmt.Errorf("offers tool unavailable")
+		}
+		return t, c, nil
+	}
+	toolName, command, qualified := strings.Cut(name, ":")
+	if t, ok := cat.Tool(toolName); ok {
+		if c, found := t.Command(command); qualified && found {
+			return t, c, nil
+		}
+		if !qualified && len(t.Commands) == 1 {
+			return t, t.Commands[0], nil
+		}
+	}
+	var t fleet.Tool
+	var c fleet.ToolCommand
+	var ok bool
+	if !qualified {
+		tools, _ := cat.Tools(true)
+		for _, candidate := range tools {
+			if candidate.Name == fleet.OffersTool {
+				continue
+			}
+			if command, found := candidate.Command(name); found {
+				if ok {
+					return t, c, fmt.Errorf("several tools declare %s", name)
+				}
+				t, c, ok = candidate, command, true
+			}
+		}
+	}
+	if !ok {
+		return t, c, fmt.Errorf("offered command unavailable")
+	}
+	return t, c, nil
 }
 
 // plainCallerArgs admits another caller's arguments to a model or an agent only

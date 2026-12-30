@@ -188,3 +188,65 @@ func OfferArgv(s CommandSchema, raw string) ([]string, error) {
 // commands on the door. It keeps that one mechanism check in the fleet
 // package, so the gateway carries no tool-name branch.
 func IsOffers(t Tool) bool { return t.Name == OffersTool }
+
+// RunsAgent reports whether cmd of t starts an agent, or may start one: the
+// caller's text is then a task for a program that can read this computer's
+// files. Sharing such a command with other people needs the owner's switch
+// (--share-agent). When it cannot tell, the answer is yes. An agent that a
+// program of the owner's own starts inside is not visible here.
+func (c *Catalog) RunsAgent(t Tool, cmd ToolCommand) bool {
+	if cmd.Mode == ToolCommandHTTP {
+		return false
+	}
+	words := append(strings.Fields(cmd.Exec), cmd.ExecArgv...)
+	if IsOffers(t) {
+		r, ok := c.Command(cmd.Name)
+		if !ok || r.Tool != "" {
+			return true
+		}
+		words = append(slices.Clone(r.Exec), r.Script)
+		if r.Download != nil {
+			words = append(words, r.Name)
+		}
+	} else if t.IsCLI() || t.CLI.Launch.Exec != "" || t.CLI.Launch.SteerExec != "" {
+		return true
+	}
+	return c.namesAgent(words)
+}
+
+// namesAgent reports whether any word names the program of an agent tool,
+// alone, in a path or in a line of a script. bashy itself is one of them: it
+// starts agents.
+func (c *Catalog) namesAgent(words []string) bool {
+	tools, _ := c.Tools(true)
+	programs := []string{"bashy"}
+	for _, t := range tools {
+		if t.IsCLI() || t.CLI.Launch.Exec != "" || t.CLI.Launch.SteerExec != "" {
+			if p := programWords(t.Binary()); len(p) > 0 && p[len(p)-1] != "bashy" {
+				programs = append(programs, p[len(p)-1], strings.ToLower(t.Name))
+			}
+		}
+	}
+	for _, text := range words {
+		for _, word := range programWords(text) {
+			for _, p := range programs {
+				if word == p || strings.HasPrefix(word, p+"-") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// programWords splits text into the names a program could be called by,
+// without the folders before them and the Windows ending after them.
+func programWords(text string) []string {
+	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r > 127)
+	})
+	if n := len(words); n > 1 && slices.Contains([]string{"exe", "cmd", "bat", "ps1"}, words[n-1]) {
+		words = words[:n-1]
+	}
+	return words
+}

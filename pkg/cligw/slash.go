@@ -37,6 +37,19 @@ func OwnerCall(ctx context.Context) bool {
 	return principal == "owner"
 }
 
+type agentSharedKey struct{}
+
+// WithAgentShared records that the owner lets this caller start agents here.
+func WithAgentShared(ctx context.Context) context.Context {
+	return context.WithValue(ctx, agentSharedKey{}, true)
+}
+
+// AgentShared reports what WithAgentShared recorded.
+func AgentShared(ctx context.Context) bool {
+	shared, _ := ctx.Value(agentSharedKey{}).(bool)
+	return shared
+}
+
 // Tool commands over the llm API (Sprint #324 S5, dhnt
 // docs/tool-commands-design.md §4).
 //
@@ -377,6 +390,13 @@ func (s *Server) serveSlash(w http.ResponseWriter, r *http.Request, body []byte,
 			Message: fmt.Sprintf("agent %s (tool %s) declares no command %q", agent.Name, agent.Tool, name), Tool: agent.Tool, Command: name})
 		return
 	}
+	principal, _ := r.Context().Value(principalKey{}).(string)
+	peer := principal != "" && principal != "owner"
+	if peer && !AgentShared(r.Context()) && s.catalog.fleet.RunsAgent(tool, cmd) {
+		fail(slashFailure{Status: http.StatusForbidden, Type: "agent_not_shared", Tool: tool.Name, Command: name,
+			Message: fmt.Sprintf("%s starts an agent on this computer, and an agent can read the files there. The owner of the computer allows it with: bashy llm peer set %s --share-agent", name, strings.TrimPrefix(principal, "peer:"))})
+		return
+	}
 	args := lastUserText(req)
 	opts := toolcmd.Options{Agent: agent.Name, Catalog: s.catalog.fleet}
 	if tool.IsOffers() {
@@ -399,7 +419,7 @@ func (s *Server) serveSlash(w http.ResponseWriter, r *http.Request, body []byte,
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), toolcmd.CommandTimeout(cmd, opts))
 	defer cancel()
-	if principal, _ := r.Context().Value(principalKey{}).(string); principal != "" && principal != "owner" {
+	if peer {
 		var release func()
 		if cmd.Args != nil {
 			// The typed values are the operands; keep them apart, and judge the

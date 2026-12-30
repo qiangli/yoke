@@ -22,6 +22,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/toolcmd"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 var outpostRun = func(ctx context.Context, args ...string) ([]byte, error) {
@@ -45,12 +46,15 @@ func NewWorkOfferCmd(generation string) *cobra.Command {
 	var limit uint64
 	var duration time.Duration
 	var tokenCap int64
-	var asJSON, owner bool
+	var asJSON, owner, shareAgent bool
 	cmd := &cobra.Command{Use: "offer NAME", Short: "share a typed model, tool or agent call through a gated app", Args: cobra.ExactArgs(1), SilenceUsage: true}
 	cmd.RunE = func(c *cobra.Command, args []string) error {
 		name := args[0]
 		if !broker.ValidPeerName(name) {
 			return fmt.Errorf("invalid offer name %q", name)
+		}
+		if alone, err := setShareAgent(c, name, shareAgent); alone || err != nil {
+			return err
 		}
 		if owner == (len(circles)+len(groups)+len(emails) > 0) {
 			return errors.New("choose --owner alone or share with --circle, --group or --email. See bashy offer --help")
@@ -77,6 +81,16 @@ func NewWorkOfferCmd(generation string) *cobra.Command {
 			d = d.WithTags("set-" + generation)
 			d.Output = &jsonschema.Schema{Type: "object"}
 		}
+		if !owner && !work {
+			if startsAgent(fleet.New(), d) {
+				if !shareAgent {
+					return fmt.Errorf("%s starts an agent on this computer: the people you share it with give it its task, and it can read your files. To share it all the same, run: %s --share-agent", name, offerLine(c, name))
+				}
+				fmt.Fprintf(c.ErrOrStderr(), "warning: %s\n", agentWarning(name))
+			} else if _, registered := fleet.New().Command(name); registered {
+				fmt.Fprintf(c.ErrOrStderr(), "note: if %s starts an agent inside, that agent can read files on this computer for the people you share it with; bashy cannot see that\n", name)
+			}
+		}
 		d = d.WithTags(tags...)
 		digest, err := d.Digest()
 		if err != nil {
@@ -86,7 +100,7 @@ func NewWorkOfferCmd(generation string) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		rec := broker.OfferRecord{Name: name, Definition: definition, Digest: digest, Limit: limit, TokenCap: tokenCap}
+		rec := broker.OfferRecord{Name: name, Definition: definition, Digest: digest, Limit: limit, TokenCap: tokenCap, ShareAgent: shareAgent}
 		rec.WorkSet = generation
 		rec.Audience.Owner = owner
 		rec.Audience.Circles, rec.Audience.Groups, rec.Audience.Emails = circles, groups, emails
@@ -128,7 +142,7 @@ func NewWorkOfferCmd(generation string) *cobra.Command {
 			return err
 		}
 		if asJSON {
-			return json.NewEncoder(c.OutOrStdout()).Encode(map[string]any{"name": name, "class": d.Class, "unit": d.Unit, "digest": digest, "audience": rec.Audience, "consumer": "bashy remote call HOST " + name})
+			return json.NewEncoder(c.OutOrStdout()).Encode(map[string]any{"name": name, "class": d.Class, "unit": d.Unit, "digest": digest, "audience": rec.Audience, "share_agent": rec.ShareAgent, "consumer": "bashy remote call HOST " + name})
 		}
 		fmt.Fprintf(c.OutOrStdout(), "offered %s (%s, %s); post: bashy remote call HOST %s\n", name, d.Class, d.Unit, name)
 		return nil
@@ -140,10 +154,67 @@ func NewWorkOfferCmd(generation string) *cobra.Command {
 	cmd.Flags().Uint64Var(&limit, "limit", 0, "usage limit in the offer's unit")
 	cmd.Flags().DurationVar(&duration, "for", 0, "offer lifetime")
 	cmd.Flags().Int64Var(&tokenCap, "token-cap", 0, "agent total token cap")
+	cmd.Flags().BoolVar(&shareAgent, "share-agent", false, "let other people start this agent; it can read files on this computer. Alone it changes an existing offer (=false switches off)")
 	cmd.Flags().StringSliceVar(&tags, "tag", nil, "definition tag")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "machine-readable result")
 	cmd.AddCommand(newListCmd(), newStopCmd(), newOfferUsageCmd(false), newLedgerCmd())
 	return cmd
+}
+
+func agentWarning(name string) string {
+	return fmt.Sprintf("other people can now start an agent with %s on this computer. Their words are its task, and it can read files here. Switch it off with: bashy offer %s --share-agent=false", name, name)
+}
+
+// setShareAgent switches an existing offer when --share-agent is given alone.
+func setShareAgent(c *cobra.Command, name string, on bool) (alone bool, err error) {
+	alone = c.Flags().Changed("share-agent")
+	c.Flags().Visit(func(f *pflag.Flag) { alone = alone && (f.Name == "share-agent" || f.Name == "json") })
+	if !alone {
+		return false, nil
+	}
+	dir, err := broker.OffersDir()
+	if err != nil {
+		return true, err
+	}
+	rec, err := broker.LoadOffer(dir, name)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, fmt.Errorf("no offer %s yet. Share it with --circle, --group or --email. See bashy offer --help", name)
+	} else if err != nil {
+		return true, err
+	}
+	rec.ShareAgent = on
+	if err := broker.SaveOffer(dir, rec); err != nil {
+		return true, err
+	}
+	if on {
+		fmt.Fprintf(c.ErrOrStderr(), "warning: %s\n", agentWarning(name))
+	}
+	if asJSON, _ := c.Flags().GetBool("json"); asJSON {
+		return true, json.NewEncoder(c.OutOrStdout()).Encode(map[string]any{"name": name, "share_agent": on})
+	}
+	fmt.Fprintf(c.OutOrStdout(), "offer %s: share-agent=%t\n", name, on)
+	return true, nil
+}
+
+// offerLine is the command as the owner gave it, ready to run again.
+func offerLine(c *cobra.Command, name string) string {
+	line := "bashy offer " + name
+	c.Flags().Visit(func(f *pflag.Flag) {
+		values := []string{f.Value.String()}
+		if s, ok := f.Value.(pflag.SliceValue); ok {
+			values = s.GetSlice()
+		}
+		for _, v := range values {
+			if f.Name == "share-agent" {
+				continue
+			}
+			if v == "" || strings.Trim(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._@+:-") != "" {
+				v = "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+			}
+			line += " --" + f.Name + "=" + v
+		}
+	})
+	return line
 }
 
 func ensureApp(ctx context.Context, app string) error {
@@ -204,13 +275,20 @@ func newListCmd() *cobra.Command {
 			if err := json.Unmarshal(r.Definition, &d); err != nil {
 				return err
 			}
-			rows = append(rows, map[string]any{"name": r.Name, "class": d.Class, "unit": d.Unit, "digest": r.Digest, "audience": r.Audience})
+			row := map[string]any{"name": r.Name, "class": d.Class, "unit": d.Unit, "digest": r.Digest, "audience": r.Audience, "share_agent": r.ShareAgent}
+			if !r.ShareAgent && !r.Audience.Owner && r.WorkSet == "" && !strings.HasPrefix(r.Name, "files-") && startsAgent(fleet.New(), d) {
+				row["stopped"] = "starts an agent; to let other people use it run: bashy offer " + r.Name + " --share-agent"
+			}
+			rows = append(rows, row)
 		}
 		if asJSON {
 			return json.NewEncoder(c.OutOrStdout()).Encode(rows)
 		}
 		for _, row := range rows {
 			fmt.Fprintf(c.OutOrStdout(), "%s\t%s\t%s\t%s\n", row["name"], row["class"], row["unit"], row["digest"])
+			if why, ok := row["stopped"]; ok {
+				fmt.Fprintf(c.OutOrStdout(), "\tstopped: %s\n", why)
+			}
 		}
 		return nil
 	}}

@@ -277,6 +277,7 @@ const unixOwnerKey ctxKey = 1
 // reqInfo is everything the pipeline learned about a request.
 type reqInfo struct {
 	principal         string
+	shareAgent        bool // the owner lets this peer start agents
 	offerName         string
 	offerUsage        OfferUsage
 	reservedCall      bool
@@ -393,7 +394,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	principal, limits := auth.principal, auth.limits
 	stampMemberDecision(ri, auth.member)
-	ri.principal = principal
+	ri.principal, ri.shareAgent = principal, auth.shareAgent
 
 	ri.rec.Principal = principal
 	if strings.HasPrefix(principal, PeerPrincipalPrefix) && !peerRouteAllowed(r.Method, rest) && !peerOfferAllowed(r.Method, rest, auth.commands) && !peerFilesOfferAllowed(r.Method, rest, auth.commands) {
@@ -992,6 +993,9 @@ func (b *Broker) delegateCLI(w http.ResponseWriter, r *http.Request, ri *reqInfo
 		principal = "owner"
 	}
 	r = r.WithContext(cligw.WithPrincipal(r.Context(), principal))
+	if ri.shareAgent {
+		r = r.WithContext(cligw.WithAgentShared(r.Context()))
+	}
 	r.Header.Set("Authorization", "Bearer "+b.opts.CLI.Token())
 	if body != nil {
 		r.Body = io.NopCloser(bytes.NewReader(body))

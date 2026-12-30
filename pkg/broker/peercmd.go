@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -94,14 +95,14 @@ func newPeerAddCmd() *cobra.Command {
 func newPeerSetCmd() *cobra.Command {
 	var email, circle string
 	var commands []string
-	var asJSON, dryRun bool
+	var asJSON, dryRun, shareAgent bool
 	c := &cobra.Command{
-		Use:   "set NAME [--email EMAIL] [--circle C] [--command NAME]...",
+		Use:   "set NAME [--email EMAIL] [--circle C] [--command NAME]... [--share-agent]",
 		Short: "set a peer's member binding or named command allow-list",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !cmd.Flags().Changed("email") && !cmd.Flags().Changed("circle") && !cmd.Flags().Changed("command") {
-				return fmt.Errorf("llm peer set: give --email, --circle or --command")
+			if !cmd.Flags().Changed("email") && !cmd.Flags().Changed("circle") && !cmd.Flags().Changed("command") && !cmd.Flags().Changed("share-agent") {
+				return fmt.Errorf("llm peer set: give --email, --circle, --command or --share-agent")
 			}
 			path, err := peersPath()
 			if err != nil {
@@ -132,6 +133,16 @@ func newPeerSetCmd() *cobra.Command {
 					commands = nil
 				}
 				result["commands"] = commands
+				if started := agentCommands(commands); len(started) > 0 && !shareAgent {
+					line := ""
+					for _, name := range commands {
+						line += " --command " + name
+					}
+					return fmt.Errorf("llm peer set: %s starts an agent on this computer: this peer gives it its task, and it can read your files. To allow it all the same, run: bashy llm peer set %s%s --share-agent", strings.Join(started, ", "), args[0], line)
+				}
+			}
+			if cmd.Flags().Changed("share-agent") {
+				result["share_agent"] = shareAgent
 			}
 			if dryRun {
 				result["dry_run"] = true
@@ -144,6 +155,14 @@ func newPeerSetCmd() *cobra.Command {
 				if cmd.Flags().Changed("command") {
 					if err := SetPeerCommands(path, args[0], commands, time.Now().UTC()); err != nil {
 						return err
+					}
+				}
+				if cmd.Flags().Changed("share-agent") {
+					if err := SetPeerShareAgent(path, args[0], shareAgent, time.Now().UTC()); err != nil {
+						return err
+					}
+					if shareAgent {
+						fmt.Fprintf(cmd.ErrOrStderr(), "warning: peer:%s can now start agents on this computer. Its words are their task, and they can read files here. Switch it off with: bashy llm peer set %s --share-agent=false\n", args[0], args[0])
 					}
 				}
 			}
@@ -159,9 +178,26 @@ func newPeerSetCmd() *cobra.Command {
 	c.Flags().StringVar(&email, "email", "", "active mutual member email (empty clears the binding)")
 	c.Flags().StringVar(&circle, "circle", "", "also require the member's current circle (empty means exact email only)")
 	c.Flags().StringArrayVar(&commands, "command", nil, "allow named command (repeat; --command= clears the list)")
+	c.Flags().BoolVar(&shareAgent, "share-agent", false, "let this peer start agents; they can read files on this computer (=false switches off)")
 	c.Flags().BoolVar(&asJSON, "json", false, "machine-readable output")
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "validate and show the change without writing")
 	return c
+}
+
+// agentCommands returns those of the named commands that start an agent.
+func agentCommands(names []string) []string {
+	cat := fleet.New()
+	tools, _ := cat.Tools(true)
+	var out []string
+	for _, name := range names {
+		if slices.ContainsFunc(tools, func(t fleet.Tool) bool {
+			c, ok := t.Command(name)
+			return ok && cat.RunsAgent(t, c)
+		}) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 func validatePeerMember(ctx context.Context, email, circle string) error {

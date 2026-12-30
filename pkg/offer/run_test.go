@@ -14,7 +14,7 @@ import (
 )
 
 func TestOfferAgentTokenCapRefusesBeforeLaunch(t *testing.T) {
-	rec := broker.OfferRecord{Name: "agent", TokenCap: 40, Definition: json.RawMessage(`{"name":"agent","class":"agent","input":{"properties":{}}}`)}
+	rec := broker.OfferRecord{Name: "agent", TokenCap: 40, ShareAgent: true, Definition: json.RawMessage(`{"name":"agent","class":"agent","input":{"properties":{}}}`)}
 	_, _, err := runOffer(t.Context(), rec, map[string]any{"token_cap": float64(41)})
 	if err == nil || !strings.Contains(err.Error(), "token_cap exceeds offer cap") {
 		t.Fatalf("oversize cap: %v", err)
@@ -55,7 +55,7 @@ func TestOfferOneShotTextOnly(t *testing.T) {
 		// An ended context: a call that is admitted stops before any launch.
 		ctx, cancel := context.WithCancel(cligw.WithPrincipal(t.Context(), principal))
 		cancel()
-		_, _, err := runOffer(ctx, broker.OfferRecord{Name: "fixture", TokenCap: 40, Definition: json.RawMessage(def)}, args)
+		_, _, err := runOffer(ctx, broker.OfferRecord{Name: "fixture", TokenCap: 40, ShareAgent: true, Definition: json.RawMessage(def)}, args)
 		if err == nil {
 			t.Fatalf("%s %v: no error from the ended context", class, args)
 		}

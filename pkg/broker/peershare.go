@@ -53,6 +53,9 @@ type PeerShare struct {
 	// Commands is the exact set of named slash commands this peer may run.
 	// An empty set denies all named commands.
 	Commands []string `json:"commands,omitempty"`
+	// ShareAgent is the owner's yes to commands that start an agent for this
+	// peer. A new command list needs it again.
+	ShareAgent bool `json:"share_agent,omitempty"`
 }
 
 // PeerShares is the on-disk peers file.
@@ -250,8 +253,21 @@ func SetPeerCommands(path, name string, commands []string, now time.Time) error 
 		if !ok {
 			return fmt.Errorf("broker: no peer %q (mint one with `llm peer add %s`)", name, name)
 		}
-		rec.Commands = append([]string(nil), commands...)
+		rec.Commands, rec.ShareAgent = append([]string(nil), commands...), false
 		rec.Updated = now
+		ps.Peers[name] = rec
+		return nil
+	})
+}
+
+// SetPeerShareAgent switches whether an existing peer may start agents here.
+func SetPeerShareAgent(path, name string, on bool, now time.Time) error {
+	return updatePeerShares(path, func(ps *PeerShares) error {
+		rec, ok := ps.Peers[name]
+		if !ok {
+			return fmt.Errorf("broker: no peer %q (mint one with `llm peer add %s`)", name, name)
+		}
+		rec.ShareAgent, rec.Updated = on, now
 		ps.Peers[name] = rec
 		return nil
 	})
@@ -292,8 +308,10 @@ type peerAuthorization struct {
 	limits    *PeerLimits
 	member    *boundary.Decision
 	commands  []string
-	offerName string
-	relation  string
+	// shareAgent: the owner lets this peer start agents (PeerShare.ShareAgent).
+	shareAgent bool
+	offerName  string
+	relation   string
 }
 
 type peerMemberRefusal struct{ reason string }
@@ -322,7 +340,7 @@ func (b *Broker) authorizePeer(ctx context.Context, presented string) (peerAutho
 	if match == "" {
 		return peerAuthorization{}, nil
 	}
-	auth := peerAuthorization{principal: PeerPrincipalPrefix + match, limits: ps.Peers[match].Limits, commands: ps.Peers[match].Commands}
+	auth := peerAuthorization{principal: PeerPrincipalPrefix + match, limits: ps.Peers[match].Limits, commands: ps.Peers[match].Commands, shareAgent: ps.Peers[match].ShareAgent}
 	if ps.Peers[match].Share != ShareAllow {
 		return auth, errPeerNotShared
 	}
