@@ -39,6 +39,8 @@
     .bd-needs { border: 1px solid var(--primary); border-radius: .5rem; padding: .6rem .8rem; margin: .5rem 0 1rem; }
     .bd-needs[hidden] { display: none; }
     .bd-needs h2 { font-size: .9rem; margin: 0 0 .4rem; }
+    .bd-needs h2 .sev { color: #dc2626; text-transform: uppercase; font-size: .72rem; letter-spacing: .05em; }
+    .bd-needs:has(> h2 .sev) { border-left: .35rem solid #dc2626; }
     .need-host, .bd-need .command { display:flex; align-items:center; flex-wrap:wrap; gap:.6rem; margin:.6rem 0; }
     .bd-need { overflow-wrap:anywhere; border-top: 1px solid var(--border); padding: .45rem 0; }
     .bd-need:first-of-type { border-top: 0; }
@@ -184,6 +186,8 @@
     // The count is of what waits on a choice; the reports keep their own.
     const asks = ns.filter((n) => !n.report);
     head.textContent = "Needs you (" + asks.length + ")";
+    // Where the list stands for the Needs you box, it says urgent as the box does.
+    if (plain && asks.length) head.append(" ", el("span", "sev", "urgent"));
     const existing = new Set(host.querySelectorAll(":scope > .bd-need"));
     const groups = new Map();
     for (const n of asks) {
