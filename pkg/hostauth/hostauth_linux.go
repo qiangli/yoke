@@ -45,7 +45,9 @@ type linuxAuth struct{}
 func (linuxAuth) Authenticate(user, pass string) error {
 	// Guard empty credentials up front: unix_chkpwd's "nullok" mode would
 	// otherwise accept an empty password against a passwordless account.
-	if user == "" || pass == "" {
+	// A zero byte ends the password for unix_chkpwd: what follows it would
+	// not be checked, so a password with one inside is refused.
+	if user == "" || pass == "" || strings.ContainsRune(pass, 0) {
 		return ErrInvalidCredentials
 	}
 	if err := authChkpwd(user, pass); err == nil {
@@ -54,11 +56,14 @@ func (linuxAuth) Authenticate(user, pass string) error {
 	return authShadow(user, pass)
 }
 
+// chkpwdPaths is where distributions keep the helper; tests replace it.
+var chkpwdPaths = []string{"/sbin/unix_chkpwd", "/usr/sbin/unix_chkpwd"}
+
 // authChkpwd shells out to unix_chkpwd, the standard setuid PAM helper, so
 // no cgo or libpam linkage is needed. The password is fed on stdin.
 func authChkpwd(username, password string) error {
 	var chkpwd string
-	for _, p := range []string{"/sbin/unix_chkpwd", "/usr/sbin/unix_chkpwd"} {
+	for _, p := range chkpwdPaths {
 		if _, err := exec.LookPath(p); err == nil {
 			chkpwd = p
 			break
@@ -72,7 +77,9 @@ func authChkpwd(username, password string) error {
 	}
 
 	cmd := exec.Command(chkpwd, username, "nullok")
-	cmd.Stdin = strings.NewReader(password)
+	// The helper reads the password up to a zero byte. Without one it
+	// takes the password as missing and refuses it.
+	cmd.Stdin = strings.NewReader(password + "\x00")
 	if err := cmd.Run(); err != nil {
 		return ErrInvalidCredentials
 	}
