@@ -112,7 +112,7 @@ func markTodayHeading(doc []byte) []byte {
 	// and the service worker's own script fetch are ordinary same-origin
 	// requests (image and classic-worker-script fetches are credentialed by
 	// default), so they need no equivalent attribute.
-	const head = `<title>Today · this computer</title>
+	const head = `<title>Brief · this computer</title>
 <link rel="icon" type="image/png" sizes="16x16" href="assets/today-house-16.png">
 <link rel="apple-touch-icon" sizes="180x180" href="assets/today-house-180.png">
 <link rel="manifest" href="today.webmanifest" crossorigin="use-credentials">

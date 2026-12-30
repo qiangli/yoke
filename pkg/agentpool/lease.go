@@ -567,7 +567,7 @@ func TodaySessions(sessions []Session) ([]Session, error) {
 			continue
 		}
 		if seen[x.Agent.Name] {
-			return nil, fmt.Errorf("multiple Today sessions for %s. Check bashy fleet pool status", x.Agent.Name)
+			return nil, fmt.Errorf("multiple Brief sessions for %s. Check bashy fleet pool status", x.Agent.Name)
 		}
 		seen[x.Agent.Name] = true
 		out = append(out, x)

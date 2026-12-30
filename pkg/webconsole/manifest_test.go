@@ -66,6 +66,9 @@ func TestTodayManifestServed(t *testing.T) {
 			t.Fatalf("manifest names %q", secret)
 		}
 	}
+	if m.Name != "Bashy" || m.ShortName != "Bashy" {
+		t.Errorf("installed app = %q / %q", m.Name, m.ShortName)
+	}
 	if m.Display != "standalone" {
 		t.Fatalf("display = %q, want standalone (its own window)", m.Display)
 	}

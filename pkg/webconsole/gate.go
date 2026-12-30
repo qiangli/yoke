@@ -399,7 +399,7 @@ func (s *server) panelNameFor(seg string) string {
 func (s *server) refusePhonePage(w http.ResponseWriter, d device, name string) {
 	back := `<a href="/">Back to Apps</a>`
 	if s.deviceAllows(d, "/today/") {
-		back = `<a href="/today/">Back to Today</a>`
+		back = `<a href="/today/">Back to Brief</a>`
 	}
 	label := name
 	if name == "team" {

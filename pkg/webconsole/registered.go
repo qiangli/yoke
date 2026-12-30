@@ -35,6 +35,10 @@ func appMeta(a fleet.App) AppMeta {
 	if m.Label == "" {
 		m.Label = m.Name
 	}
+	// Keep the saved registration and any custom label intact.
+	if m.Name == "today" && (m.Label == "Today" || m.Label == "today") {
+		m.Label = "Brief"
+	}
 	if m.Auth == "" {
 		m.Auth = AuthSystem
 	}

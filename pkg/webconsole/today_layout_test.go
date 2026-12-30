@@ -75,8 +75,8 @@ func TestTodayClosePanels(t *testing.T) {
 	useChat(t, ctx, typeChat("unsent"), chromedp.Focus("[role=separator]", chromedp.ByQuery), chromedp.KeyEvent(kb.ArrowRight), chromedp.Focus("[aria-label='Close chat']", chromedp.ByQuery), chromedp.KeyEvent(kb.Enter), layoutWait(`!bar.offsetWidth&&!chat.offsetWidth&&page.offsetWidth>1000&&document.activeElement.title==='Show chat'`))
 	answer.Store(true)
 	useChat(t, ctx, layoutWait(`document.activeElement.hasAttribute('data-unread')`), chromedp.KeyEvent(kb.Enter), seeChat("Ready now"), layoutWait(`draft.value==='unsent'&&bar.getAttribute('aria-valuenow')==='59'&&document.activeElement.title==='Close chat'`),
-		chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), layoutWait(`!page.offsetWidth&&chat.offsetWidth>1000&&document.activeElement.innerText==='Show today'`),
-		chromedp.Reload(), seeChat("Show today"), clickChat("Show today"), layoutWait(`bar.getAttribute('aria-valuenow')==='59'`),
+		chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), layoutWait(`!page.offsetWidth&&chat.offsetWidth>1000&&document.activeElement.innerText==='Show brief'`),
+		chromedp.Reload(), seeChat("Show brief"), clickChat("Show brief"), layoutWait(`bar.getAttribute('aria-valuenow')==='59'`),
 		chromedp.EmulateViewport(390, 800), layoutWait(`!bar.offsetWidth&&chat.offsetWidth&&page.offsetWidth`), layoutStill("[aria-label='Close chat']"), chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), layoutWait(`!chat.offsetWidth&&page.offsetWidth`), chromedp.Click("#chat-btn", chromedp.ByQuery), layoutWait(`chat.offsetWidth&&page.offsetWidth&&!bar.offsetWidth`))
 }
 
@@ -179,7 +179,7 @@ func testTodayNavigation(t *testing.T) {
 		for _, name := range []string{"today", "sprint", "team"} {
 			var links string
 			useChat(t, ctx, chromedp.Navigate(base+"/"+name+"/"), chromedp.WaitReady("#bar", chromedp.ByQuery), chromedp.Evaluate(`Array.from(document.querySelectorAll('#bar nav a'),a=>a.textContent+":"+a.pathname+(a.getAttribute('aria-current')==='page'?'*':'')).join(' ')`, &links))
-			want := strings.Replace("Today:/today/ Sprint:/sprint/ Team:/team/", "/"+name+"/", "/"+name+"/*", 1)
+			want := strings.Replace("Brief:/today/ Sprint:/sprint/ Team:/team/", "/"+name+"/", "/"+name+"/*", 1)
 			if links != want {
 				t.Errorf("%s links %q want %q", name, links, want)
 			}
@@ -217,7 +217,7 @@ func TestTodayStatsPanel(t *testing.T) {
 		check(fmt.Sprint(width, " both"))
 		useChat(t, ctx, clickStill("[aria-label='Close page']"), layoutWait("!page.offsetWidth&&chat.offsetWidth"))
 		check(fmt.Sprint(width, " chat"))
-		useChat(t, ctx, clickChat("Show today"), clickStill("[aria-label='Close chat']"), layoutWait("page.offsetWidth&&!chat.offsetWidth"))
+		useChat(t, ctx, clickChat("Show brief"), clickStill("[aria-label='Close chat']"), layoutWait("page.offsetWidth&&!chat.offsetWidth"))
 		check(fmt.Sprint(width, " page"))
 		useChat(t, ctx, chromedp.Click("#chat-btn", chromedp.ByQuery))
 	}
@@ -238,14 +238,15 @@ func TestTodayDashboardStrip(t *testing.T) {
 		chromedp.Evaluate(`(()=>{
 			const p=document.querySelector('#today-status'),t=[...p.children],text=n=>n.textContent.replace(/\s+/g,' ').trim();
 			const bad=[];
-			if(t.map(text).join(' · ')!=="1 agent live · 5 sprints running · 12 todos open · 4 of 5 machines online · cpu 42% · mem high 95% · disk – · 3 orders to ship · all quiet · <img src=x> 7%")bad.push('text '+t.map(text).join(' · '));
+			if(t.map(text).join(' · ')!=="1 agent live · 5 sprints running · 12 todos open · 4 of 5 machines online · cpu 42% · mem high 95% · disk – · quota left – · – decisions · 3 orders to ship · all quiet · <img src=x> 7%")bad.push('text '+t.map(text).join(' · '));
 			if(p.querySelector('img'))bad.push('markup drawn');
-			if(t.map(n=>n.pathname||'').join(' ')!=='/sprint/ /sprint/ /sprint/       ')bad.push('links '+t.map(n=>n.pathname||'').join(' '));
+			const links=t.map(n=>n.href?n.pathname+n.hash:'').join(' ');
+			if(links!=='/sprint/ /sprint/ /sprint/     /sprint/#quota /sprint/#needs   ')bad.push('links '+links);
 			if(t[4].querySelector('.pulse-meter i').style.width!=='42%'||t[4].dataset.level||t[5].dataset.level!=='high')bad.push('meters');
 			if(p.closest('#today-layout'))bad.push('inside a pane');
 			t[0].focus();p.show("cpu 42% · 2 agents live");
 			const now=[...p.children].map(text);
-			if(text(document.activeElement)!=='2 agents live'||now.length!==7||now.filter(s=>s.includes('–')).join()!=='– sprints running,– todos open,– machines online,mem –,disk –')bad.push('update '+now);
+			if(text(document.activeElement)!=='2 agents live'||now.length!==9||now.filter(s=>s.includes('–')).join()!=='– sprints running,– todos open,– machines online,mem –,disk –,quota left –,– decisions')bad.push('update '+now);
 			p.show('');if(p.offsetHeight)bad.push('empty strip shown');
 			return bad.join(', ')})()`, &got))
 	if got != "" {
@@ -308,7 +309,7 @@ func TestTodayPanesAligned(t *testing.T) {
 			}
 			if(!near(edge.height,head.height+1)&&!near(edge.height,head.height+2)&&!near(edge.height,head.height))bad.push('bars '+edge.height+' '+head.height);
 			const titles=[...document.querySelectorAll('.tc-title')],style=n=>{const s=getComputedStyle(n);return [s.fontFamily,s.fontSize,s.fontWeight].join()};
-			if(titles.map(n=>n.textContent).join()!=='Today,Chat'&&titles.map(n=>n.textContent).join()!=='Chat,Today')bad.push('titles');
+			if(titles.map(n=>n.textContent).join()!=='Brief,Chat'&&titles.map(n=>n.textContent).join()!=='Chat,Brief')bad.push('titles');
 			if(style(titles[0])!==style(titles[1]))bad.push('title fonts');
 			const body=n=>{const s=getComputedStyle(n);return s.fontFamily+s.fontSize};
 			if(body(q('#today-feed-pane'))!==body(q('#today-chat-card')))bad.push('body fonts');

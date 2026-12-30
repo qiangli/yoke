@@ -180,7 +180,7 @@ func todayLock(dm relayDM) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	l, err := lockfile.AcquireWithin(filepath.Join(dir, "today.lock"), 5*time.Second, lockfile.Holder{Intent: "record Today mail"})
+	l, err := lockfile.AcquireWithin(filepath.Join(dir, "today.lock"), 5*time.Second, lockfile.Holder{Intent: "record Brief mail"})
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +358,7 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, turns *syn
 			r.Detail = "Waiting for confirmation"
 		}
 	}
-	return r, AppendEvent(dm.room.ID, Event{Kind: "today-status", Speaker: "Today", TS: nowFn(), Status: r.Status, Today: &r.TodayRef})
+	return r, AppendEvent(dm.room.ID, Event{Kind: "today-status", Speaker: "Brief", TS: nowFn(), Status: r.Status, Today: &r.TodayRef})
 }
 
 func todayMail(human string, p bus.ProvenCaller, id, text string) ([]relayDMEvent, error) {

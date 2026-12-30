@@ -187,11 +187,18 @@
   }
   class BashyStats extends HTMLElement {
     connectedCallback() {
-      this.dials = el('div');
-      this.dials.className = 'instruments';
-      this.dials.append(el('figure','Waiting for readings…'));
-      const command = el('code','bashy steward gauges --json');
-      command.className = 'stats-command';
+      const children = [el('style',style)];
+      if (this.hasAttribute('details-only')) {
+        this.panels = section('More details','');
+        this.panels.hidden = true;
+      } else {
+        this.dials = el('div');
+        this.dials.className = 'instruments';
+        this.dials.append(el('figure','Waiting for readings…'));
+        const command = el('code','bashy steward gauges --json');
+        command.className = 'stats-command';
+        children.push(this.dials,command);
+      }
       this.lights = el('div');
       this.detail = section('','');
       this.detail.hidden = true;
@@ -206,7 +213,9 @@
       this.body = table.createTBody();
       wrap.append(table);
       this.vendors.append(wrap);
-      this.replaceChildren(el('style',style),this.dials,command,this.lights,this.detail,this.vendors);
+      children.push(this.lights,this.detail,this.vendors);
+      if (this.panels) children.push(this.panels);
+      this.replaceChildren(...children);
       this.unsubscribe = window.bashyBoard.subscribe(board => this.update(board));
     }
     disconnectedCallback() { this.unsubscribe?.(); }
@@ -242,13 +251,29 @@
     update(board) {
       this.board = board;
       if (this.selected) this.showRows();
-      const dials = [], lights = [];
+      const dials = [], lights = [], panels = new Map();
       for (const record of board.gauges || []) {
         const light = BashyGauge.light(record);
         if (light && (record.level === 'ok' || record.detail === 'work')) continue;
+        if (!light && this.panels) {
+          // Quota and decisions have their own entry points. Keep one
+          // control for each other panel, including shared resource rows.
+          if (!['quota','needs'].includes(record.detail)) panels.set(record.detail,record);
+          continue;
+        }
         (light ? lights : dials).push(BashyGauge.create(record, r => this.open(r)));
       }
-      this.dials.replaceChildren(...dials);
+      if (this.panels) {
+        this.panels.hidden = !panels.size;
+        this.panels.replaceChildren(this.panels.firstChild);
+        for (const [id, record] of panels) {
+          const button = el('button', board.panels?.find(p => p.id === id)?.title || id);
+          button.type = 'button';
+          button.className = 'btn';
+          button.onclick = () => this.open(record);
+          this.panels.append(button);
+        }
+      } else this.dials.replaceChildren(...dials);
       this.lights.replaceChildren(...lights);
       const quota = window.bashyBoard.rows(board,'quota');
       const accounts = new Map();

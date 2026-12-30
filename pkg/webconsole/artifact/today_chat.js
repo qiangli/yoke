@@ -420,7 +420,7 @@
     // The page's top bar is a sibling, so a hosted frame never reloads.
     const edge = el('div', {
       class: 'tc-edge'
-    }, el('h2', {class:'tc-title'}, 'Today'), closePage);
+    }, el('h2', {class:'tc-title'}, 'Brief'), closePage);
     let app = '';
     const bar = el('div', {
       role: 'separator',
@@ -468,7 +468,7 @@
       }
       // The way back is in the top bar of the pane that is still open.
       (closed === 'page' ? card.firstChild : edge).append(reopen);
-      reopen.textContent = closed === 'page' ? 'Show ' + (app || 'today') : 'Show chat';
+      reopen.textContent = closed === 'page' ? 'Show ' + (app || 'brief') : 'Show chat';
       delete reopen.dataset.unread;
       reopen.removeAttribute('aria-label');
       size();

@@ -78,7 +78,11 @@ func (c Command) scriptPath() string {
 
 func (c Command) usage(text string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Usage: bashy %s [ARGUMENT...]\n", c.Name)
+	name := c.Name
+	if name == "today" {
+		name = "brief"
+	}
+	fmt.Fprintf(&b, "Usage: bashy %s [ARGUMENT...]\n", name)
 	if c.Synopsis != "" {
 		fmt.Fprintf(&b, "\n%s\n", c.Synopsis)
 	}

@@ -416,7 +416,7 @@ func TestDOMSprintNeedsBoxTopPositionCountLatestAndLiveUpdates(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
 		chromedp.WaitVisible(`bashy-needs[data-severity]`, chromedp.ByQuery),
-		chromedp.WaitVisible(`bashy-stats svg[data-gauge], bashy-stats .instruments`, chromedp.ByQuery),
+		chromedp.WaitVisible(`bashy-stats [data-vendors]`, chromedp.ByQuery),
 		chromedp.Evaluate(readBox, &rawInitial),
 		clickStill(`bashy-needs button.plan`),
 		chromedp.WaitVisible(`#bd-plan`, chromedp.ByQuery),

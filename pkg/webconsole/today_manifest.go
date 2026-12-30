@@ -27,7 +27,7 @@ func todayManifestJSON(scope, iconPrefix string) []byte {
 		BackgroundColor string `json:"background_color"`
 		Icons           []icon `json:"icons"`
 	}{
-		Name: "Today", ShortName: "Today", ID: scope, StartURL: scope, Scope: scope,
+		Name: "Bashy", ShortName: "Bashy", ID: scope, StartURL: scope, Scope: scope,
 		Display: "standalone", ThemeColor: "#6141e8", BackgroundColor: "#ffffff",
 		Icons: []icon{
 			{Src: iconPrefix + "today-house-192.png", Sizes: "192x192", Type: "image/png", Purpose: "any"},

@@ -332,7 +332,7 @@ func TestTodayTerminalExclusive(t *testing.T) {
 	f := newPTYSuite(t)
 	a, b := f.dial(), f.dial()
 	f.control(a, "take", "held")
-	if msg := f.control(b, "take", "refused"); !strings.Contains(msg, "Today") {
+	if msg := f.control(b, "take", "refused"); !strings.Contains(msg, "Brief") {
 		t.Fatal(msg)
 	}
 	b.WriteMessage(websocket.BinaryMessage, []byte("ignored\r"))

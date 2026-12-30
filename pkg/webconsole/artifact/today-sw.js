@@ -7,7 +7,7 @@
 // never read from or written to a cache. There is no runtime cache of page
 // data or a signed-in answer: a cleared network looks the same as a signed-
 // out one here.
-const CACHE = "today-offline-v1";
+const CACHE = "today-offline-v2";
 const OFFLINE_URL = "offline.html";
 const PRECACHE = [OFFLINE_URL, "assets/today-house-180.png"];
 

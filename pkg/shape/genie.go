@@ -338,7 +338,7 @@ func genieEffects(app, work string, effects []string, templates fs.FS) error {
 		return nil
 	}
 	required := map[string]string{"go.mod": "app.mod", "contract.bsh": "contract.bsh", "cmd/server/main.go": "cmd/server/main.go.embed", "cmd/server/index.html": "cmd/server/index.html", "checks/go.bsh": "checks/go.bsh"}
-	refusal := errors.New("unrecognized Today build or checks; inspect bashy shape history today")
+	refusal := errors.New("unrecognized Brief build or checks; inspect bashy shape history today")
 	err := filepath.WalkDir(work, func(p string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err

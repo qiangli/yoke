@@ -7135,6 +7135,14 @@ func runWeavePrio(cmd *cobra.Command, id int64, tier string, auto bool, flags *w
 	return nil
 }
 
+func workspaceShell(shell string) *exec.Cmd {
+	switch filepath.Base(shell) {
+	case "bashy", "bashy.exe":
+		return exec.Command(shell, "-i")
+	}
+	return exec.Command(shell)
+}
+
 // runWeaveShell drops the user into $SHELL with cwd set to the
 // issue's workspace so they can poke at the worktree directly.
 // Inherits stdio; exits with the shell's exit code.
@@ -7180,7 +7188,7 @@ func runWeaveShell(cmd *cobra.Command, id int64, flags *weaveOutputFlags) error 
 		}))
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "weave shell: run #%d workspace=%s (exit shell to return)\n", it.ID, it.Workspace)
-	sh := exec.Command(shell)
+	sh := workspaceShell(shell)
 	sh.Dir = it.Workspace
 	sh.Env = append(os.Environ(),
 		fmt.Sprintf("WEAVE_ID=weave-issue-%d", it.ID),

@@ -68,7 +68,7 @@
     }
     // Only pages this console serves now get a link.
     const sprint = destinations.get('sprint');
-    if (statusEl && sprint) statusEl.links = { agent: sprint, sprint: sprint, todo: sprint };
+    if (statusEl && sprint) statusEl.links = { agent: sprint, sprint: sprint, todo: sprint, 'quota left': sprint + '#quota', decision: sprint + '#needs' };
     return destinations;
   });
 
@@ -152,8 +152,8 @@
     if (fallbackShown) return;
     fallbackShown = true;
     if (noticeEl) {
-      noticeEl.textContent = reason || 'Your Today page needs an update. Showing the standard view for now.';
-      noticeEl.dataset.command = 'bashy today install --base';
+      noticeEl.textContent = reason || 'Your Brief page needs an update. Showing the standard view for now.';
+      noticeEl.dataset.command = 'bashy brief install --base';
       noticeEl.hidden = false;
     }
     if (frame) frame.hidden = true;
@@ -165,7 +165,7 @@
       await window.todayPages;
       renderFallbackDoc(doc);
     } catch (e) {
-      addText(fallbackEl, 'p', 'Could not load Today right now. Reload this page to try again.');
+      addText(fallbackEl, 'p', 'Could not load Brief right now. Reload this page to try again.');
     }
   }
 
@@ -265,7 +265,7 @@
           if (!msg.auto) frame.dataset.ownSize = '1';
           const h = Number(msg.height);
           if (h === 0) {
-            await showFallback('Your Today page needs an update. Showing the standard view for now.');
+            await showFallback('Your Brief page needs an update. Showing the standard view for now.');
             return;
           }
           if (Number.isFinite(h) && h > 0) {
@@ -524,7 +524,7 @@
     try {
       const res = await fetch('today/feed', { cache: 'no-store', credentials: 'same-origin' });
       if (!res.ok) {
-        await showFallback('Could not load your Today page. Showing the standard view for now.');
+        await showFallback('Could not load your Brief page. Showing the standard view for now.');
         frame.dataset.loaded = '1';
         return;
       }
@@ -533,7 +533,7 @@
       frame.srcdoc = feedHTML;
       frame.dataset.loaded = '1';
     } catch (e) {
-      await showFallback('Could not load your Today page. Showing the standard view for now.');
+      await showFallback('Could not load your Brief page. Showing the standard view for now.');
       frame.dataset.loaded = '1';
     }
   }

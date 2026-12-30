@@ -339,7 +339,7 @@ func terminalTwoTabs(t *testing.T) {
 	}
 	visit(second)
 	useChat(t, second, clickChat("Take the keyboard"), seeChat("Give it back"))
-	useChat(t, first, page.BringToFront(), clickChat("Take the keyboard"), chromedp.Poll(`/owner on the Today page/i.test(document.body.innerText)`, nil))
+	useChat(t, first, page.BringToFront(), clickChat("Take the keyboard"), chromedp.Poll(`/owner on the Brief page/i.test(document.body.innerText)`, nil))
 	// Close the holding tab without clicking Give it back.
 	closeTab()
 	useChat(t, first, clickChat("Take the keyboard"), seeChat("Give it back"))
@@ -452,7 +452,7 @@ func TestTodayTerminalEndToEnd(t *testing.T) {
 		t.Fatalf("initial capture %q, viewer %q: %v", b, received, err)
 	}
 	useChat(t, ctx, chromedp.Focus("[role=separator]", chromedp.ByQuery), chromedp.KeyEvent(kb.ArrowRight), layoutWait(`bar.getAttribute('aria-valuenow')==='59'`),
-		chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), clickChat("Show today"),
+		chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), clickChat("Show brief"),
 		chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), chromedp.Click("#chat-btn", chromedp.ByQuery),
 		chromedp.Click(`//button[normalize-space(.)="Chat"]`, chromedp.BySearch), chromedp.Reload(), clickChat("Orchid"))
 	open()

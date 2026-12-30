@@ -117,7 +117,7 @@ func collectBoardFrom(ctx context.Context, sources []board.Source) (*board.Board
 	if err != nil {
 		return nil, err
 	}
-	if err = b.WriteGauges(); err == nil {
+	if err = b.WritePageGauges(); err == nil {
 		b.Gauges, err = board.ReadGauges()
 	}
 	if err != nil {

@@ -3,6 +3,7 @@
 package chat
 
 import (
+	"github.com/creack/pty"
 	"io"
 	"os"
 	"os/exec"
@@ -252,5 +253,35 @@ func TestAgentShellLauncherPATH(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	if _, err := agentShellLauncher(); err == nil {
 		t.Fatal("accepted missing launcher")
+	}
+}
+
+func TestShellShimEmptyArgs(t *testing.T) {
+	dir := t.TempDir()
+	target, shim := filepath.Join(dir, "bashy"), filepath.Join(dir, "bash")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\necho \"$*\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteShellShim(shim, target); err != nil {
+		t.Fatal(err)
+	}
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer master.Close()
+	defer slave.Close()
+	for _, tt := range []struct {
+		in   *os.File
+		want string
+	}{{slave, "-i"}, {nil, "-s"}} {
+		cmd := exec.Command("/bin/sh", "-c", `exec "$SHELL"`)
+		cmd.Env = forcedShellEnv(os.Environ(), target, dir)
+		if tt.in != nil {
+			cmd.Stdin = tt.in
+		}
+		if out, err := cmd.Output(); err != nil || strings.TrimSpace(string(out)) != tt.want {
+			t.Errorf("got %q, %v want %s", out, err, tt.want)
+		}
 	}
 }

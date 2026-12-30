@@ -63,7 +63,7 @@ func (p *phoneAccess) servePhone(srv *http.Server, n phoneNetwork, w http.Respon
 		return
 	}
 	if !live && phoneWantsPage(r) {
-		phoneRefusal(w, "This phone is not connected, or its connection has ended. On your computer open Today, choose Phone access and make a code. Then scan it with this phone.", "")
+		phoneRefusal(w, "This phone is not connected, or its connection has ended. On your computer open Brief, choose Phone access and make a code. Then scan it with this phone.", "")
 		return
 	}
 	if via != "session" || !ok {

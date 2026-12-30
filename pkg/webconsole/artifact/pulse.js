@@ -39,7 +39,7 @@
     bashy-pulse [data-level=high] .pulse-meter i { background:var(--p-warn); }
     bashy-pulse .pulse-high { color:var(--p-warn); font-weight:600; }
     @media (max-width:600px) {
-      bashy-pulse .pulse-tile { flex-basis:5.6rem; padding:.55rem .7rem .6rem; }
+      bashy-pulse .pulse-tile { flex-basis:calc(33.333% - 1px); padding:.55rem .5rem .6rem; }
       bashy-pulse b { font-size:1.2rem; }
       bashy-pulse .pulse-name { font-size:.75rem; }
     }
@@ -68,13 +68,16 @@
       const figure = el('b', '', count[1]);
       if (count[2]) figure.append(el('small', '', count[2]));
       box.append(figure, ' ', el('span', 'pulse-name', count[3]));
-    } else if ((m = /^(.+) (\d{1,3})%$/.exec(part))) {
+    } else if ((m = /^(.+) (\d{1,3}(?:\.\d)?)%$/.exec(part))) {
       const used = Math.min(100, +m[2]);
-      box = el('span', 'pulse-tile pulse-percent');
-      box.dataset.name = box.dataset.word = m[1].toLowerCase();
+      const word = m[1].toLowerCase();
+      const href = Object.hasOwn(links, word) ? links[word] : '';
+      box = el(href ? 'a' : 'span', 'pulse-tile pulse-percent');
+      if (href) box.href = href;
+      box.dataset.name = box.dataset.word = word;
       const name = el('span', 'pulse-name', m[1]);
       box.append(name, ' ', el('b', '', m[2] + '%'));
-      if (used >= HIGH) {
+      if (word !== 'quota left' && used >= HIGH) {
         box.dataset.level = 'high';
         name.append(el('span', 'pulse-high', ' high'));
       }
@@ -107,7 +110,7 @@
       this.#waiting = false;
       this.#draw();
     }
-    // links maps the first word of an entry, in the singular, to a page.
+    // Links use the singular noun for counts and the full label for percentages.
     set links(links) {
       this.#links = links || {};
       this.#draw();
@@ -115,7 +118,7 @@
     #draw() {
       const focused = this.contains(document.activeElement) ? document.activeElement.dataset.word : '';
       const draw = (text, links) => text.split(' · ').filter(Boolean).map(part => tile(part, links));
-      const usual = draw(this.getAttribute('placeholder') || '', {});
+      const usual = draw(this.getAttribute('placeholder') || '', this.#waiting ? {} : this.#links);
       this.classList.toggle('pulse-waiting', this.#waiting);
       const tiles = this.#waiting ? usual : draw(this.#text, this.#links);
       // A usual reading that is not known yet keeps its place, as a dash. A
