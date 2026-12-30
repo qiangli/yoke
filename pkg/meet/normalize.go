@@ -573,5 +573,6 @@ func dmTurnComplete(line string) bool {
 		return json.Unmarshal(p.Data, &d) == nil && (d.Status == "ok" || d.Status == "success")
 	}
 	_, class, _ := classifyEventLine(line)
-	return class == lineFinal
+	// A failed turn also ends with a final text. The exit path reports it.
+	return class == lineFinal && !chat.DecodeStreamLine(line).Failed
 }

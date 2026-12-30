@@ -98,6 +98,7 @@ func decodeMuse(payloadType string, payload json.RawMessage) StreamLine {
 		if json.Unmarshal(payload, &body) == nil && strings.TrimSpace(body.Text) != "" {
 			out.Kind, out.Text = StreamFinal, body.Text
 		}
+		out.Failed = payloadType != "run.terminal.completed"
 	default:
 		out.Activity, out.Failed = museActivity(payloadType, payload)
 	}
@@ -204,8 +205,10 @@ func decodeAGY(top map[string]json.RawMessage, event string) StreamLine {
 		if strings.TrimSpace(res.Response) != "" {
 			out.Kind, out.Text = StreamFinal, res.Response
 		}
-		if strings.EqualFold(res.Status, "error") || strings.EqualFold(res.Status, "failed") {
-			out.Failed = true
+		switch strings.ToLower(res.Status) {
+		case "success", "ok", "done", "completed":
+		default:
+			out.Failed = true // error, failed, cancelled, or a status not known yet
 		}
 	default:
 		return StreamLine{}

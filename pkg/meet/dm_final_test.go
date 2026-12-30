@@ -73,3 +73,31 @@ func TestDMWaitingSince(t *testing.T) {
 	defer func() { lock.Unlock(); <-done }()
 	waitDMText(t, dm, "Waiting for the previous turn since ")
 }
+
+func TestDMFailedFinalIsNotAnswer(t *testing.T) {
+	muse := func(end string) string {
+		return `{"schema_version":1,"stream":{"id":"r"},"record_type":"event","payload_type":"run.terminal.` + end + `","payload":{"text":"last words"}}`
+	}
+	agy := func(status string) string {
+		return `{"event":"result","result":{"status":"` + status + `","response":"last words"}}`
+	}
+	for _, line := range []string{muse("completed"), agy("SUCCESS")} {
+		if !dmTurnComplete(line) {
+			t.Errorf("a finished turn is not recognized: %s", line)
+		}
+	}
+	for name, line := range map[string]string{
+		"muse failed": muse("failed"), "muse cancelled": muse("cancelled"),
+		"agy error": agy("error"), "agy failed": agy("FAILED"), "agy cancelled": agy("CANCELLED"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if dmTurnComplete(line) {
+				t.Fatal("a failed turn counts as a finished answer")
+			}
+			dm := dmProgram(t, "printf '%s\\n' '"+line+"'\nexit 1\n")
+			if ev := runRelayDMTurnResult(t.Context(), dm, dm.promptAt("", "question")); ev.Status != "error" {
+				t.Fatalf("status %q: %s", ev.Status, ev.Text)
+			}
+		})
+	}
+}
