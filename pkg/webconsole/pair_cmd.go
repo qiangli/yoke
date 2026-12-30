@@ -166,6 +166,14 @@ func runPair(ctx context.Context, out io.Writer, opt pairOptions) error {
 	if err != nil {
 		return err
 	}
+	auditPairEvent("pair.issued", map[string]string{
+		"ticket": t.ID, "scope": strings.Join(scope, ","),
+		"device_ttl": t.TTL, "expires": t.Expires.Format(time.RFC3339),
+	})
+
+	if err := waitPairPort(ctx, lanIP, opt.Port); err != nil {
+		return err
+	}
 	lanURL := redeemURL(lanIP, opt.Port, secret)
 	mdnsURL := ""
 	// An explicit --host is an ADDRESS THE OPERATOR CHOSE. Preferring a
@@ -182,11 +190,6 @@ func runPair(ctx context.Context, out io.Writer, opt pairOptions) error {
 	if primary == "" {
 		primary = lanURL
 	}
-
-	auditPairEvent("pair.issued", map[string]string{
-		"ticket": t.ID, "scope": strings.Join(scope, ","),
-		"device_ttl": t.TTL, "expires": t.Expires.Format(time.RFC3339),
-	})
 
 	if opt.JSON {
 		enc := json.NewEncoder(out)
@@ -233,6 +236,27 @@ func runPair(ctx context.Context, out io.Writer, opt pairOptions) error {
 		return nil
 	}
 	return waitForScan(ctx, out, store, t, true)
+}
+
+// waitPairPort waits for the address in the ticket, not the separate local listener.
+func waitPairPort(ctx context.Context, host string, port int) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addr := net.JoinHostPort(host, fmt.Sprint(port))
+	for {
+		conn, err := (&net.Dialer{Timeout: 200 * time.Millisecond}).DialContext(ctx, "tcp", addr)
+		if err == nil {
+			conn.Close()
+			return nil
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("apps pair: the port at %s did not open: start the console with --bind lan --pair, check the host and port, then try again (%w)", addr, ctx.Err())
+		case <-timer.C:
+		}
+	}
 }
 
 // waitForScan polls the store until the ticket is redeemed or its window

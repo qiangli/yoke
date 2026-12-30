@@ -130,11 +130,12 @@ func TestPhoneTeamBrowser(t *testing.T) {
 
 func TestPhoneTeamConsent(t *testing.T) {
 	t.Run("command", func(t *testing.T) {
+		port := pairTestPort(t)
 		t.Setenv("HOME", t.TempDir())
 		t.Setenv("BASHY_HOME", t.TempDir())
 		for _, machine := range []bool{false, true} {
 			var out bytes.Buffer
-			if err := runPair(t.Context(), &out, pairOptions{TTL: time.Hour, Window: time.Minute, Allow: []string{"team"}, Host: "127.0.0.1", Port: 12345, NoWait: true, NoQR: true, JSON: machine}); err != nil {
+			if err := runPair(t.Context(), &out, pairOptions{TTL: time.Hour, Window: time.Minute, Allow: []string{"team"}, Host: "127.0.0.1", Port: port, NoWait: true, NoQR: true, JSON: machine}); err != nil {
 				t.Fatal(err)
 			}
 			if machine {

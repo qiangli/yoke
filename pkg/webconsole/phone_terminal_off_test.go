@@ -101,10 +101,11 @@ func TestPhoneTerminalOffUnsavedForOnePhone(t *testing.T) {
 }
 
 func TestPairJSONNotice(t *testing.T) {
+	port := pairTestPort(t)
 	t.Setenv("BASHY_HOME", t.TempDir())
 	notice := func(allow string) string {
 		var out bytes.Buffer
-		if err := runPair(context.Background(), &out, pairOptions{TTL: time.Hour, Window: time.Minute, Allow: []string{allow}, Host: "127.0.0.1", Port: 1, JSON: true, NoWait: true}); err != nil {
+		if err := runPair(context.Background(), &out, pairOptions{TTL: time.Hour, Window: time.Minute, Allow: []string{allow}, Host: "127.0.0.1", Port: port, JSON: true, NoWait: true}); err != nil {
 			t.Fatal(err)
 		}
 		var got struct{ Notice string }
