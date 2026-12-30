@@ -15,6 +15,8 @@ func TestTodayBoardTitlePrivacy(t *testing.T) {
 		`Check C:\work\notes.txt`:                "Check [path]",
 		"Email a.b+notes@example.test today":     "Email [private] today",
 		"Visit 10.1.2.3 now":                     "Visit [private] now",
+		"IP:10.2.3.4:443":                        "IP:[private]:443",
+		"Loopback ::1":                           "Loopback [private]",
 		"Host 10.2.3.4:443":                      "Host [private]:443",
 		"api_key=small":                          "api_key=[key]",
 		"Host 2001:db8::1":                       "Host [private]",

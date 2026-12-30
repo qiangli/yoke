@@ -21,7 +21,8 @@ var (
 	memberName    = regexp.MustCompile(`^[[:alnum:]][[:alnum:]_.-]{0,63}$`)
 	privatePath   = regexp.MustCompile(`(^|[[:space:]("'=:\x60])(?:~?/|[A-Za-z]:[/\\])[^/\\[:space:]<>"'\x60]+(?:[/\\][^/\\[:space:]<>"'\x60,;()]+)+`)
 	emailAddress  = regexp.MustCompile(`[[:alnum:]_.%+-]+@[[:alnum:]_.-]*[[:alnum:]]`)
-	ipCandidate   = regexp.MustCompile(`(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-fA-F]*:[0-9a-fA-F:.]+`)
+	ipv4Candidate = regexp.MustCompile(`(?:[0-9]{1,3}\.){3}[0-9]{1,3}`)
+	ipv6Candidate = regexp.MustCompile(`(?:[0-9a-fA-F]{0,4}:){2,}[0-9a-fA-F:.]*`)
 	keySetting    = regexp.MustCompile(`(?i)(\b(?:token|password|secret|(?:api[_-]?)?key)\s*[:=]\s*)(?:"[^"]+"|'[^']+'|[^[:space:],;]+)`)
 	keyPrefix     = regexp.MustCompile(`(?i)\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|AIza|glpat-|npm_)[a-z0-9_-]{8,}`)
 	longRun       = regexp.MustCompile(`[a-zA-Z0-9]{32,}`)
@@ -39,13 +40,8 @@ func titleFilter(login, fullName string) func(string) string {
 		s = keySetting.ReplaceAllString(s, "${1}[key]")
 		s = privatePath.ReplaceAllString(s, "${1}[path]")
 		s = emailAddress.ReplaceAllString(s, "[private]")
-		s = ipCandidate.ReplaceAllStringFunc(s, func(token string) string {
-			value := strings.TrimSuffix(token, ".")
-			if _, err := netip.ParseAddr(value); err == nil {
-				return "[private]" + strings.TrimPrefix(token, value)
-			}
-			return token
-		})
+		s = ipv6Candidate.ReplaceAllStringFunc(s, redactIP)
+		s = ipv4Candidate.ReplaceAllStringFunc(s, redactIP)
 		s = keyPrefix.ReplaceAllString(s, "[key]")
 		s = longRun.ReplaceAllStringFunc(s, func(token string) string {
 			digits := strings.IndexAny(token, "0123456789") >= 0
@@ -165,4 +161,14 @@ func TodayBoardRead(q meet.TodayRequest, human string) (any, error) {
 
 func isNameByte(b byte) bool {
 	return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_'
+}
+
+// Check both families separately so a label or port next to an IPv4
+// address cannot make the entire match look like an invalid IPv6 address.
+func redactIP(token string) string {
+	value := strings.TrimSuffix(token, ".")
+	if _, err := netip.ParseAddr(value); err == nil {
+		return "[private]" + strings.TrimPrefix(token, value)
+	}
+	return token
 }
