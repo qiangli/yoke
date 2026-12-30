@@ -14,13 +14,15 @@ import (
 
 // A-166: a member has one state, the same word in the chain and in the list;
 // who works stands first, and the count at the top agrees. Only work the team
-// started has a button to end it.
+// started has a button to end it. A holder outside the team who is not seen
+// running has no mark: nobody here knows whether it is free.
 func TestTeamPageStates(t *testing.T) {
 	const body = `{"can_manage":true,"chain":[
 {"role":"owner","kind":"owner","name":"You","running":true},
 {"role":"assistant","kind":"assistant","member":"mira","reports_to":"owner","name":"Mira","running":true},
 {"role":"m12","kind":"manager","member":"pavel","reports_to":"assistant","sprint":12,"name":"Pavel","running":true},
-{"role":"w1","kind":"worker","member":"jonas","reports_to":"m12","sprint":12,"task":"Compare the prices of three nurseries and write a short list","name":"Jonas","running":true}],
+{"role":"w1","kind":"worker","member":"jonas","reports_to":"m12","sprint":12,"task":"Compare the prices of three nurseries and write a short list","name":"Jonas","running":true},
+{"role":"m13","kind":"manager","reports_to":"assistant","sprint":13,"name":"An agent outside your team","running":false}],
 "members":[
 {"name":"otto","nick":"Otto-with-a-name-that-is-longer-than-the-phone-is-wide","app":"Claude Code"},
 {"name":"runa","nick":"Runa","stop_state":"limit"},
@@ -42,7 +44,7 @@ func TestTeamPageStates(t *testing.T) {
 	if err := chromedp.Run(ctx, chromedp.EmulateViewport(390, 844),
 		chromedp.Navigate(base+"/team/"), chromedp.WaitVisible(".tm-card", chromedp.ByQuery),
 		chromedp.Evaluate(`[...document.querySelectorAll('#team-list .tm-card')].map(c => c.dataset.member + '=' + c.querySelector('.tm-badge span:last-child').textContent).join(', ')`, &cards),
-		chromedp.Evaluate(`[...document.querySelectorAll('#team-chain-rows .tm-row')].filter(r => r.querySelector('.tm-badge')).map(r => r.querySelector('.tm-name').textContent + '=' + r.querySelector('.tm-badge span:last-child').textContent).join(', ')`, &chain),
+		chromedp.Evaluate(`[...document.querySelectorAll('#team-chain-rows .tm-row')].map(r => r.querySelector('.tm-name').textContent + '=' + (r.querySelector('.tm-badge span:last-child')?.textContent || 'no mark')).join(', ')`, &chain),
 		chromedp.Evaluate(`[...document.querySelectorAll('#team-count .tm-badge span:last-child')].map(e => e.textContent).join(', ')`, &count),
 		chromedp.Evaluate(`[...document.querySelectorAll('.tm-state, .tm-name, .tm-role')].filter(e => e.scrollWidth > e.clientWidth).length`, &cut),
 		chromedp.Evaluate(`[...document.querySelectorAll('.tm-card')].filter(c => /End the work|Stop$/m.test(c.querySelector('.tm-actions').innerText)).map(c => c.dataset.member).join(', ')`, &end),
@@ -51,7 +53,7 @@ func TestTeamPageStates(t *testing.T) {
 	}
 	for _, c := range []struct{ what, got, want string }{
 		{"list", cards, "mira=Working, jonas=Working, pavel=Stopped, runa=Limit reached, otto=Free"},
-		{"chain", chain, "Mira=Working, Pavel=Stopped, Jonas=Working"},
+		{"chain", chain, "You=no mark, Mira=Working, Pavel=Stopped, Jonas=Working, An agent outside your team=no mark"},
 		{"count", count, "2 working, 1 stopped, 1 limit reached, 1 free"},
 		{"members whose work can be ended", end, "jonas, pavel"},
 	} {

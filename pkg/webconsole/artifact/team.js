@@ -155,8 +155,11 @@
       meta.append(node('span', 'tm-role', roleTitle(r)));
       if (r.name) meta.append(node('span', 'tm-name', r.name));
       if (r.kind !== 'owner' && r.name) {
-        row.dataset.state = stateOf(members.find(function (m) { return r.member && m.name === r.member; }), r.running);
-        meta.append(mark(row.dataset.state));
+        // Nobody here knows whether a holder outside the team is free.
+        if (r.member || r.running) {
+          row.dataset.state = stateOf(members.find(function (m) { return r.member && m.name === r.member; }), r.running);
+          meta.append(mark(row.dataset.state));
+        }
       }
       const state = roleState(r);
       if (state) meta.append(node('span', 'tm-state', state));
