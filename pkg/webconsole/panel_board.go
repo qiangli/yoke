@@ -315,6 +315,12 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		rows = min(n, 500)
 	}
 
+	now := time.Now()
+	needs := needsForBoard(now)
+	asking := map[string]bool{}
+	for _, n := range needs {
+		asking[n.From] = true
+	}
 	v := boardView{
 		SchemaVersion: boardSchemaVersion,
 		Title:         b.Title, Role: b.Role, Scope: b.Scope,
@@ -325,7 +331,7 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		All:         all,
 		SprintTotal: len(b.Sprints), RunTotal: len(b.Runs), TodoTotal: len(b.Todos),
 		BashyHidden: b.BashyHidden,
-		NeedsYou:    append(needsForBoard(time.Now()), s.visibleWaits(r, time.Now())...),
+		NeedsYou:    append(needs, s.visibleWaits(r, now, asking)...),
 	}
 	if who, _ := s.needAnswerer(r); who != "" {
 		v.CanAnswer = true

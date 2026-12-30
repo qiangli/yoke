@@ -97,11 +97,13 @@ func (s *server) handleBoardNeeds(w http.ResponseWriter, r *http.Request) {
 	now, out := time.Now(), map[string]any{}
 	var newest *ask.Request
 	open := 0
+	asking := map[string]bool{}
 	for _, r := range pending {
 		if !ask.NeedsHuman(r, now) || r.ClearableReport() {
 			continue
 		}
 		open++
+		asking[r.Approval.Need.From] = true
 		if newest == nil || r.Created.After(newest.Created) {
 			newest = &r
 		}
@@ -109,7 +111,7 @@ func (s *server) handleBoardNeeds(w http.ResponseWriter, r *http.Request) {
 	// Terminal waits wait on the person in the same box, so the light
 	// read counts them and names the newest of either kind: that pair is
 	// what the chat alert watches to announce a new arrival.
-	waits := s.visibleWaits(r, now)
+	waits := s.visibleWaits(r, now, asking)
 	open += len(waits)
 	out["count"], out["approvals"], out["severity"] = open, open, "none"
 	if newest != nil {

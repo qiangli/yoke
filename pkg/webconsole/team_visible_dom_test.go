@@ -100,9 +100,9 @@ func TestTeamVisibleBrowser(t *testing.T) {
 				}
 				continue
 			}
-			if err := chromedp.Run(ctx, chromedp.Click("#today-chat-agent", chromedp.ByQuery),
-				chromedp.WaitVisible(`#today-chat-people [data-agent="old"]`, chromedp.ByQuery),
-				chromedp.Click(`#today-chat-people [data-agent="lark"]`, chromedp.ByQuery),
+			if err := chromedp.Run(ctx, chromedp.Evaluate(`document.querySelector('#today-chat-agent').click()`, nil),
+				chromedp.Poll(`!!document.querySelector('#today-chat-people [data-agent="old"]')?.offsetWidth && document.querySelector('#today-chat-people [data-agent="lark"]')?.getAttribute('aria-current')==='true'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+				chromedp.Evaluate(`document.querySelector('#today-chat-agent').click()`, nil),
 				chromedp.SendKeys("#today-chat-input", "Plant in April\r", chromedp.ByQuery)); err != nil {
 				t.Fatal(err)
 			}

@@ -4,11 +4,8 @@
 package webconsole
 
 import (
-	"bytes"
 	"fmt"
-	"io"
 	"net/http"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -17,6 +14,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/team"
 )
 
 // Terminal waits appear in Needs you and chat. Only the terminal accepts answers.
@@ -62,34 +60,6 @@ func (t *waitTracker) prune(live map[string]bool) {
 	}
 }
 
-// readWaitTail reads the bottom of one session's capture, cut the way
-// the gate classifiers cut it.
-func readWaitTail(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	const tailCap = 32 << 10
-	if st.Size() > tailCap {
-		if _, err := f.Seek(st.Size()-tailCap, io.SeekStart); err != nil {
-			return "", err
-		}
-	}
-	b, err := io.ReadAll(f)
-	if err != nil {
-		return "", err
-	}
-	if i := bytes.LastIndex(b, []byte("\x1b[2J")); i >= 0 {
-		b = b[i+4:]
-	}
-	return string(b), nil
-}
-
 func waitAgentName(seat meet.TodaySeat) string {
 	if seat.Name != "" {
 		return seat.Name
@@ -99,16 +69,68 @@ func waitAgentName(seat meet.TodaySeat) string {
 
 // Both Needs reads apply the same terminal rights before exposing a
 // terminal wait, including its session key and light summary.
-func (s *server) visibleWaits(r *http.Request, now time.Time) []needView {
+func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]bool) []needView {
 	waits := s.terminalWaits(now)
 	visible := waits[:0]
+	members, _ := team.PeekMembers()
+	work := map[string]team.Member{}
+	for _, m := range members {
+		if m.WindowKey != "" && m.Working() {
+			work[m.WindowKey] = m
+		}
+	}
 	for _, w := range waits {
 		card, ok := meet.TodayWindow(w.SessionKey)
 		if !ok || !s.canWriteTerminal(r, card) {
+			delete(work, w.SessionKey)
 			continue
+		}
+		if m, ok := work[w.SessionKey]; ok {
+			if w.WaitKind == "quiet" && m.Activity != "quiet" {
+				continue
+			}
+			if w.WaitKind == "quiet" {
+				since := m.LastOutput
+				if since.Before(m.Since) {
+					since = m.Since
+				}
+				w.Title = w.WaitAgent + " has been quiet since " + since.Local().Format("15:04")
+				w.Created = since
+			}
+			delete(work, w.SessionKey)
 		}
 		visible = append(visible, w)
 	}
+	if s.localViewer(r, false) {
+		for _, m := range work {
+			if m.Activity != "quiet" && m.Activity != "waiting_owner" {
+				continue
+			}
+			// An approval already has its own answer controls and count.
+			if m.Activity == "waiting_owner" && (asking[m.Session] || asking[m.Name] || m.Nick != "" && asking[m.Nick]) {
+				continue
+			}
+			c, ok := room.PeekMember(m.Session)
+			if !ok || !room.LocalOwner(c) || team.WindowKey(c) != m.WindowKey {
+				continue
+			}
+			name := m.Nick
+			if name == "" {
+				name = m.Name
+			}
+			title := name + " waits for your answer"
+			since := m.LastOutput
+			if since.Before(m.Since) {
+				since = m.Since
+			}
+			if m.Activity == "quiet" {
+				title = name + " has been quiet since " + since.Local().Format("15:04")
+			}
+			id := waitID(m.WindowKey, m.Activity+since.UTC().Format(time.RFC3339Nano))
+			visible = append(visible, needView{ID: id, Short: id[:8], Kind: "waiting", Title: title, State: "open", Urgency: "high", Created: since, WaitKind: "member", SessionKey: m.WindowKey, WaitAgent: name})
+		}
+	}
+	sort.SliceStable(visible, func(i, j int) bool { return visible[i].Created.Before(visible[j].Created) })
 	return visible
 }
 
@@ -132,7 +154,7 @@ func (s *server) terminalWaits(now time.Time) []needView {
 			continue
 		}
 		live[seat.SessionKey] = true
-		tail, err := readWaitTail(card.LogPath)
+		tail, err := agentpty.ReadWaitTail(card.LogPath)
 		if err != nil || strings.TrimSpace(agentpty.ScreenText(tail)) == "" {
 			continue
 		}

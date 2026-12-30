@@ -71,14 +71,13 @@ func titleFilter(login, fullName string) func(string) string {
 
 func boardMembers(current []team.Member, displayText func(string) string) []map[string]any {
 	rows := []map[string]any{}
-	seen := map[string]bool{}
 	now := time.Now()
-	for _, m := range current {
-		if !m.Bench || seen[m.Name] || !memberName.MatchString(m.Name) || privateMember.MatchString(m.Name) || displayText(m.Name) != m.Name {
+	for _, work := range team.GroupWork(current) {
+		m := work.Member
+		if !m.Bench || !memberName.MatchString(m.Name) || privateMember.MatchString(m.Name) || displayText(m.Name) != m.Name {
 			continue
 		}
-		seen[m.Name] = true
-		row := map[string]any{"name": m.Name, "nick": displayText(m.Nick), "label": displayText(m.Label), "app": displayText(team.FriendlyToolName(m.Tool)), "working": m.State == "leased", "sprint": m.Sprint}
+		row := map[string]any{"name": m.Name, "nick": displayText(m.Nick), "label": displayText(m.Label), "app": displayText(team.FriendlyToolName(m.Tool)), "working": m.Working(), "state": m.Activity, "sprint": m.Sprint}
 		if !m.Since.IsZero() {
 			row["since"] = m.Since
 		}

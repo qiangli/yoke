@@ -359,6 +359,15 @@
       box.append(el("div", "wait-q", n.description));
     }
     const acts = el("div", "acts");
+    if (n.wait_kind === "member") {
+      const link = el("a", "btn", "Open chat");
+      const dest = new URL("today/", mount || base);
+      dest.searchParams.set("seat", "window:" + n.session_key);
+      link.href = dest.href;
+      acts.append(link);
+      box.append(acts);
+      return box;
+    }
     const open = el("button", "btn", "Open terminal");
     open.type = "button";
     open.dataset.waitOpen = n.session_key || "";

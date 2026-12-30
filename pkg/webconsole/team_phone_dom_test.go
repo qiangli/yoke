@@ -86,7 +86,7 @@ func TestTeamPhoneRead(t *testing.T) {
 	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
 		t.Fatal(err)
 	}
-	sess, err := p.Lease(t.Context(), agentpool.Request{Member: "yara-tm", Role: "worker", Repo: t.TempDir(), Task: "Draft update"})
+	sess, err := p.Lease(t.Context(), agentpool.Request{Member: "yara-tm", Role: "worker", Repo: t.TempDir(), Task: "Draft update Sprint 27 todo 123"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,12 +105,12 @@ func TestTeamPhoneRead(t *testing.T) {
 			t.Errorf("%s returned %d", path, w.Code)
 		}
 		if path == "/api/team" {
-			for _, key := range []string{"Yara", "Claude", "limit", "stop_reset"} {
+			for _, key := range []string{"Yara", "Claude", "limit", "stop_reset", `"state":"stopped"`, `"sprint":27`, `"since":`} {
 				if !strings.Contains(w.Body.String(), key) {
 					t.Errorf("missing %s", key)
 				}
 			}
-			if strings.Contains(w.Body.String(), "silas-tm") || strings.Contains(w.Body.String(), "Draft update") {
+			if strings.Contains(w.Body.String(), "silas-tm") || strings.Contains(w.Body.String(), "Draft update") || strings.Contains(w.Body.String(), `"todo":`) || strings.Contains(w.Body.String(), `"window":`) {
 				t.Error("phone exposed addable members")
 			}
 		}

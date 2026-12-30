@@ -433,6 +433,7 @@
         stateText.textContent = role ? roleTitle(role) : '';
         stateText.hidden = !role; // the mark says the rest
       }
+      if (readOnly && m.since) meta.append(node('span','tm-state','Since ' + (formatSince(m.since) || 'unknown')));
       meta.append(stateText);
 
       meta.insertBefore(mark(stateKey), stateText);

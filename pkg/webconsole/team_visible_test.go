@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 )
@@ -59,5 +60,34 @@ func TestTeamVisible(t *testing.T) {
 	path := "/api/team?preview=" + key
 	if strings.Contains(body, "red flowers") || strings.Contains(get(path, false), "red flowers") || !strings.Contains(get(path, true), "red flowers") {
 		t.Fatal("preview access")
+	}
+	for _, tc := range []struct{ screen, title string }{{"Checking red flowers", "quiet since"}, {"Continue? (y/n)", "waits for your answer"}} {
+		if err := os.WriteFile(log, []byte(tc.screen), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(log, old, old); err != nil {
+			t.Fatal(err)
+		}
+		if needs := get("/api/sprint/needs", true); !strings.Contains(needs, tc.title) || !strings.Contains(needs, `"count":1`) {
+			t.Fatal(needs)
+		}
+		if needs := get("/api/sprint/needs", false); strings.Contains(needs, tc.title) {
+			t.Fatal("guest got wait")
+		}
+	}
+	if err := os.WriteFile(log, []byte("resumed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if needs := get("/api/sprint/needs", true); !strings.Contains(needs, `"count":0`) {
+		t.Fatal(needs)
+	}
+
+	t.Setenv("BASHY_AGENT", "yara-tm")
+	raiseNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "Plant today?", Options: []ask.ApprovalOption{{ID: "yes"}, {ID: "no"}}})
+	if body := get("/api/team", true); !strings.Contains(body, `"state":"waiting_owner"`) {
+		t.Fatal(body)
+	}
+	if needs := get("/api/sprint/needs", true); !strings.Contains(needs, `"count":1`) || !strings.Contains(needs, "Plant today?") {
+		t.Fatal(needs)
 	}
 }
