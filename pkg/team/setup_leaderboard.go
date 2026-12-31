@@ -1,6 +1,8 @@
 package team
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"math"
 	"net/url"
@@ -55,19 +57,22 @@ type reference struct {
 // for, bracketed against this fleet's own already-known model levels on the
 // same board and comparable metric (reused matrix format: pkg/ladder/seedfit
 // ReadMatrix). It never writes, and an estimate never overrides a measured
-// or shipped level — see bandSourceToSetupSource, which this never calls
-// into: PreviewSetup is the only place a seat's level is decided.
+// or shipped level. Setup proposals use estimates only for candidates whose
+// effective level is unknown.
 func PreviewSetupLeaderboard(path string) (SetupRecord, error) {
+	return previewSetupLeaderboard(path, false)
+}
+
+func previewSetupLeaderboard(path string, includeKnown bool) (SetupRecord, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return SetupRecord{}, refuse("bashy team setup --leaderboard FILE", "name an offline leaderboard file")
 	}
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return SetupRecord{}, refuse("bashy team setup --leaderboard FILE", "open %s: %v", path, err)
 	}
-	defer f.Close()
-	rows, err := seedfit.ReadMatrix(f)
+	rows, err := seedfit.ReadMatrix(bytes.NewReader(data))
 	if err != nil {
 		return SetupRecord{}, refuse("bashy team setup --leaderboard FILE", "%s: %v", path, err)
 	}
@@ -82,6 +87,8 @@ func PreviewSetupLeaderboard(path string) (SetupRecord, error) {
 	}
 
 	rec := SetupRecord{Version: SetupSchema, Status: StatusPreview, Seats: []SetupSeat{}, Warnings: []string{}, NextSteps: []string{}, Evidence: []EvidenceRef{}}
+	sum := sha256.Sum256(data)
+	rec.Evidence = append(rec.Evidence, EvidenceRef{Kind: "file", Detail: fmt.Sprintf("offline file SHA-256 %x", sum)})
 	boards := map[string][]seedfit.Row{}
 	seen := map[string]bool{}
 	for _, r := range rows {
@@ -131,7 +138,7 @@ func PreviewSetupLeaderboard(path string) (SetupRecord, error) {
 
 	targets := map[string]bool{}
 	for _, r := range rows {
-		if _, isKnown := known[r.Model]; !isKnown && r.Model != "" {
+		if _, isKnown := known[r.Model]; (includeKnown || !isKnown) && r.Model != "" {
 			targets[r.Model] = true
 		}
 	}

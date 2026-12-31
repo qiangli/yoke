@@ -299,3 +299,76 @@ func TestLeaderboardEvidenceTextAndJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestSetupSeatsUseOfflineEvidenceAndRevalidate(t *testing.T) {
+	fixture(t)
+	setupFleetFixture(t, []setupFleetAgent{
+		{name: "reference", band: 4, bandSource: fleet.BandDeclared, active: true, bench: true},
+		{name: "unknown", active: true, bench: true},
+	})
+	ref := row("acme", "reference-model", "coding", "livebench-coding", "main", "pass_rate", "40", "cli", "public", "https://livebench.ai/results", "2026-11-01")
+	target := row("acme", "unknown-model", "coding", "livebench-coding", "main", "pass_rate", "60", "cli", "public", "https://livebench.ai/results", "2026-11-01")
+	path := writeLeaderboardFile(t, []string{ref, target})
+	preview, err := PreviewSetup(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, s := range preview.Seats {
+		if s.Member == "unknown" && s.Source == SourceEstimated && s.Level != nil && *s.Level == 4 {
+			found = true
+		}
+		if s.Member == "reference" && s.Source != SourceShipped {
+			t.Fatalf("known level replaced: %+v", s)
+		}
+	}
+	if !found || len(preview.Evidence) < 2 || !warningContains(preview, "single board") {
+		t.Fatalf("missing estimate or provenance: %+v", preview)
+	}
+	actor := caller{name: "owner", person: true}
+	if _, err := ApplySetup(actor, preview.PlanID); err == nil {
+		t.Fatal("missing evidence accepted")
+	}
+	if err := os.WriteFile(path, []byte(leaderboardHeader+ref+"\n"+strings.Replace(target, "60", "20", 1)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySetup(actor, preview.PlanID, path); err == nil {
+		t.Fatal("changed evidence accepted")
+	}
+	if err := os.WriteFile(path, []byte(leaderboardHeader+ref+"\n"+target+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := ApplySetup(actor, preview.PlanID, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UndoSetup(actor, applied.UndoID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSetupLeaderboardCLISeatPreview(t *testing.T) {
+	fixture(t)
+	setupFleetFixture(t, []setupFleetAgent{{name: "reference", band: 4, bandSource: fleet.BandDeclared, active: true, bench: true}, {name: "unknown", active: true, bench: true}})
+	ref := row("acme", "reference-model", "coding", "livebench-coding", "main", "pass_rate", "40", "cli", "public", "https://livebench.ai/results", "2026-11-01")
+	target := row("acme", "unknown-model", "coding", "livebench-coding", "main", "pass_rate", "60", "cli", "public", "https://livebench.ai/results", "2026-11-01")
+	path := writeLeaderboardFile(t, []string{ref, target})
+	output, err := invoke("setup", "--leaderboard", path, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec SetupRecord
+	if err := json.Unmarshal([]byte(output), &rec); err != nil {
+		t.Fatal(err)
+	}
+	text, err := invoke("setup", "--leaderboard", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, rec.PlanID) || !strings.Contains(text, "estimated") || !strings.Contains(text, "Test authors") {
+		t.Fatalf("text/JSON mismatch: %s", text)
+	}
+	if _, err := invoke("setup", "--leaderboard", path, "--apply", "--plan-id", "stale"); err == nil {
+		t.Fatal("stale CLI plan accepted")
+	}
+}

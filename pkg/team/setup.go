@@ -193,6 +193,7 @@ func setupCandidates(cat *fleet.Catalog) ([]setupCandidate, error) {
 // the strongest available fallback, breaking ties by evidence rank then by
 // canonical id. ok is false when pool is empty.
 func bestFor(pool []setupCandidate, lo, hi int) (setupCandidate, bool) {
+
 	if len(pool) == 0 {
 		return setupCandidate{}, false
 	}
@@ -238,11 +239,31 @@ func seatFromCandidate(role string, c setupCandidate, action string) SetupSeat {
 // and fleet evidence. It never writes anything and is the single source of
 // truth both PreviewSetup and ApplySetup compute from, so a plan_id computed
 // by one matches the other when nothing has changed in between.
-func buildSetupProposal(g graph, cat *fleet.Catalog) (SetupRecord, error) {
+func buildSetupProposal(g graph, cat *fleet.Catalog, boardPaths ...string) (SetupRecord, error) {
 	rec := SetupRecord{Version: SetupSchema, Status: StatusPreview, Seats: []SetupSeat{}, Warnings: []string{}, NextSteps: []string{}, Evidence: []EvidenceRef{}}
 	pool, err := setupCandidates(cat)
 	if err != nil {
 		return rec, err
+	}
+	if len(boardPaths) > 0 && boardPaths[0] != "" {
+		board, err := previewSetupLeaderboard(boardPaths[0], true)
+		if err != nil {
+			return rec, err
+		}
+		rec.Evidence = append(rec.Evidence, board.Evidence...)
+		rec.Warnings = append(rec.Warnings, board.Warnings...)
+		rec.NextSteps = append(rec.NextSteps, board.NextSteps...)
+		rec.NextSteps = append(rec.NextSteps, "To apply this preview, a person can run `bashy team setup --leaderboard FILE --apply --plan-id ID` with the same file and this plan ID.")
+		for i := range pool {
+			if pool[i].band > 0 {
+				continue
+			}
+			for _, estimate := range board.Seats {
+				if estimate.Member == pool[i].model && estimate.Level != nil {
+					pool[i].band, pool[i].source = *estimate.Level, SourceEstimated
+				}
+			}
+		}
 	}
 	if len(pool) == 0 {
 		rec.Warnings = append(rec.Warnings, "no active team member on this host: run `bashy agent verify` to find or repair a usable tool:model binding, then re-run `bashy team setup`")
@@ -412,7 +433,7 @@ func bindSetupPlan(rec *SetupRecord, r roster) {
 }
 
 // PreviewSetup computes the read-only team setup proposal. It never writes.
-func PreviewSetup() (SetupRecord, error) {
+func PreviewSetup(boardPaths ...string) (SetupRecord, error) {
 	path, err := storePath()
 	if err != nil {
 		return SetupRecord{}, err
@@ -427,7 +448,7 @@ func PreviewSetup() (SetupRecord, error) {
 	if err != nil {
 		return SetupRecord{}, err
 	}
-	rec, err := buildSetupProposal(g, setupFleetCatalog())
+	rec, err := buildSetupProposal(g, setupFleetCatalog(), boardPaths...)
 	if err == nil {
 		bindSetupPlan(&rec, r)
 	}

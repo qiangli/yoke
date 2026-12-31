@@ -22,12 +22,12 @@ func newSetupCmd(jsonOut *bool) *cobra.Command {
 			flags := cmd.Flags()
 			undoSet, benchmarkSet, boardSet, planSet := flags.Changed("undo"), flags.Changed("benchmark"), flags.Changed("leaderboard"), flags.Changed("plan-id")
 			modes := 0
-			for _, set := range []bool{undoSet, benchmarkSet, boardSet} {
+			for _, set := range []bool{undoSet, benchmarkSet} {
 				if set {
 					modes++
 				}
 			}
-			if modes > 1 || (boardSet && (apply || planSet)) || (undoSet && planSet) || (!apply && planSet) || (undoSet && undoID == "") || (benchmarkSet && benchmarkAgent == "") || (boardSet && leaderboardFile == "") {
+			if modes > 1 || (boardSet && (undoSet || benchmarkSet)) || (undoSet && planSet) || (!apply && planSet) || (undoSet && undoID == "") || (benchmarkSet && benchmarkAgent == "") || (boardSet && leaderboardFile == "") {
 				return refuse("bashy team setup", "incompatible or empty setup flags")
 			}
 			var rec SetupRecord
@@ -51,16 +51,14 @@ func newSetupCmd(jsonOut *bool) *cobra.Command {
 				} else {
 					rec, err = PreviewSetupBenchmark(benchmarkAgent)
 				}
-			case leaderboardFile != "":
-				rec, err = PreviewSetupLeaderboard(leaderboardFile)
 			case apply:
 				var actor caller
 				if actor, err = setupPersonWriter(); err != nil {
 					return err
 				}
-				rec, err = ApplySetup(actor, planID)
+				rec, err = ApplySetup(actor, planID, leaderboardFile)
 			default:
-				rec, err = PreviewSetup()
+				rec, err = PreviewSetup(leaderboardFile)
 			}
 			if err != nil {
 				return err

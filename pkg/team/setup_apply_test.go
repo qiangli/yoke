@@ -404,7 +404,6 @@ func TestSetupRejectsIncompatibleFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"setup", "--undo", "x", "--benchmark", "a", "--apply"},
 		{"setup", "--benchmark", "a", "--leaderboard", "file"},
-		{"setup", "--leaderboard", "file", "--apply"},
 		{"setup", "--undo", "x", "--apply", "--plan-id", "p"},
 		{"setup", "--plan-id", "p"},
 	} {

@@ -101,7 +101,7 @@ func setupFlags(parent, holder string) *pflag.FlagSet {
 	return f
 }
 
-func ApplySetup(actor caller, planID string) (SetupRecord, error) {
+func ApplySetup(actor caller, planID string, boardPaths ...string) (SetupRecord, error) {
 	if err := requireSetupPerson(actor); err != nil {
 		return SetupRecord{}, err
 	}
@@ -131,7 +131,7 @@ func ApplySetup(actor caller, planID string) (SetupRecord, error) {
 	if err != nil {
 		return SetupRecord{}, err
 	}
-	rec, err := buildSetupProposal(g, setupFleetCatalog())
+	rec, err := buildSetupProposal(g, setupFleetCatalog(), boardPaths...)
 	if err != nil {
 		return SetupRecord{}, err
 	}
