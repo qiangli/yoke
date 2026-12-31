@@ -359,6 +359,13 @@
       box.append(el("div", "wait-q", n.description));
     }
     const acts = el("div", "acts");
+    if (n.wait_kind === "unwatched") {
+      const link = el("a", "btn", "Open Team");
+      link.href = new URL("team/", mount || base).href;
+      acts.append(link);
+      box.append(acts);
+      return box;
+    }
     if (n.wait_kind === "member") {
       const link = el("a", "btn", "Open chat");
       const dest = new URL("today/", mount || base);

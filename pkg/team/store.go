@@ -40,6 +40,11 @@ type Decisions struct {
 // person's standing delegation.
 var StewardDecisions func(time.Time) *Decisions
 
+// StewardMember returns the canonical member name of the running steward when
+// its supervisor session record is live and its epoch equals the seat's epoch.
+// For display and reporting only; authority (heldBy, fencing) stays on the seat.
+var StewardMember = defaultStewardMember
+
 type teamChange struct {
 	Verb    string `json:"verb"`
 	Role    string `json:"role"`

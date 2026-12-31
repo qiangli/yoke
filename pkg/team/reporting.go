@@ -79,7 +79,7 @@ func Reporting() ([]ReportLine, error) {
 		}
 		if m, ok := holder(label); ok {
 			line.Member, line.Name = m.Name, memberName(m)
-			line.Running = m.Session != ""
+			line.Running = m.Session != "" || (label == "steward" && m.Working())
 		} else if entry.Holder != "" && line.Kind != "owner" {
 			// A holder that is no member of this computer. Its id stays here.
 			line.Name = AssistantDisplayName(entry.Holder)

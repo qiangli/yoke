@@ -235,12 +235,14 @@ func waitStaysWithPerson(t *testing.T, screen string, control bool) {
 	}
 }
 
-// Above a starter that has gone comes the personal assistant, and the person
-// only when the assistant does not run either.
+// Above a starter that has gone or a session the person started comes the
+// running steward, else the running personal assistant. Sprint members always
+// have their sprint manager as boss (even when nobody above runs).
 func TestWaitGoesUpToTheAssistant(t *testing.T) {
-	old := currentAssistant
+	oldAsst, oldStew := currentAssistant, currentSteward
 	currentAssistant = func() (string, string) { return "assistant", "" }
-	t.Cleanup(func() { currentAssistant = old })
+	currentSteward = func() string { return "" }
+	t.Cleanup(func() { currentAssistant, currentSteward = oldAsst, oldStew })
 	running := team.Member{Name: "assistant", State: "live"}
 	resting := team.Member{Name: "assistant", State: "idle"}
 	manager := team.Member{Name: "manager", State: "idle"}
@@ -252,11 +254,14 @@ func TestWaitGoesUpToTheAssistant(t *testing.T) {
 	}{
 		{"its manager has gone", team.Member{Name: "builder", Starter: "manager"}, running, true},
 		{"on a sprint, starter not recorded", team.Member{Name: "builder", Sprint: 7}, running, true},
-		{"nobody above runs", team.Member{Name: "builder", Starter: "manager", Sprint: 7}, resting, false},
-		{"the person started it", team.Member{Name: "helper", Starter: "the-person"}, running, false},
+		{"on a sprint, nobody above runs", team.Member{Name: "builder", Starter: "manager", Sprint: 7}, resting, true},
+		{"unsprinted, nobody above runs", team.Member{Name: "builder", Starter: "manager"}, resting, false},
+		{"the person started it with running assistant", team.Member{Name: "helper", Starter: "the-person"}, running, true},
+		{"the person started it with nobody above running", team.Member{Name: "helper", Starter: "the-person"}, resting, false},
 		// Whoever is on a sprint reports to its manager.
 		{"the person started it on a sprint", team.Member{Name: "helper", Starter: "the-person", Sprint: 7}, running, true},
-		{"nothing is known about it", team.Member{Name: "helper"}, running, false},
+		{"nothing is known about it with running assistant", team.Member{Name: "helper"}, running, true},
+		{"nothing is known about it with nobody above running", team.Member{Name: "helper"}, resting, false},
 		{"the assistant itself", team.Member{Name: "assistant", State: "live", Sprint: 7}, running, false},
 	} {
 		if got := heldAbove(tc.m, startersByName([]team.Member{tc.assistant, manager, tc.m})); got != tc.want {

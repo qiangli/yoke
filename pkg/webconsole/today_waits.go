@@ -124,39 +124,80 @@ func heldByRunningStarter(starter string, byName map[string]team.Member) bool {
 	return false
 }
 
-// heldAbove says whether an agent above m looks after its wait: whoever started
-// it, or up the chain the running personal assistant when m works on a sprint
-// or was started by a member that has gone. A session the person started stays
-// theirs.
+// heldAbove reports whether an agent (not the owner) is the boss of m under
+// the single team.BossOf rule.
 func heldAbove(m team.Member, byName map[string]team.Member) bool {
-	if heldByRunningStarter(m.Starter, byName) {
-		return true
-	}
-	if _, member := byName[m.Starter]; !member && m.Sprint == 0 {
-		return false
-	}
-	name, _ := currentAssistant()
-	assistant, ok := byName[name]
-	return ok && assistant.Name != m.Name && assistant.Working()
+	return bossOf(m, byName).IsAgent()
 }
 
-var currentAssistant = team.CurrentAssistant
+var (
+	currentAssistant = team.CurrentAssistant
+	currentSteward   = team.RunningSteward
+)
+
+func bossOf(m team.Member, byName map[string]team.Member) team.Boss {
+	assistant, _ := currentAssistant()
+	steward := currentSteward()
+	return team.BossOf(m, team.BossContext{
+		Members:        byName,
+		Steward:        steward,
+		StewardRunning: steward != "",
+		Assistant:      assistant,
+	})
+}
+
+func (s *server) bossSnapshot(now time.Time) (team.BossContext, []team.Member) {
+	ctx, members, err := team.PeekBossContext(now)
+	if err != nil {
+		members, _ = team.PeekMembers()
+		ctx = team.BossContext{Members: startersByName(members)}
+	}
+	if name, _ := currentAssistant(); name != "" {
+		ctx.Assistant = name
+	}
+	if name := currentSteward(); name != "" {
+		ctx.Steward = name
+		ctx.StewardRunning = true
+	}
+	return ctx, members
+}
+
+func memberForCard(card room.Card) team.Member {
+	name := card.Member
+	if name == "" {
+		name = card.ID
+	}
+	return team.Member{
+		Name:    name,
+		Session: card.ID,
+		State:   "live",
+		Starter: card.LaunchedBy,
+		Sprint:  card.Sprint,
+	}
+}
 
 // Both Needs reads apply the same terminal rights before exposing a
 // terminal wait, including its session key and light summary.
 func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]bool) []needView {
 	waits := s.terminalWaits(now)
 	visible := waits[:0]
-	members, _ := team.PeekMembers()
+	ctx, members := s.bossSnapshot(now)
 	work := map[string]team.Member{}
 	for _, m := range members {
 		if m.WindowKey != "" && m.Working() {
 			work[m.WindowKey] = m
 		}
 	}
-	byName := startersByName(members)
 	handed := handedQuestions(now) // these show as their own request
 	has := func(id string) bool { _, ok := handed[id]; return ok && id != "" }
+	unwatchedCount := 0
+	var unwatchedSince time.Time
+	recordUnwatched := func(since time.Time) {
+		unwatchedCount++
+		if unwatchedSince.IsZero() || (!since.IsZero() && since.Before(unwatchedSince)) {
+			unwatchedSince = since
+		}
+	}
 	for _, w := range waits {
 		card, ok := meet.TodayWindow(w.SessionKey)
 		if !ok || !s.canWriteTerminal(r, card) {
@@ -167,25 +208,31 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 			delete(work, w.SessionKey)
 			continue
 		}
-		if m, ok := work[w.SessionKey]; ok {
-			if !personOnly(w.WaitKind) && heldAbove(m, byName) {
-				delete(work, w.SessionKey)
-				continue
-			}
-			if w.WaitKind == "quiet" && m.Activity != "quiet" {
-				continue
-			}
-			if w.WaitKind == "quiet" {
-				since := m.LastOutput
-				if since.Before(m.Since) {
-					since = m.Since
-				}
-				w.Title = w.WaitAgent + " has been quiet since " + since.Local().Format("15:04")
-				w.Created = since
-			}
-			delete(work, w.SessionKey)
+		m, hasMember := work[w.SessionKey]
+		if !hasMember {
+			m = memberForCard(card)
 		}
-		visible = append(visible, w)
+		if personOnly(w.WaitKind) {
+			delete(work, w.SessionKey)
+			visible = append(visible, w)
+			continue
+		}
+		if hasMember && w.WaitKind == "quiet" && m.Activity != "quiet" {
+			continue
+		}
+		delete(work, w.SessionKey)
+		boss := team.BossOf(m, ctx)
+		if boss.Watched {
+			continue
+		}
+		since := w.Created
+		if hasMember && w.WaitKind == "quiet" {
+			since = m.LastOutput
+			if since.Before(m.Since) {
+				since = m.Since
+			}
+		}
+		recordUnwatched(since)
 	}
 	if s.localViewer(r, false) {
 		for _, m := range work {
@@ -200,24 +247,50 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 			if !ok || !room.LocalOwner(c) || team.WindowKey(c) != m.WindowKey {
 				continue
 			}
-			if heldAbove(m, byName) && !asksPersonOnly(m, c) {
+			if asksPersonOnly(m, c) {
+				name := m.Nick
+				if name == "" {
+					name = m.Name
+				}
+				since := m.LastOutput
+				if since.Before(m.Since) {
+					since = m.Since
+				}
+				id := waitID(m.WindowKey, m.Activity+since.UTC().Format(time.RFC3339Nano))
+				visible = append(visible, needView{ID: id, Short: id[:8], Kind: "waiting", Title: name + " waits for your answer", State: "open", Urgency: "high", Created: since, WaitKind: "member", SessionKey: m.WindowKey, WaitAgent: name})
 				continue
 			}
-			name := m.Nick
-			if name == "" {
-				name = m.Name
+			boss := team.BossOf(m, ctx)
+			if boss.Watched {
+				continue
 			}
-			title := name + " waits for your answer"
 			since := m.LastOutput
 			if since.Before(m.Since) {
 				since = m.Since
 			}
-			if m.Activity == "quiet" {
-				title = name + " has been quiet since " + since.Local().Format("15:04")
-			}
-			id := waitID(m.WindowKey, m.Activity+since.UTC().Format(time.RFC3339Nano))
-			visible = append(visible, needView{ID: id, Short: id[:8], Kind: "waiting", Title: title, State: "open", Urgency: "high", Created: since, WaitKind: "member", SessionKey: m.WindowKey, WaitAgent: name})
+			recordUnwatched(since)
 		}
+	}
+	if unwatchedCount > 0 {
+		if unwatchedSince.IsZero() {
+			unwatchedSince = now
+		}
+		title := "Nobody is running to look after waiting agents"
+		if unwatchedCount == 1 {
+			title = "Nobody is running to look after a waiting agent"
+		}
+		id := "wait-unwatched"
+		visible = append(visible, needView{
+			ID:        id,
+			Short:     id[:8],
+			Kind:      "waiting",
+			Title:     title,
+			State:     "open",
+			Urgency:   "high",
+			Created:   unwatchedSince,
+			WaitKind:  "unwatched",
+			WaitAgent: "Team",
+		})
 	}
 	sort.SliceStable(visible, func(i, j int) bool { return visible[i].Created.Before(visible[j].Created) })
 	return visible

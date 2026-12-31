@@ -22,9 +22,10 @@ type Member struct {
 	Joined      time.Time      `json:"-"`
 	Activity    string         `json:"activity"`
 	LastOutput  time.Time      `json:"last_output,omitzero"`
-	Starter     string         `json:"starter,omitempty"`
-	ReportsTo   string         `json:"reports_to,omitempty"`
-	OneShot     bool           `json:"one_shot,omitempty"`
+	Starter      string         `json:"starter,omitempty"`
+	ReportsTo    string         `json:"reports_to,omitempty"`
+	AssignedBoss string         `json:"assigned_boss,omitempty"`
+	OneShot      bool           `json:"one_shot,omitempty"`
 	WindowKey   string         `json:"-"`
 	Level       int            `json:"level,omitempty"`
 	Label       string         `json:"label,omitempty"`
@@ -165,13 +166,20 @@ func members(g graph) ([]Member, error) {
 			rows = append(rows, m)
 		}
 	}
+	now := time.Now()
 	for _, label := range sortedLabels(g) {
 		entry := g[label]
 		if entry.Holder == "" || label == "owner" {
 			continue
 		}
 		holder := entry.Holder
-		if entry.instance != "" {
+		stewardLive := false
+		if label == "steward" && StewardMember != nil {
+			if agent := strings.TrimSpace(StewardMember(now)); agent != "" {
+				holder = agent
+				stewardLive = true
+			}
+		} else if entry.instance != "" {
 			if inst, err := bus.InstanceStoreFn().Get(entry.instance); err == nil {
 				holder = seatHolder(cat, rows, entry.Holder, inst)
 			}
@@ -188,6 +196,9 @@ func members(g graph) ([]Member, error) {
 			}
 		}
 		rows[i].Seats = append(rows[i].Seats, label)
+		if stewardLive && rows[i].State == "idle" {
+			rows[i].State = "live"
+		}
 		if n, ok := strings.CutPrefix(label, "conductor:"); ok && rows[i].Sprint == 0 {
 			rows[i].Sprint, _ = strconv.ParseInt(n, 10, 64)
 		}
@@ -219,7 +230,6 @@ func members(g graph) ([]Member, error) {
 		}
 		rows[i].Session, rows[i].State = c.ID, "live"
 	}
-	now := time.Now()
 	waits := map[string]string{}
 	if PendingActivity != nil {
 		waits = PendingActivity(now)

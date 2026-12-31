@@ -151,26 +151,34 @@ func (s *server) openQuestions(now time.Time) []waitQuestion {
 			out = append(out, waitQuestion{ids: []string{r.ID}, agent: name, pid: pids[from], created: r.Created})
 		}
 	}
-	members, _ := team.PeekMembers()
-	byName := startersByName(members)
+	ctx, members := s.bossSnapshot(now)
 	work := map[string]team.Member{}
 	for _, m := range members {
 		if m.WindowKey != "" && m.Working() {
 			work[m.WindowKey] = m
 		}
 	}
+	unwatchedNoticed := false
 	for _, w := range s.seatWaits(seats, now) {
 		card, ok := cards[w.SessionKey]
 		if !ok || w.WaitKind == "quiet" || !terminalAccess(card).Control {
 			continue
 		}
-		// A question the running starter still holds does not reach the
-		// desktop either: the chain of command holds it up the same way
-		// it holds up the board, unless it has already been handed over.
+		// Any agent whose boss is an agent (including sprint members even when
+		// nobody above runs) does not reach the desktop for ordinary waits.
 		if !personOnly(w.WaitKind) {
-			if m, ok := work[w.SessionKey]; ok && heldAbove(m, byName) {
+			m, hasMember := work[w.SessionKey]
+			if !hasMember {
+				m = memberForCard(card)
+			}
+			boss := team.BossOf(m, ctx)
+			if boss.IsAgent() {
 				continue
 			}
+			if unwatchedNoticed {
+				continue
+			}
+			unwatchedNoticed = true
 		}
 		if w.WaitKind == string(agentpty.WaitKindPermission) {
 			i, handed := asked[card.ID]

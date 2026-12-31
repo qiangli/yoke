@@ -63,18 +63,23 @@ func TestTeamVisible(t *testing.T) {
 	}
 	// A one-shot member's log is JSON event lines, not a terminal: text in it
 	// that looks like a question (here "Continue? (y/n)") must never turn
-	// into "waits for you" — only working or quiet apply.
-	for _, tc := range []struct{ screen, title string }{{"Checking red flowers", "quiet since"}, {"Continue? (y/n)", "quiet since"}} {
-		if err := os.WriteFile(log, []byte(tc.screen), 0600); err != nil {
+	// into "waits for you" — only working or quiet apply. Because yara-tm is on
+	// sprint 27 and nobody above runs, Needs you shows ONE aggregate entry
+	// rather than an individual quiet or wait card.
+	for _, screen := range []string{"Checking red flowers", "Continue? (y/n)"} {
+		if err := os.WriteFile(log, []byte(screen), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chtimes(log, old, old); err != nil {
 			t.Fatal(err)
 		}
-		if needs := get("/api/sprint/needs", true); !strings.Contains(needs, tc.title) || strings.Contains(needs, "waits for your answer") || !strings.Contains(needs, `"count":1`) {
+		if teamBody := get("/api/team", true); !strings.Contains(teamBody, `"state":"quiet"`) {
+			t.Fatalf("one-shot log %q must stay quiet on /api/team: %s", screen, teamBody)
+		}
+		if needs := get("/api/sprint/needs", true); !strings.Contains(needs, `"wait-unwatched"`) || strings.Contains(needs, "waits for your answer") || strings.Contains(needs, "quiet since") || !strings.Contains(needs, `"count":1`) {
 			t.Fatal(needs)
 		}
-		if needs := get("/api/sprint/needs", false); strings.Contains(needs, tc.title) {
+		if needs := get("/api/sprint/needs", false); strings.Contains(needs, `"wait-unwatched"`) || strings.Contains(needs, `"count":1`) {
 			t.Fatal("guest got wait")
 		}
 	}
