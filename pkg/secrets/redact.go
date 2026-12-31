@@ -762,7 +762,7 @@ func plainCredentialShapes(b []byte, blocks bool) []ShapeMatch {
 		// In desk- and task- identifiers the prefix is part of a word.
 		case bytes.HasPrefix(b[i:], []byte("sk-")) && skBoundary(b[:i]):
 			end = valueEnd(b, i+3, credentialTokenByte)
-			if end-(i+3) >= 16 {
+			if end-(i+3) >= 16 && !skInName(b, i, end) {
 				kind = "openai-key"
 			}
 		case bytes.HasPrefix(b[i:], []byte("ghp_")):
@@ -883,6 +883,52 @@ func skBoundary(before []byte) bool {
 		n >= 6 && before[n-6] == '\\' && before[n-5] == 'u' && hexDigits(before[n-4:])
 }
 
+// skInName reports "sk-" at b[i:end] that is part of a name and no key: after
+// a word and a dash (team-sk-0123…), or as the name of a file made of
+// short words and dates (docs/sk-2026-12-30-notes.md). A key has capital
+// letters or one long run; text that has neither of the two forms of a
+// name stays a key.
+func skInName(b []byte, i, end int) bool {
+	value := b[i+3 : end]
+	for _, c := range value {
+		if c >= 'A' && c <= 'Z' {
+			return false
+		}
+	}
+	if i >= 3 && b[i-1] == '-' && lowerLetter(b[i-2]) && lowerLetter(b[i-3]) {
+		return true
+	}
+	if i < 2 || b[i-1] != '/' || !asciiAlphaNum(b[i-2]) {
+		return false
+	}
+	parts := bytes.Split(value, []byte("-"))
+	for _, part := range parts {
+		if len(part) == 0 || len(part) > 10 {
+			return false
+		}
+	}
+	return len(parts) >= 2
+}
+
+func lowerLetter(c byte) bool { return c >= 'a' && c <= 'z' }
+
+// The name of a place or of a version is no credential, though it may hold
+// the word: secret_file, token_path, secret_commit, client_secret_rev.
+var notCredentialName = regexp.MustCompile(`(?i)[_.-](?:name|commit|rev|hash|file|path|dir)["']?[ \t]*[:=][ \t]*(?:[>|][+-]?)?["']?[ \t\r]*$`)
+
+// folderPath reports a value that is a path from the root: it starts with
+// a slash, holds another one, and none of the signs that encoded bytes have
+// and a path has not.
+func folderPath(value []byte) bool {
+	return len(value) > 1 && value[0] == '/' && bytes.IndexByte(value[1:], '/') >= 0 && bytes.IndexAny(value, "+=") < 0
+}
+
+// namedCredential reports whether the value at b[start:end], named by the
+// text before it, is to be taken for a credential.
+func namedCredential(name, value []byte) bool {
+	return credentialEntropy(value) && !folderPath(value) && !notCredentialName.Match(name)
+}
+
 func hexDigits(b []byte) bool {
 	for _, c := range b {
 		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
@@ -964,13 +1010,13 @@ func contextualCredentialShapes(b []byte) []ShapeMatch {
 		if credentialWord(b[line:end]) {
 			for _, match := range credentialContext.FindAllSubmatchIndex(b[line:end], -1) {
 				start, end := line+match[2], line+match[3]
-				if credentialEntropy(b[start:end]) {
+				if namedCredential(b[line+match[0]:start], b[start:end]) {
 					found = append(found, ShapeMatch{Kind: "credential", Offset: start, Length: end - start, contextStart: line + match[0], contextual: true})
 				}
 			}
 			// The name at the end of its line, the value alone on the next.
 			// The expression is asked last: few lines get that far.
-			if start, stop := valueLine(b, end+1); stop > start && nameEnd(b[line:end]) && credentialEntropy(b[start:stop]) {
+			if start, stop := valueLine(b, end+1); stop > start && nameEnd(b[line:end]) && namedCredential(b[line:end], b[start:stop]) {
 				if name := credentialName.FindIndex(b[line:end]); name != nil {
 					found = append(found, ShapeMatch{Kind: "credential", Offset: start, Length: stop - start, contextStart: line + name[0], contextual: true})
 				}
