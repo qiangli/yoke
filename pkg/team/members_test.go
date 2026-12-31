@@ -135,3 +135,45 @@ func TestSeatBelongsToTheNamedManager(t *testing.T) {
 		t.Fatalf("seats: %v", seats)
 	}
 }
+
+// The recorded session still tells which of a member's own sessions, and which
+// of several members on one binding, holds the seat.
+func TestSeatHolderKeepsTheExactSession(t *testing.T) {
+	fixture(t)
+	cat := fleet.New()
+	for _, a := range []fleet.Agent{
+		{Name: "tm-manager", Tool: "codex", Model: "one"},
+		{Name: "tm-builder", Tool: "claude", Model: "two"},
+		{Name: "tm-second", Tool: "claude", Model: "two"},
+		{Name: "claude-three", Tool: "claude", Model: "three", RecordLifecycle: fleet.RecordLifecycle{Retired: &fleet.Retirement{}}},
+		{Name: "tm-three", Tool: "claude", Model: "three"},
+		{Name: "pool-a", ClonedFrom: "tm-builder", Ephemeral: true, Tool: "claude", Model: "two"},
+		{Name: "pool-b", ClonedFrom: "tm-builder", Ephemeral: true, Tool: "claude", Model: "two"},
+	} {
+		if err := cat.SaveAgent(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := []Member{{Name: "tm-builder", Session: "pool-a"}, {Name: "tm-builder", Session: "pool-b"}, {Name: "tm-builder", Session: "pool-gone"}}
+	inst := func(family, label string) fleet.Instance { return fleet.Instance{Family: family, Label: label} }
+	retired := inst("tm-builder", "tm-manager") // its label went to a newer member
+	retired.Retired = "2026-12-30T00:00:00Z"
+	for _, tc := range []struct {
+		what, name, want string
+		inst             fleet.Instance
+	}{
+		{"a member's second pool session", "tm-builder", "pool-b", inst("pool-b", "pool-b")},
+		{"a pool session started another manager", "tm-manager", "tm-manager", inst("pool-b", "pool-b")},
+		{"the same after that session left the catalog", "tm-manager", "tm-manager", inst("pool-gone", "pool-gone")},
+		{"a member's session without a catalog entry", "tm-builder", "pool-gone", inst("pool-gone", "pool-gone")},
+		{"an unnamed vendor session started the manager", "tm-manager", "tm-manager", inst("claude", "claude-fe3dfc72")},
+		{"a second member on a shared binding", "claude:two", "tm-second", inst("tm-second", "tm-second")},
+		{"the binding's own name is retired", "claude:three", "tm-three", inst("tm-three", "tm-three")},
+		{"a retired session's label has a new owner", "tm-builder", "tm-builder", retired},
+		{"the seat names a session, not a member", "uuid-of-the-session", "tm-second", inst("tm-second", "tm-second")},
+	} {
+		if got := seatHolder(cat, rows, tc.name, tc.inst); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.what, got, tc.want)
+		}
+	}
+}

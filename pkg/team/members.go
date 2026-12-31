@@ -72,6 +72,38 @@ func starterName(starter, launchStart string, cards map[string]room.Card, rows [
 	return id
 }
 
+// seatHolder names the session or member a seat belongs to. The recorded
+// session is exact when it is one of the named member's own. A manager started
+// from another member's session holds the seat by its own name; the session
+// then says only where it was started.
+func seatHolder(cat *fleet.Catalog, rows []Member, name string, inst fleet.Instance) string {
+	holder := inst.Label
+	if _, known := cat.Agent(holder); !known || !inst.Active() { // a retired label may have a new owner
+		holder = inst.Family
+	}
+	at, known := cat.Agent(holder)
+	if at.Ephemeral && at.ClonedFrom != "" { // a pool session's own catalog entry
+		if from, ok := cat.Agent(at.ClonedFrom); ok {
+			at = from
+		}
+	}
+	for _, r := range rows {
+		if r.Session != "" && r.Session == holder {
+			if a, ok := cat.Agent(r.Name); ok {
+				at, known = a, true
+			}
+		}
+	}
+	a, named := cat.Agent(name)
+	switch {
+	case !named, known && a.Name == at.Name, known && a.IsRetired():
+		return holder
+	case known && strings.Contains(name, ":") && a.Tool == at.Tool && a.Model == at.Model:
+		return holder // several members share one binding; the session tells which
+	}
+	return a.Name
+}
+
 // members joins the enabled bindings, the seat holders and the live sessions.
 // A session without a lease by name still belongs to its member; a member
 // with several sessions has one row for each.
@@ -141,17 +173,7 @@ func members(g graph) ([]Member, error) {
 		holder := entry.Holder
 		if entry.instance != "" {
 			if inst, err := bus.InstanceStoreFn().Get(entry.instance); err == nil {
-				holder = inst.Label
-				if _, known := cat.Agent(holder); !known {
-					holder = inst.Family
-				}
-				// A manager started from another member's session holds the seat
-				// by its own name; the session says only where it was started.
-				if at, known := cat.Agent(holder); known {
-					if a, named := cat.Agent(entry.Holder); named && a.Name != at.Name {
-						holder = a.Name
-					}
-				}
+				holder = seatHolder(cat, rows, entry.Holder, inst)
 			}
 		}
 		i := slices.IndexFunc(rows, func(r Member) bool { return r.Session != "" && r.Session == holder })
