@@ -247,6 +247,9 @@
       }
       const state = roleState(r);
       if (state) meta.append(node('span', 'tm-state', state));
+      if (r.kind === 'steward' && !r.name && !r.can_change) {
+        meta.append(node('span', 'tm-state', 'Change this on your computer.'));
+      }
       main.append(meta);
       const member = members.find(m => m.name === r.member);
       if (member) main.append(chatLink(member));
