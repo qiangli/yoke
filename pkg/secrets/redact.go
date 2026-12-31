@@ -661,7 +661,7 @@ func plainCredentialShapes(b []byte, blocks bool) []ShapeMatch {
 		var end int
 		switch {
 		// In desk- and task- identifiers the prefix is part of a word.
-		case bytes.HasPrefix(b[i:], []byte("sk-")) && (i == 0 || !asciiAlphaNum(b[i-1])):
+		case bytes.HasPrefix(b[i:], []byte("sk-")) && skBoundary(b[:i]):
 			end = tokenEnd(b, i+3, i)
 			if end-(i+3) >= 16 {
 				kind = "openai-key"
@@ -780,6 +780,29 @@ func allAWSKeyChars(b []byte) bool {
 
 func credentialTokenByte(c byte) bool {
 	return asciiAlphaNum(c) || c == '_' || c == '-'
+}
+
+// The last letter or digit of a JSON or URL escape belongs to the
+// escape, even when the surrounding text is a single encoded line.
+func skBoundary(before []byte) bool {
+	n := len(before)
+	if n == 0 || !asciiAlphaNum(before[n-1]) {
+		return true
+	}
+	if n >= 2 && before[n-2] == '\\' && bytes.IndexByte([]byte("bfnrt"), before[n-1]) >= 0 {
+		return true
+	}
+	return n >= 3 && before[n-3] == '%' && hexDigits(before[n-2:]) ||
+		n >= 6 && before[n-6] == '\\' && before[n-5] == 'u' && hexDigits(before[n-4:])
+}
+
+func hexDigits(b []byte) bool {
+	for _, c := range b {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 func asciiAlphaNum(c byte) bool {

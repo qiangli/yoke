@@ -333,12 +333,19 @@ func TestMaskingFiveMegabytes(t *testing.T) {
 
 func TestKeyPrefixInIdentifier(t *testing.T) {
 	const key = "sk-0123456789abcdef"
-	for _, name := range []string{"plan-de" + key, "ta" + key} {
+	for _, name := range []string{
+		"task-12345678-1234-1234-1234-123456789abc", "desk-0123456789abcdef",
+		"plan-desk-0123456789abcdef", "docs/risk-register-for-the-release.md",
+		"disk-usage-report-2026-12-30", "ask-supervisor-not-user-first", "1" + key,
+	} {
 		if got := RedactKnownValues(name); got != name {
 			t.Errorf("identifier changed to %q", got)
 		}
 	}
-	for _, prefix := range []string{"", " ", "KEY_", "x-", "token="} {
+	for _, prefix := range []string{
+		"", " ", "KEY_", "x-", "token=", `\n`, `\r`, `\t`, `\b`, `\f`,
+		`\u003d`, `\uAB12`, "%3D", "%af", "%20",
+	} {
 		if strings.Contains(RedactKnownValues(prefix+key), key) {
 			t.Errorf("key still visible after %q", prefix)
 		}
