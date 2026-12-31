@@ -110,6 +110,73 @@ func TestKeyBodyIsMasked(t *testing.T) {
 	}
 }
 
+// Fixed blocks built from short pieces so no key text sits in the repo:
+// a two-line block with seven slashes in 128 bytes, and blocks whose first
+// base64 line starts with '+' in plain, context, indented, and diff forms.
+func TestKeyBlockSlashesAndLeadingPlus(t *testing.T) {
+	slash1 := strings.Repeat("Ab3/", 4) + strings.Repeat("Cd4eFg5h", 6)
+	slash2 := strings.Repeat("Jk6/", 3) + strings.Repeat("Lm7nPq8r", 6) + "St9u"
+	plus1 := "+" + strings.Repeat("aB3dE5fG", 7) + "hI7jK9l"
+	plus2 := strings.Repeat("mN2pQ4rS", 8)
+	plusOnly1 := "+" + strings.Repeat("aBcDeFgH", 7) + "iJkLmNo"
+	plusOnly2 := strings.Repeat("pQrStUvW", 8)
+
+	for _, c := range []struct{ name, text, want string }{
+		{
+			"two lines with seven slashes",
+			"x\n" + slash1 + "\n" + slash2 + "\ny\n",
+			"x\n[redacted:key-or-encoded-block]\ny\n",
+		},
+		{
+			"two lines, first starts with plus",
+			"x\n" + plus1 + "\n" + plus2 + "\ny\n",
+			"x\n[redacted:key-or-encoded-block]\ny\n",
+		},
+		{
+			"two lines, leading plus is the only mixed char",
+			"x\n" + plusOnly1 + "\n" + plusOnly2 + "\ny\n",
+			"x\n[redacted:key-or-encoded-block]\ny\n",
+		},
+		{
+			"middle as context, first starts with plus",
+			"@@ -8,5 +8,5 @@\n" + marked(" ", []string{plus1, plus2}) + "-old\n",
+			"@@ -8,5 +8,5 @@\n [redacted:key-or-encoded-block]\n-old\n",
+		},
+		{
+			"end without header, first starts with plus",
+			marked("+", []string{plus1, plus2, "-----END RSA PRIVATE KEY-----"}),
+			"+[redacted:key-or-encoded-block]\n+-----END RSA PRIVATE KEY-----\n",
+		},
+		{
+			"removed in a patch, first starts with plus",
+			marked("-", []string{plus1, plus2}),
+			"-[redacted:key-or-encoded-block]\n",
+		},
+		{
+			"indented, first starts with plus",
+			marked("    ", []string{plus1, plus2}),
+			"    [redacted:key-or-encoded-block]\n",
+		},
+		{
+			"added in a patch keeps diff mark",
+			marked("+", []string{plus2, slash1}),
+			"+[redacted:key-or-encoded-block]\n",
+		},
+		{
+			"added then context keeps diff mark",
+			"+" + plus2 + "\n " + slash1 + "\n",
+			"+[redacted:key-or-encoded-block]\n",
+		},
+	} {
+		if got := maskShapes(t, c.text); got != c.want {
+			t.Errorf("%s:\ngot:  %q\nwant: %q", c.name, got, c.want)
+		}
+		if local := maskLocal(t, c.text); local != c.text {
+			t.Errorf("%s, at the machine: changed\n%s", c.name, local)
+		}
+	}
+}
+
 // What is common in a repository and is not a key.
 func TestKeyBlockFalseAlarms(t *testing.T) {
 	key, lines := testKey(t)

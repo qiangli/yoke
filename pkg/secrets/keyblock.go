@@ -61,7 +61,10 @@ func readKeyLine(b []byte, pos int) keyLine {
 	if i := bytes.IndexByte(b[pos:], '\n'); i >= 0 {
 		end, l.next = pos+i, pos+i+1
 	}
-	for pos < end && (b[pos] == ' ' || b[pos] == '\t' || b[pos] == '+' || b[pos] == '-') {
+	if pos < end && (b[pos] == '+' || b[pos] == '-') {
+		pos++
+	}
+	for pos < end && (b[pos] == ' ' || b[pos] == '\t') {
 		pos++
 	}
 	for end > pos && (b[end-1] == ' ' || b[end-1] == '\t') {
@@ -105,13 +108,18 @@ func keyBlockShapes(b []byte) []ShapeMatch {
 			if !l.full {
 				break
 			}
+			if lines == 1 && first.start == pos+1 && b[pos] == '+' && l.start == first.next {
+				first.start = pos
+				size++
+				mixed = true
+			}
 			last, lines = l, lines+1
 			size, slashes, mixed = size+l.end-l.start, slashes+l.slashes, mixed || l.mixed
 		}
 		pos = last.next
 		// Encoded bytes hold a slash in one character of 64 and soon a digit;
 		// folders and long names in a list do not.
-		if lines < 2 || !mixed || slashes*20 > size {
+		if lines < 2 || !mixed || slashes*12 > size {
 			continue
 		}
 		// The short last line of a key belongs to it when it can be nothing
