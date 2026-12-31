@@ -159,11 +159,12 @@ func TestTodayWaitPermissionStaysWithPersonEvenWhenHeld(t *testing.T) {
 		"permission": "Do you want to run this command?\n❯ 1. Allow once\n  2. Always allow\n  3. No\n",
 		"sign-in":    "Enter your API key: ",
 	} {
-		t.Run(kind, func(t *testing.T) { waitStaysWithPerson(t, screen) })
+		t.Run(kind, func(t *testing.T) { waitStaysWithPerson(t, screen, true) })
+		t.Run(kind+" in a terminal the page cannot control", func(t *testing.T) { waitStaysWithPerson(t, screen, false) })
 	}
 }
 
-func waitStaysWithPerson(t *testing.T, screen string) {
+func waitStaysWithPerson(t *testing.T, screen string, control bool) {
 	t.Helper()
 	isolateNeedsStore(t)
 	h, s, cookie := newTodayChatTestServer(t)
@@ -188,6 +189,14 @@ func waitStaysWithPerson(t *testing.T, screen string) {
 		ID: "wait-chain-child-2", Mode: "interactive", Tool: "claude", PID: os.Getpid(),
 		CtlSock: filepath.Join(dir, "child-ctl"), LogPath: childScreen, Cols: 80, Rows: 24,
 		Caps: []string{room.CapKeyboardControl}, Member: "chain-quill-2", LaunchedBy: "chain-rilke-2",
+	}
+	if !control {
+		child.CtlSock, child.Caps = "", nil
+		child.Joined = time.Now().Add(-time.Minute).Format(time.RFC3339)
+		old := time.Now().Add(-time.Minute)
+		if err := os.Chtimes(childScreen, old, old); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := room.Join(child); err != nil {
 		t.Fatal(err)
@@ -221,7 +230,7 @@ func waitStaysWithPerson(t *testing.T, screen string) {
 	if !strings.Contains(string(b), `"count":1`) {
 		t.Fatalf("a question only the person can answer, held by a running starter must still reach the person: %s", b)
 	}
-	if qs := s.openQuestions(time.Now()); len(qs) != 1 {
+	if qs := s.openQuestions(time.Now()); control && len(qs) != 1 {
 		t.Fatalf("question missing from the desktop notice: %d", len(qs))
 	}
 }

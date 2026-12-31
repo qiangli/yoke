@@ -73,6 +73,20 @@ func personOnly(kind string) bool {
 	return kind == string(agentpty.WaitKindPermission) || kind == string(agentpty.WaitKindSignIn)
 }
 
+// asksPersonOnly reads the screen of a member whose terminal the page cannot
+// control, so its question is not among the terminal waits.
+func asksPersonOnly(m team.Member, c room.Card) bool {
+	if m.OneShot || m.Activity != "waiting_owner" {
+		return false
+	}
+	tail, err := agentpty.ReadWaitTail(c.LogPath)
+	if err != nil {
+		return false
+	}
+	p, ok := agentpty.ParseWait(agentpty.WaitScreen(tail, c.Cols, c.Rows))
+	return ok && personOnly(string(p.Kind))
+}
+
 // startersByName picks, per member name, the row that best answers "is this
 // name running right now": a working row when one exists, else any row (its
 // Starter still names who to ask next if this name is not it).
@@ -164,11 +178,11 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 			if m.Activity == "waiting_owner" && (asking[m.Session] || asking[m.Name] || m.Nick != "" && asking[m.Nick]) {
 				continue
 			}
-			if heldByRunningStarter(m.Starter, byName) {
-				continue
-			}
 			c, ok := room.PeekMember(m.Session)
 			if !ok || !room.LocalOwner(c) || team.WindowKey(c) != m.WindowKey {
+				continue
+			}
+			if heldByRunningStarter(m.Starter, byName) && !asksPersonOnly(m, c) {
 				continue
 			}
 			name := m.Nick

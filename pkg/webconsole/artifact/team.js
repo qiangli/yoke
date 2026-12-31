@@ -95,11 +95,11 @@
   // One mark for a member and for a role: a shape and a word, never colour alone.
   const MARKS = { waiting_owner: ['?', 'Waits for you'], quiet: ['!', 'Quiet too long'],
     waiting_member: ['◷', 'Waits for another member'], unknown: ['–', 'Unknown'], working: ['●', 'Working'], free: ['○', 'Free'], stopped: ['▲', 'Stopped'], limit: ['■', 'Limit reached'] };
-  function mark(state, count, heldBy) {
+  function mark(state, count, word) {
     const badge = node('span', 'tm-badge');
     const shape = node('span', 'tm-mark', MARKS[state][0]);
     shape.setAttribute('aria-hidden', 'true');
-    const word = heldBy ? 'Waits for ' + heldBy : (count ? count + ' ' + MARKS[state][1].toLowerCase() : MARKS[state][1]);
+    word = word || (count ? count + ' ' + MARKS[state][1].toLowerCase() : MARKS[state][1]);
     badge.append(shape, node('span', '', word));
     badge.dataset.state = state;
     return badge;
@@ -180,12 +180,13 @@
     if (value !== 'chain') closeChoices();
     hideConfirm();
   }
-  // A quiet or waiting member held up the chain of command names whom it
-  // waits for, in place of the generic word, when that member still runs.
-  function heldByName(m, members, stateKey) {
+  // A quiet member waits for the one who started it, while that one runs. A
+  // question may be one only the person can answer, so it names nobody.
+  function heldWord(m, members, stateKey) {
     if ((stateKey !== 'quiet' && stateKey !== 'waiting_owner') || !m.starter) return '';
     const starter = members.find(function (x) { return x.name === m.starter; });
-    return starter && starter.working ? (starter.nick || starter.name) : '';
+    if (!starter || !starter.working) return '';
+    return stateKey === 'quiet' ? 'Quiet, ' + (starter.nick || starter.name) + ' looks after it' : 'Waits for an answer';
   }
 
   function renderWork(members) {
@@ -201,7 +202,7 @@
       if (m.working) since.append(node('small','', 'Last output ' + (formatSince(m.last_output) || 'unknown')));
       const task = node('span','',m.task || (m.working ? 'Task unknown' : '—'));
       if (m.todo) task.append(node('small','','Todo #' + m.todo));
-      row.append(mark(row.dataset.state, 0, heldByName(m, members, row.dataset.state)), name, node('span','',m.sprint ? 'Sprint #' + m.sprint : m.working ? 'Sprint unknown' : '—'), task, since, chatLink(m));
+      row.append(mark(row.dataset.state, 0, heldWord(m, members, row.dataset.state)), name, node('span','',m.sprint ? 'Sprint #' + m.sprint : m.working ? 'Sprint unknown' : '—'), task, since, chatLink(m));
       workRows.append(row);
     }
     if (!members.length) workRows.append(node('p','tm-empty','No team members yet.'));
