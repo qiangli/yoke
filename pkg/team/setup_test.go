@@ -126,7 +126,7 @@ func TestSetupPreviewFullFleet(t *testing.T) {
 		t.Fatalf("unexpected record: %+v", rec)
 	}
 	super, ok := seatFor(rec, "supervisor")
-	if !ok || super.Member != "top-l5" || super.Action != ActionApply || super.Source != SourceShipped {
+	if !ok || super.Member != "top-l5" || super.Action != ActionApply || super.Source != SourceOperator {
 		t.Fatalf("supervisor: %+v", super)
 	}
 	mgr, ok := seatFor(rec, "manager")
@@ -144,7 +144,7 @@ func TestSetupPreviewFullFleet(t *testing.T) {
 	if !ok || steward.Member != "top-l5" || steward.Action != ActionAdvise {
 		t.Fatalf("steward: %+v", steward)
 	}
-	if !strings.Contains(strings.Join(rec.NextSteps, "\n"), "steward claim") {
+	if !strings.Contains(strings.Join(rec.NextSteps, "\n"), "steward start --agent top-l5") {
 		t.Fatalf("steward advice missing the human claim step: %v", rec.NextSteps)
 	}
 	assistant, ok := seatFor(rec, "assistant")
@@ -269,5 +269,82 @@ func TestSetupPreviewCLIJSON(t *testing.T) {
 	}
 	if !strings.Contains(out, `"plan_id":"plan-`) {
 		t.Fatalf("expected a plan_id, got: %s", out)
+	}
+}
+
+// The proposal must use the same binding-checked ladder as fleet, not run
+// counts or a model's unverified measured label.
+func TestSetupStandingEvidenceAndRanking(t *testing.T) {
+	fixture(t)
+	setupFleetFixture(t, []setupFleetAgent{
+		{name: "measured", active: true, bench: true},
+		{name: "changed", active: true},
+		{name: "override", band: 4, bandSource: fleet.BandOperator, active: true},
+		{name: "shipped", band: 3, bandSource: fleet.BandDeclared, active: true},
+		{name: "unverified", band: 5, bandSource: fleet.BandMeasured, active: true},
+		{name: "offline", band: 5, bandSource: fleet.BandDeclared, active: false},
+	})
+	cat := setupFleetCatalog()
+	root := cat.Root()
+	for _, name := range []string{"measured", "changed"} {
+		model := name + "-model"
+		certModel := model
+		if name == "changed" {
+			certModel = "old-model"
+		}
+		writeFile(t, filepath.Join(root, "agents", name+".yaml"), fmt.Sprintf("agents:\n  - name: %s\n    tool: fakecli\n    model: %s\n    certificates:\n      - name: l1\n        model: %s\n", name, model, certModel))
+	}
+	standings, errs := cat.Standings(fleet.Ladder{})
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if s := standings["measured"]; s.Band != 1 || s.Source != fleet.BandDerived {
+		t.Fatalf("standing: %+v", s)
+	}
+	if s := standings["changed"]; s.Band != 0 {
+		t.Fatalf("changed binding: %+v", s)
+	}
+	pool, err := setupCandidates(cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, source string
+		band         int
+	}{
+		{"measured", SourceMeasuredHere, 1}, {"changed", SourceUnknown, 0}, {"override", SourceOperator, 4}, {"shipped", SourceShipped, 3}, {"unverified", SourceUnknown, 0},
+	} {
+		c, ok := lookupCandidate(pool, tc.name)
+		if !ok || c.source != tc.source || c.band != tc.band {
+			t.Errorf("%s: %+v", tc.name, c)
+		}
+	}
+	if _, ok := lookupCandidate(pool, "offline"); ok {
+		t.Fatal("inactive included")
+	}
+	rec, err := PreviewSetup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	super, _ := seatFor(rec, "supervisor")
+	if super.Member != "override" {
+		t.Fatalf("strongest fallback: %+v", super)
+	}
+	if !warningContains(rec, "weak oversight") || !warningContains(rec, "--benchmark") || !warningContains(rec, "--leaderboard") {
+		t.Fatalf("warnings: %v", rec.Warnings)
+	}
+}
+
+func TestSetupRanksLevelBeforeEvidence(t *testing.T) {
+	pool := []setupCandidate{
+		{name: "measured", band: 2, source: SourceMeasuredHere},
+		{name: "estimated", band: 3, source: SourceEstimated},
+		{name: "shipped", band: 3, source: SourceShipped},
+	}
+	if got, _ := bestFor(pool, 1, 3); got.name != "shipped" {
+		t.Fatalf("suitable ranking: %+v", got)
+	}
+	if got, _ := bestFor(pool, 5, 5); got.name != "shipped" {
+		t.Fatalf("fallback ranking: %+v", got)
 	}
 }

@@ -15,10 +15,11 @@ import (
 const SetupSchema = "bashy-team-setup-v1"
 
 // Source values for a seat's level (distinct from BandSource, which is the
-// fleet's own evidence vocabulary: declared, operator, measured, cascade).
+// fleet's own evidence vocabulary: derived, declared, operator, measured, cascade).
 const (
 	SourceMeasuredHere = "measured_here"
 	SourceShipped      = "shipped"
+	SourceOperator     = "operator"
 	SourceEstimated    = "estimated"
 	SourceUnknown      = "unknown"
 )
@@ -121,7 +122,7 @@ func evidenceRank(source string) int {
 	switch source {
 	case SourceMeasuredHere:
 		return 3
-	case SourceShipped:
+	case SourceOperator, SourceShipped:
 		return 2
 	case SourceEstimated:
 		return 1
@@ -131,14 +132,15 @@ func evidenceRank(source string) int {
 }
 
 // bandSourceToSetupSource maps the fleet's evidence vocabulary onto this
-// story's seat-level vocabulary. A cascade is a pre-existing operator
-// judgment about a composite agent, not a run on this host, so it reads as
-// shipped rather than measured_here.
+// story's seat-level vocabulary. Only derived gates establish local measurement;
+// a model seed labeled measured does not itself prove a current binding measurement.
 func bandSourceToSetupSource(bandSource string) string {
 	switch bandSource {
-	case fleet.BandMeasured:
+	case fleet.BandDerived:
 		return SourceMeasuredHere
-	case fleet.BandOperator, fleet.BandDeclared, fleet.BandCascade:
+	case fleet.BandOperator, fleet.SeatProvisional:
+		return SourceOperator
+	case fleet.BandDeclared, fleet.BandCascade:
 		return SourceShipped
 	default:
 		return SourceUnknown
@@ -172,6 +174,14 @@ func setupCandidates(cat *fleet.Catalog) ([]setupCandidate, error) {
 		if st, ok := standings[a.Name]; ok && st.Band > 0 {
 			c.band, c.bandSource = st.Band, st.Source
 			c.source = bandSourceToSetupSource(st.Source)
+			if c.source == SourceUnknown {
+				// An unverified seed is not a measurement. Keep any lower
+				// band actually established by the binding-checked gates.
+				c.band = st.Derived
+				if c.band > 0 {
+					c.source, c.bandSource = SourceMeasuredHere, fleet.BandDerived
+				}
+			}
 		}
 		out = append(out, c)
 	}
@@ -191,7 +201,7 @@ func bestFor(pool []setupCandidate, lo, hi int) (setupCandidate, bool) {
 		if c.band >= lo && c.band <= hi {
 			suited = 1
 		}
-		return suited, evidenceRank(c.source)*10 + c.band, -1
+		return suited, c.band*10 + evidenceRank(c.source), -1
 	}
 	best := pool[0]
 	bs, be, _ := rank(best)
@@ -252,10 +262,8 @@ func buildSetupProposal(g graph, cat *fleet.Catalog) (SetupRecord, error) {
 		band := setupRequiredBand[role]
 		pick, ok := bestFor(working, band[0], band[1])
 		if !ok {
-			// The pool emptied out reusing distinct members; reuse the
-			// supervisor rather than leave a seat vacant (a sole or small
-			// fleet is still a valid team).
-			pick = chosen["supervisor"]
+			// Reuse the best member for this seat when distinct members run out.
+			pick, _ = bestFor(pool, band[0], band[1])
 		} else {
 			working = removeCandidate(working, pick.name)
 		}
@@ -281,7 +289,7 @@ func buildSetupProposal(g graph, cat *fleet.Catalog) (SetupRecord, error) {
 		seat := seatFromCandidate(role, pick, action)
 		seat.Reason = reason
 		rec.Seats = append(rec.Seats, seat)
-		rec.Evidence = append(rec.Evidence, EvidenceRef{Kind: "local", Agent: pick.name, Detail: fmt.Sprintf("fleet standing: band %s, evidence %s", bandText(pick), orUnknown(pick.source))})
+		rec.Evidence = append(rec.Evidence, EvidenceRef{Kind: "fleet", Agent: pick.name, Detail: fmt.Sprintf("fleet standing: band %s, source %s, band source %s", bandText(pick), orUnknown(pick.source), orUnknown(pick.bandSource))})
 	}
 	if chosen["supervisor"].name != "" && chosen["supervisor"].name == chosen["manager"].name {
 		rec.Warnings = append(rec.Warnings, fmt.Sprintf("lost independent review: %s holds both supervisor and manager (fleet too small for distinct seats)", chosen["supervisor"].name))
@@ -294,10 +302,13 @@ func buildSetupProposal(g graph, cat *fleet.Catalog) (SetupRecord, error) {
 		stewardPick, _ = bestFor(pool, 0, MaxSetupBand)
 	}
 	stewardSeat := seatFromCandidate("steward", stewardPick, ActionAdvise)
-	stewardSeat.Reason = fmt.Sprintf("advice only: %s is the strongest available L5 candidate; a person must claim the seat", stewardPick.name)
+	stewardSeat.Reason = fmt.Sprintf("advice only: %s is the strongest available candidate; a person must authorize the seat", stewardPick.name)
 	rec.Seats = append(rec.Seats, stewardSeat)
+	if stewardPick.band != 5 {
+		rec.Warnings = append(rec.Warnings, fmt.Sprintf("steward seat: weak oversight without a known L5. Check `bashy team setup --benchmark %s` or `bashy team setup --leaderboard FILE` for an offline public estimate.", stewardPick.name))
+	}
 	rec.NextSteps = append(rec.NextSteps, fmt.Sprintf(
-		"To seat %s as steward: `bashy steward authorize --action claim --actor <you> --reason <why>` then `bashy steward claim --grant <id> --intent <what for>`.", stewardPick.name))
+		"To start %s as steward, a person can run `bashy steward start --agent %s` and follow the attended authorization prompts.", stewardPick.name, stewardPick.name))
 
 	// Assistant: applied through the existing team-assign-assistant path.
 	candidates, err := AssistantCandidates()
@@ -321,6 +332,9 @@ func buildSetupProposal(g graph, cat *fleet.Catalog) (SetupRecord, error) {
 		assistantSeat.Reason = fmt.Sprintf("%s: enabled team member, band %s", assistantPick.Name, bandText(c))
 	}
 	rec.Seats = append(rec.Seats, assistantSeat)
+	if assistantPick != nil && (assistantSeat.Level == nil || *assistantSeat.Level != 5) {
+		rec.Warnings = append(rec.Warnings, fmt.Sprintf("assistant seat: weak oversight without a known L5. Check `bashy team setup --benchmark %s` or `bashy team setup --leaderboard FILE` for an offline public estimate.", assistantPick.Name))
+	}
 
 	rec.PlanID = setupPlanID(rec)
 	return rec, nil
@@ -351,11 +365,11 @@ func lookupOrZero(pool []setupCandidate, name string) setupCandidate {
 }
 
 func betterAssistant(a, b setupCandidate) bool {
-	if evidenceRank(a.source) != evidenceRank(b.source) {
-		return evidenceRank(a.source) > evidenceRank(b.source)
-	}
 	if a.band != b.band {
 		return a.band > b.band
+	}
+	if evidenceRank(a.source) != evidenceRank(b.source) {
+		return evidenceRank(a.source) > evidenceRank(b.source)
 	}
 	return a.name < b.name
 }
