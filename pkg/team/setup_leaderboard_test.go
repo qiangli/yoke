@@ -1,6 +1,8 @@
 package team
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,7 +11,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 )
 
-const leaderboardHeader = "vendor\tvendor_cli\tfleet_model\tcapability_area\tbenchmark\tvariant_or_subscore\tmetric\tscore\tagent_tool_or_harness\tsource_type\tsource_url\tdate\n"
+const leaderboardHeader = "vendor\tvendor_cli\tfleet_model\tcapability_area\tbenchmark\tvariant_or_subscore\tmetric\tscore\tagent_tool_or_harness\tsource_type\tsource_url\tdate\trelease\teffort\tauthors\tlicence_url\n"
 
 func writeLeaderboardFile(t *testing.T, rows []string) string {
 	t.Helper()
@@ -22,7 +24,16 @@ func writeLeaderboardFile(t *testing.T, rows []string) string {
 }
 
 func row(vendor, model, area, bench, variant, metric, score, harness, sourceType, sourceURL, date string) string {
-	return strings.Join([]string{vendor, vendor, model, area, bench, variant, metric, score, harness, sourceType, sourceURL, date}, "\t")
+	licence := "https://creativecommons.org/licenses/by/4.0/"
+	if strings.Contains(sourceURL, "epoch.ai") {
+		sourceType = "epoch-internal"
+		licence = "https://epoch.ai/benchmarks"
+		sourceURL = "https://epoch.ai/benchmarks/results"
+	}
+	if metric == "pass_rate" {
+		metric = "pass_rate %"
+	}
+	return strings.Join([]string{vendor, vendor, model, area, bench, variant, metric, score, harness, sourceType, sourceURL, date, "release-1", "standard", "Test authors", licence}, "\t")
 }
 
 func setupModelsOnlyFixture(t *testing.T, models map[string]struct {
@@ -65,7 +76,7 @@ func TestSetupLeaderboardBracketsBetweenKnownReferences(t *testing.T) {
 		Source string
 	}{
 		"known-l2": {2, fleet.BandDeclared},
-		"known-l4": {4, fleet.BandOperator},
+		"known-l4": {4, fleet.BandDeclared},
 	})
 	path := writeLeaderboardFile(t, []string{
 		row("acme", "known-l2", "coding", "livebench-coding", "main", "pass_rate", "40", "cli", "public", "https://livebench.ai/results", "2026-11-01"),
@@ -142,7 +153,7 @@ func TestSetupLeaderboardDisagreementAcrossBoardsTakesLower(t *testing.T) {
 		Source string
 	}{
 		"known-l2": {2, fleet.BandDeclared},
-		"known-l4": {4, fleet.BandOperator},
+		"known-l4": {4, fleet.BandDeclared},
 	})
 	path := writeLeaderboardFile(t, []string{
 		// LiveBench: mystery-model brackets to L4 (above the L2 reference, no upper ref on this board).
@@ -215,5 +226,76 @@ func TestSetupLeaderboardNeverReplacesKnownModel(t *testing.T) {
 	}
 	if !warningContains(rec, "never replaces a measurement") {
 		t.Fatalf("expected a warning that an estimate never replaces a measurement, got: %v", rec.Warnings)
+	}
+}
+
+func TestLeaderboardRefusalsAndComparability(t *testing.T) {
+	fixture(t)
+	setupModelsOnlyFixture(t, map[string]struct {
+		Band   int
+		Source string
+	}{"known": {2, fleet.BandDeclared}, "operator": {5, fleet.BandOperator}})
+	base := row("acme", "target", "coding", "bench", "main", "pass_rate", "60", "cli", "public", "https://livebench.ai/results", "2026-11-01")
+	for _, bad := range []string{
+		strings.Replace(base, "https://livebench.ai/results", "https://github.com/unrelated/project", 1),
+		strings.Replace(base, "https://livebench.ai/results", "http://livebench.ai/results", 1),
+		strings.Replace(base, "60", "NaN", 1),
+		strings.Replace(base, "60", "101", 1),
+		strings.Replace(base, "Test authors", "", 1),
+		strings.Replace(base, "release-1", "", 1),
+		strings.Replace(base, "2026-11-01", "bad-date", 1),
+		strings.Replace(base, "public\thttps://livebench.ai/results", "external\thttps://epoch.ai/benchmarks/results", 1),
+	} {
+		if _, err := PreviewSetupLeaderboard(writeLeaderboardFile(t, []string{bad})); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	if _, err := PreviewSetupLeaderboard(writeLeaderboardFile(t, []string{base, base})); err == nil {
+		t.Fatal("duplicate accepted")
+	}
+	ref := row("acme", "known", "coding", "bench", "main", "pass_rate", "40", "cli", "public", "https://livebench.ai/results", "2026-11-01")
+	for _, mismatch := range []string{strings.Replace(ref, "release-1", "release-2", 1), strings.Replace(ref, "standard", "high", 1), strings.Replace(ref, "\tcli\t", "\tother\t", 1)} {
+		rec, err := PreviewSetupLeaderboard(writeLeaderboardFile(t, []string{base, mismatch}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		seat, _ := seatFor(rec, "leaderboard-estimate")
+		if seat.Level != nil {
+			t.Fatalf("incomparable reference accepted: %+v", seat)
+		}
+	}
+	op := strings.Replace(ref, "known", "operator", 1)
+	rec, err := PreviewSetupLeaderboard(writeLeaderboardFile(t, []string{base, op}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seat, _ := seatFor(rec, "leaderboard-estimate")
+	if seat.Level != nil {
+		t.Fatal("operator reference accepted")
+	}
+}
+
+func TestLeaderboardEvidenceTextAndJSON(t *testing.T) {
+	fixture(t)
+	setupModelsOnlyFixture(t, map[string]struct {
+		Band   int
+		Source string
+	}{"known": {2, fleet.BandDeclared}})
+	ref := row("acme", "known", "coding", "bench", "main", "pass_rate", "40", "cli", "public", "https://livebench.ai/results", "2026-11-01")
+	target := row("acme", "target", "coding", "bench", "main", "pass_rate", "60", "cli", "public", "https://livebench.ai/results", "2026-11-01")
+	rec, err := PreviewSetupLeaderboard(writeLeaderboardFile(t, []string{ref, target}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text bytes.Buffer
+	renderSetup(&text, rec)
+	encoded, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"known score 40", "trusted reference L2", "2026-11-01", "Test authors", "https://creativecommons.org/licenses/by/4.0/"} {
+		if !strings.Contains(text.String(), want) || !strings.Contains(string(encoded), want) {
+			t.Errorf("missing %q in text or JSON", want)
+		}
 	}
 }

@@ -24,13 +24,14 @@ var requiredColumns = []string{
 
 // Row is one matrix row, reduced to the columns the fit reads.
 type Row struct {
-	Vendor, VendorCLI, Model string
-	Area, Benchmark, Variant string
-	Metric, Score            string
-	Harness, SourceType      string
-	SourceURL, Date          string
-	Line                     int    // 1-based line in the input file
-	Inherited                string // predecessor the row was inherited from (ApplyLineage)
+	Vendor, VendorCLI, Model             string
+	Area, Benchmark, Variant             string
+	Metric, Score                        string
+	Harness, SourceType                  string
+	SourceURL, Date                      string
+	Release, Effort, Authors, LicenceURL string
+	Line                                 int    // 1-based line in the input file
+	Inherited                            string // predecessor the row was inherited from (ApplyLineage)
 }
 
 // ReadMatrix parses the tab-separated matrix. The first line is the header.
@@ -62,7 +63,7 @@ func ReadMatrix(r io.Reader) ([]Row, error) {
 		}
 		f := strings.Split(text, "\t")
 		get := func(name string) string {
-			if i := col[name]; i < len(f) {
+			if i, ok := col[name]; ok && i < len(f) {
 				return strings.TrimSpace(f[i])
 			}
 			return ""
@@ -73,6 +74,7 @@ func ReadMatrix(r io.Reader) ([]Row, error) {
 			Metric: get("metric"), Score: get("score"),
 			Harness: get("agent_tool_or_harness"), SourceType: get("source_type"),
 			SourceURL: get("source_url"), Date: get("date"),
+			Release: get("release"), Effort: get("effort"), Authors: get("authors"), LicenceURL: get("licence_url"),
 			Line: line,
 		})
 	}

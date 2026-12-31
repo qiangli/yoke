@@ -2,11 +2,12 @@ package team
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/ladder/seedfit"
@@ -20,32 +21,29 @@ import (
 // their data rights were not established here — and are not in this table.
 type leaderboardBoard struct{ Name, Licence string }
 
-var leaderboardHosts = map[string]leaderboardBoard{
-	"livebench.ai": {Name: "LiveBench", Licence: "CC BY 4.0"},
-	"github.com":   {Name: "LiveBench", Licence: "CC BY 4.0"}, // github.com/LiveBench/LiveBench release pages
-	"epoch.ai":     {Name: "Epoch AI", Licence: "CC BY (Epoch AI internal-results licence)"},
-}
-
 func boardFor(sourceURL string) (leaderboardBoard, error) {
-	u, err := url.Parse(strings.TrimSpace(sourceURL))
-	if err != nil || u.Hostname() == "" {
-		return leaderboardBoard{}, fmt.Errorf("source_url %q is not a usable link", sourceURL)
+	u, err := url.Parse(sourceURL)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.RawQuery != "" || u.Fragment != "" {
+		return leaderboardBoard{}, fmt.Errorf("source_url is not a cleared board link")
 	}
-	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
-	b, ok := leaderboardHosts[host]
-	if !ok {
-		return leaderboardBoard{}, fmt.Errorf("source_url host %q is not a cleared board (only LiveBench and Epoch AI results are cleared for offline import)", host)
+	host := strings.ToLower(u.Hostname())
+	switch {
+	case host == "livebench.ai" && u.Path != "" && u.Path != "/":
+		return leaderboardBoard{"LiveBench", "CC BY 4.0"}, nil
+	case host == "github.com" && (u.Path == "/LiveBench/LiveBench" || strings.HasPrefix(u.Path, "/LiveBench/LiveBench/")):
+		return leaderboardBoard{"LiveBench", "CC BY 4.0"}, nil
+	case host == "epoch.ai" && strings.HasPrefix(u.Path, "/benchmarks/"):
+		return leaderboardBoard{"Epoch AI", "CC BY (Epoch AI internal-results licence)"}, nil
 	}
-	return b, nil
+	return leaderboardBoard{}, fmt.Errorf("source_url is not a cleared board link")
 }
 
-func parseLeaderboardScore(s string) (float64, bool) {
-	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s), "%"))
-	v, err := strconv.ParseFloat(s, 64)
-	return v, err == nil
+func parseLeaderboardScore(metric, score string) (float64, bool) {
+	v, reason := seedfit.ParseScore(metric, score)
+	return v, reason == "" && !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
-type scoreGroup struct{ benchmark, variant, metric string }
+type scoreGroup struct{ area, benchmark, release, variant, metric, harness, effort string }
 
 type reference struct {
 	level int
@@ -78,13 +76,14 @@ func PreviewSetupLeaderboard(path string) (SetupRecord, error) {
 	models, _ := cat.Models()
 	known := map[string]int{}
 	for _, m := range models {
-		if m.Band > 0 && m.BandSource != fleet.BandCascade {
+		if m.Band > 0 && (m.BandSource == fleet.BandDeclared || m.BandSource == fleet.BandMeasured || m.BandSource == fleet.BandDerived) {
 			known[m.Name] = m.Band
 		}
 	}
 
 	rec := SetupRecord{Version: SetupSchema, Status: StatusPreview, Seats: []SetupSeat{}, Warnings: []string{}, NextSteps: []string{}, Evidence: []EvidenceRef{}}
 	boards := map[string][]seedfit.Row{}
+	seen := map[string]bool{}
 	for _, r := range rows {
 		if strings.TrimSpace(r.SourceURL) == "" || strings.TrimSpace(r.Date) == "" {
 			return SetupRecord{}, refuse("bashy team setup --leaderboard FILE", "%s:%d: missing source_url or date (attribution required)", path, r.Line)
@@ -93,10 +92,37 @@ func PreviewSetupLeaderboard(path string) (SetupRecord, error) {
 		if err != nil {
 			return SetupRecord{}, refuse("bashy team setup --leaderboard FILE", "%s:%d: %v", path, r.Line, err)
 		}
+		if r.Model == "" || r.Area == "" || r.Benchmark == "" || r.Release == "" || r.Variant == "" || r.Metric == "" || r.Harness == "" || r.Effort == "" || r.Authors == "" || r.LicenceURL == "" {
+			return SetupRecord{}, refuse("bashy team setup --leaderboard FILE", "%s:%d: missing comparison or attribution fields", path, r.Line)
+		}
+		if _, err := time.Parse("2006-01-02", r.Date); err != nil {
+			return SetupRecord{}, refuse("bashy team setup --leaderboard FILE", "%s:%d: invalid date", path, r.Line)
+		}
+		if b.Name == "Epoch AI" && r.SourceType != "epoch-internal" {
+			return SetupRecord{}, refuse("bashy team setup --leaderboard FILE", "%s:%d: Epoch AI rows require explicit epoch-internal provenance", path, r.Line)
+		}
+		if b.Name == "LiveBench" && r.SourceType != "public" {
+			return SetupRecord{}, refuse("bashy team setup --leaderboard FILE", "%s:%d: LiveBench rows require public provenance", path, r.Line)
+		}
+		if (b.Name == "LiveBench" && r.LicenceURL != "https://creativecommons.org/licenses/by/4.0/") || (b.Name == "Epoch AI" && r.LicenceURL != "https://epoch.ai/benchmarks") {
+			return SetupRecord{}, refuse("bashy team setup --leaderboard FILE", "%s:%d: invalid licence link", path, r.Line)
+		}
+		if _, ok := parseLeaderboardScore(r.Metric, r.Score); !ok {
+			return SetupRecord{}, refuse("bashy team setup --leaderboard FILE", "%s:%d: invalid scaled score", path, r.Line)
+		}
+		key := strings.Join([]string{b.Name, r.Model, r.Area, r.Benchmark, r.Release, r.Variant, r.Metric, r.Harness, r.Effort}, "\x00")
+		if seen[key] {
+			return SetupRecord{}, refuse("bashy team setup --leaderboard FILE", "%s:%d: duplicate comparable model row", path, r.Line)
+		}
+		seen[key] = true
 		boards[b.Name] = append(boards[b.Name], r)
+		referenceLabel := "target or ineligible reference"
+		if level, ok := known[r.Model]; ok {
+			referenceLabel = fmt.Sprintf("trusted reference L%d", level)
+		}
 		rec.Evidence = append(rec.Evidence, EvidenceRef{
 			Kind: "board", Board: b.Name, Link: r.SourceURL, Date: r.Date, Licence: b.Licence,
-			Detail: fmt.Sprintf("%s: %s %s (%s)", r.Model, r.Benchmark, r.Variant, r.Metric),
+			Detail: fmt.Sprintf("%s score %s; %s %s release %s, %s, %s, harness %s, effort %s; authors %s; licence %s; normalized for comparison", r.Model, r.Score, r.Area, r.Benchmark, r.Release, r.Variant, r.Metric, r.Harness, r.Effort, r.Authors, r.LicenceURL) + "; " + referenceLabel,
 		})
 	}
 	if len(boards) == 0 {
@@ -181,16 +207,17 @@ func estimateAcrossBoards(boards map[string][]seedfit.Row, target string, known 
 func estimateOnBoard(rows []seedfit.Row, target string, known map[string]int) (*int, string) {
 	groups := map[scoreGroup][]seedfit.Row{}
 	for _, r := range rows {
-		g := scoreGroup{benchmark: r.Benchmark, variant: r.Variant, metric: r.Metric}
+		g := scoreGroup{r.Area, r.Benchmark, r.Release, r.Variant, r.Metric, r.Harness, r.Effort}
 		groups[g] = append(groups[g], r)
 	}
 	var groupLevels []int
 	incomplete := false
+	belowAll := false
 	for _, rowsInGroup := range groups {
 		var targetScore *float64
 		var refs []reference
 		for _, r := range rowsInGroup {
-			v, ok := parseLeaderboardScore(r.Score)
+			v, ok := parseLeaderboardScore(r.Metric, r.Score)
 			if !ok {
 				continue
 			}
@@ -208,7 +235,7 @@ func estimateOnBoard(rows []seedfit.Row, target string, known map[string]int) (*
 		for i := range refs {
 			r := refs[i]
 			if r.score <= *targetScore {
-				if below == nil || r.score > below.score {
+				if below == nil || r.level < below.level {
 					below = &refs[i]
 				}
 			} else if above == nil || r.score < above.score {
@@ -223,6 +250,7 @@ func estimateOnBoard(rows []seedfit.Row, target string, known map[string]int) (*
 			incomplete = true // above every known reference in this group
 		case above != nil:
 			groupLevels = append(groupLevels, 1) // below every known reference: L1
+			belowAll = true
 		}
 	}
 	if len(groupLevels) == 0 {
@@ -231,8 +259,11 @@ func estimateOnBoard(rows []seedfit.Row, target string, known map[string]int) (*
 	sort.Ints(groupLevels)
 	lvl := groupLevels[0]
 	warn := ""
+	if belowAll {
+		warn = "below all known references; L1 is a floor warning"
+	}
 	if incomplete {
-		warn = "incomplete bracket (above all known references in at least one comparable run)"
+		warn += "incomplete bracket (above all known references in at least one comparable run)"
 	}
 	return &lvl, warn
 }
