@@ -12,6 +12,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -248,6 +249,53 @@ type redactingWriter struct {
 	// inKey: the output so far ends inside a masked key, whose remaining
 	// lines arrive with a later write.
 	inKey bool
+	// inToken: the output so far ends inside a masked one-line value that
+	// goes on with the next write; it names the bytes such a value is made of.
+	inToken func(byte) bool
+}
+
+// openToken tells how a masked value goes on that reaches the end of the text
+// at hand, or an escape cut there; nil when there is none.
+func (cfg redactorConfig) openToken(findings []ShapeMatch, consumed int, b []byte) func(byte) bool {
+	if cfg.shape != ShapeMask || !cutEscape(b[consumed:]) {
+		return nil
+	}
+	for _, m := range findings {
+		if m.block || len(b)-m.Offset < maxShapeMatchLen || m.Offset+m.Length != consumed {
+			continue
+		}
+		if m.contextual {
+			return contextualValueByte
+		}
+		return credentialTokenByte
+	}
+	return nil
+}
+
+// cutEscape reports the start of a percent escape, or nothing at all.
+func cutEscape(b []byte) bool {
+	return len(b) == 0 || b[0] == '%' && (len(b) == 1 || len(b) == 2 && hexDigits(b[1:]))
+}
+
+// valueEnd returns where a value made of the given bytes ends. A percent
+// escape of such a byte belongs to it.
+func valueEnd(b []byte, start int, member func(byte) bool) int {
+	end := start
+	for end < len(b) {
+		if member(b[end]) {
+			end++
+			continue
+		}
+		if b[end] != '%' || end+3 > len(b) || !hexDigits(b[end+1:end+3]) {
+			break
+		}
+		c, err := strconv.ParseUint(string(b[end+1:end+3]), 16, 8)
+		if err != nil || c != '%' && !member(byte(c)) { // %25: escaped twice
+			break
+		}
+		end += 3
+	}
+	return end
 }
 
 // liveIdleFlush is how long a LiveWriter holds a tail with no further output
@@ -276,6 +324,16 @@ func (w *redactingWriter) Write(p []byte) (int, error) {
 	combined := make([]byte, 0, len(w.pending)+len(p))
 	combined = append(combined, w.pending...)
 	combined = append(combined, p...)
+	if w.inToken != nil {
+		n := valueEnd(combined, 0, w.inToken)
+		w.offset += n
+		combined = combined[n:]
+		if cutEscape(combined) {
+			w.pending = append(w.pending[:0], combined...)
+			return len(p), nil
+		}
+		w.inToken = nil
+	}
 	boundary := len(combined) - w.cfg.tailLen
 	if boundary < 0 {
 		boundary = 0
@@ -288,6 +346,7 @@ func (w *redactingWriter) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	w.report(findings)
+	w.inToken = w.cfg.openToken(findings, consumed, combined)
 	w.pending = append(w.pending[:0], combined[consumed:]...)
 	w.offset += consumed
 	if w.live != nil && len(w.pending) > 0 {
@@ -662,12 +721,12 @@ func plainCredentialShapes(b []byte, blocks bool) []ShapeMatch {
 		switch {
 		// In desk- and task- identifiers the prefix is part of a word.
 		case bytes.HasPrefix(b[i:], []byte("sk-")) && skBoundary(b[:i]):
-			end = tokenEnd(b, i+3, i)
+			end = valueEnd(b, i+3, credentialTokenByte)
 			if end-(i+3) >= 16 {
 				kind = "openai-key"
 			}
 		case bytes.HasPrefix(b[i:], []byte("ghp_")):
-			end = tokenEnd(b, i+4, i)
+			end = valueEnd(b, i+4, credentialTokenByte)
 			if end-(i+4) >= 36 {
 				kind = "github-token"
 			}
@@ -719,18 +778,6 @@ func plainCredentialShapes(b []byte, blocks bool) []ShapeMatch {
 		}
 	}
 	return matches
-}
-
-func tokenEnd(b []byte, start, matchStart int) int {
-	limit := matchStart + maxShapeMatchLen
-	if limit > len(b) {
-		limit = len(b)
-	}
-	end := start
-	for end < limit && credentialTokenByte(b[end]) {
-		end++
-	}
-	return end
 }
 
 func privateKeyHeaderEnd(b []byte, start int) int {
@@ -814,7 +861,12 @@ func asciiAlphaNum(c byte) bool {
 // Credential context avoids masking ordinary identifiers or hashes in prose.
 // A name may go on after "secret" (aws_secret_access_key, client_secret_v2)
 // when a separator or "key" follows; a word such as secretary is no name.
-var credentialContext = regexp.MustCompile(`(?i)(?:\bbearer[ \t]+|[a-z0-9_.-]*(?:token|secret(?:[_.-][a-z0-9_.-]*|(?:access)?key)?|password|api[_-]?key|credential)["']?[ \t]*[:=][ \t]*["']?)([a-z0-9_~+/=.-]{16,256})`)
+var credentialContext = regexp.MustCompile(`(?i)(?:\bbearer[ \t]+|[a-z0-9_.-]*(?:token|secret(?:[_.-][a-z0-9_.-]*|(?:access)?key)?|password|api[_-]?key|credential)["']?[ \t]*[:=][ \t]*["']?)((?:[a-z0-9_~+/=.-]|%(?:2[5bdef]|3[0-9d]|[46][1-9a-f]|[57][0-9a]|5f|7e)){16,})`)
+
+// contextualValueByte is a byte of the value in credentialContext.
+func contextualValueByte(c byte) bool {
+	return credentialTokenByte(c) || bytes.IndexByte([]byte("~+/=."), c) >= 0
+}
 
 func contextualCredentialShapes(b []byte) []ShapeMatch {
 	var found []ShapeMatch
