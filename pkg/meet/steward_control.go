@@ -110,6 +110,8 @@ type StewardConditionalChange struct {
 	Authority steward.Authority
 	Origin    string
 	RequestID string
+	Owner     string
+	ExpiresAt time.Time
 }
 
 // StewardConditionalHost must enforce every condition at the final operation.
@@ -125,7 +127,7 @@ func ChangeStewardConditional(ctx context.Context, human string, req StewardCond
 		return "", errors.New("only this computer's owner can change the steward")
 	}
 	if strings.TrimSpace(req.Agent) == "" || strings.TrimSpace(req.Binding) == "" ||
-		strings.TrimSpace(req.Action) == "" || strings.TrimSpace(req.Origin) == "" || strings.TrimSpace(req.RequestID) == "" {
+		req.Owner != human || req.ExpiresAt.IsZero() || !time.Now().Before(req.ExpiresAt) || strings.TrimSpace(req.Action) == "" || strings.TrimSpace(req.Origin) == "" || strings.TrimSpace(req.RequestID) == "" {
 		return "", errors.New("incomplete conditional steward request")
 	}
 	host, ok := StewardHost.(StewardConditionalHost)

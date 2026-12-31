@@ -327,7 +327,11 @@ func (s *server) stewardAnswer(r *http.Request, req ask.Request, human string) (
 	if d, ok := pairedDevice(r); ok && d.Peer == nil && d.Principal == "" && s.deviceAllows(d, "/api/sprint") && d.ID != "" {
 		origin = "paired-phone:" + d.ID
 	} else if _, via := s.userOf(r); via == "session" && !coopauth.ArrivedViaCloud(r) {
-		origin = "page-sign-in"
+		if c, err := r.Cookie(sessionCookie); err == nil && s.sessions != nil {
+			if id, ok := s.sessions.AuditID(c.Value); ok {
+				origin = "page-sign-in:" + id
+			}
+		}
 	}
 	if origin == "" || coopauth.ArrivedViaCloud(r) {
 		return meet.StewardConditionalChange{}, errors.New("answer this steward question on the host page or paired phone")
@@ -342,10 +346,13 @@ func (s *server) stewardAnswer(r *http.Request, req ask.Request, human string) (
 	if err != nil {
 		return meet.StewardConditionalChange{}, fmt.Errorf("steward status unavailable: %w", err)
 	}
+	if st.Authority != nil && st.Authority.Epoch != q.Authority.Epoch {
+		return meet.StewardConditionalChange{}, errors.New("steward epoch changed; ask again")
+	}
 	if st.Authority == nil || !reflect.DeepEqual(*st.Authority, q.Authority) || st.Bindings == nil || st.Bindings[q.Member] != q.Binding {
 		return meet.StewardConditionalChange{}, errors.New("steward seat or member changed; ask again")
 	}
-	return meet.StewardConditionalChange{Agent: q.Member, Binding: q.Binding, Action: q.Action, Authority: q.Authority, Origin: origin, RequestID: req.ID}, nil
+	return meet.StewardConditionalChange{Agent: q.Member, Binding: q.Binding, Action: q.Action, Authority: q.Authority, Origin: origin, RequestID: req.ID, Owner: human, ExpiresAt: req.Expires}, nil
 }
 
 // handleNeedAnswer is one of the board's two writes: the human answers one
@@ -411,7 +418,7 @@ func (s *server) handleNeedAnswer(w http.ResponseWriter, r *http.Request) {
 	s.needsChanged()
 	dec, found := ask.LoadDecision(req.ID)
 	if isSteward && in.Verdict == ask.VerdictAllow {
-		if !reflect.DeepEqual(settled, req) || !found || dec.Verdict != ask.VerdictAllow || dec.Via != ask.ViaBoard || dec.By != human || dec.OnBehalfOf != "" || (dec.OptionID != "" && dec.OptionID != ask.VerdictAllow) {
+		if !reflect.DeepEqual(settled, req) || !found || dec.Verdict != ask.VerdictAllow || dec.Via != ask.ViaBoard || dec.By != human || dec.OnBehalfOf != "" || dec.OptionID != d.OptionID || dec.Reason != d.Reason || dec.Always || dec.Instruction != "" || dec.ProposedBy != "" {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "owner decision could not be verified; ask again"})
 			return
 		}
