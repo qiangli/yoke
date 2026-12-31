@@ -54,9 +54,9 @@ func TestTeamPageStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ what, got, want string }{
-		{"list", cards, "mira=Working, jonas=Working, pavel=Stopped, runa=Limit reached, otto=Free"},
-		{"chain", chain, "You=no mark, Mira=Working, Pavel=Stopped, Jonas=Working, An agent outside your team=no mark"},
-		{"count", count, "2 working, 1 stopped, 1 limit reached, 1 free"},
+		{"list", cards, "jonas=Working, pavel=Stopped, runa=Limit reached, mira=Idle, otto=Free"},
+		{"chain", chain, "You=no mark, Mira=Idle, Pavel=Stopped, Jonas=Working, An agent outside your team=no mark"},
+		{"count", count, "1 working, 1 stopped, 1 limit reached, 1 idle, 1 free"},
 		{"members whose work can be ended", end, "jonas, pavel"},
 	} {
 		if c.got != c.want {

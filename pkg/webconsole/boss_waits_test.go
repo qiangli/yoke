@@ -28,7 +28,7 @@ func (wcStewardVerifier) VerifyCapability(_ context.Context, _ steward.Capabilit
 	return steward.Attestation{Verifier: "wc-test-verifier", Channel: "test", Grade: steward.GradeVerified, Approved: true, At: time.Now().UTC()}, nil
 }
 
-// c6da00c708d7: /api/team shows the running steward's member with working state
+// c6da00c708d7: /api/team keeps the running steward occupied but idle without a task
 // when the seat is held by a session id and session.json matches its live epoch.
 func TestTeamPageRunningStewardSession(t *testing.T) {
 	h, _, cookie, p := setupTeamTestEnv(t)
@@ -116,8 +116,8 @@ func TestTeamPageRunningStewardSession(t *testing.T) {
 			break
 		}
 	}
-	if yara == nil || !yara.Working || yara.State != "working" {
-		t.Fatalf("yara member view = %+v, want working=true state=working", yara)
+	if yara == nil || !yara.Working || yara.State != "idle" {
+		t.Fatalf("yara member view = %+v, want working=true state=idle", yara)
 	}
 }
 
