@@ -74,22 +74,27 @@ func calibratedPacks(table []PackCalibration) []string {
 // calibrated (so an uncalibrated pack is visibly excluded, never silently
 // certified). It never runs anything.
 func PreviewSetupBenchmark(agent string) (SetupRecord, error) {
+	rec, _, err := previewSetupBenchmark(agent)
+	return rec, err
+}
+
+func previewSetupBenchmark(agent string) (SetupRecord, []string, error) {
 	agent = strings.TrimSpace(agent)
 	if agent == "" {
-		return SetupRecord{}, refuse("bashy team setup --benchmark AGENT", "name an agent")
+		return SetupRecord{}, nil, refuse("bashy team setup --benchmark AGENT", "name an agent")
 	}
 	cat := setupFleetCatalog()
 	if _, ok := cat.Agent(agent); !ok {
-		return SetupRecord{}, refuse("bashy agent list", "unknown agent %q", agent)
+		return SetupRecord{}, nil, refuse("bashy agent list", "unknown agent %q", agent)
 	}
 	table, source, err := CalibrationLookup()
 	if err != nil {
-		return SetupRecord{}, err
+		return SetupRecord{}, nil, err
 	}
 	calibrated := calibratedPacks(table)
 	cost, err := BenchmarkCostLookup(agent, calibrated)
 	if err != nil {
-		return SetupRecord{}, err
+		return SetupRecord{}, nil, err
 	}
 	rec := SetupRecord{
 		Version: SetupSchema, Status: StatusPreview, Seats: []SetupSeat{}, Warnings: []string{}, NextSteps: []string{},
@@ -110,8 +115,16 @@ func PreviewSetupBenchmark(agent string) (SetupRecord, error) {
 	}
 	rec.NextSteps = append(rec.NextSteps, fmt.Sprintf(
 		"confirm with `bashy team setup --benchmark %s --apply --plan-id <this plan>` — separate consent; runs only the calibrated packs listed above", agent))
-	rec.PlanID = setupPlanID(rec.Seats)
-	return rec, nil
+	_, _, model, bindingErr := cat.Binding(agent)
+	if bindingErr != nil {
+		return SetupRecord{}, nil, bindingErr
+	}
+	rec.PlanID = setupPlanID(struct {
+		Record        SetupRecord
+		Packs         []string
+		Model, Target string
+	}{rec, calibrated, model.Name, model.Target()})
+	return rec, calibrated, nil
 }
 
 // ApplySetupBenchmark runs the confirmed benchmark: only calibrated packs,
@@ -122,18 +135,13 @@ func ApplySetupBenchmark(agent, planID string) (SetupRecord, error) {
 	if _, err := setupPersonWriter(); err != nil {
 		return SetupRecord{}, err
 	}
-	rec, err := PreviewSetupBenchmark(agent)
+	rec, calibrated, err := previewSetupBenchmark(agent)
 	if err != nil {
 		return SetupRecord{}, err
 	}
 	if rec.PlanID != planID {
 		return SetupRecord{}, refuse("bashy team setup --benchmark "+agent, "plan %s is stale (current is %s); re-run the preview and approve it again", planID, rec.PlanID)
 	}
-	table, _, err := CalibrationLookup()
-	if err != nil {
-		return SetupRecord{}, err
-	}
-	calibrated := calibratedPacks(table)
 	if len(calibrated) == 0 {
 		return SetupRecord{}, refuse("bashy team setup --benchmark "+agent, "no calibrated pack is available; an uncalibrated pack gives no certificate")
 	}

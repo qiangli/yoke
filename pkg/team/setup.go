@@ -242,7 +242,7 @@ func buildSetupProposal(g graph, cat *fleet.Catalog) (SetupRecord, error) {
 		rec.Seats = append(rec.Seats,
 			SetupSeat{Role: "steward", Action: ActionAdvise, Reason: "no active fleet member"},
 			SetupSeat{Role: "assistant", Action: ActionVacant, Reason: "no active fleet member"})
-		rec.PlanID = setupPlanID(rec.Seats)
+		rec.PlanID = setupPlanID(rec)
 		return rec, nil
 	}
 
@@ -322,7 +322,7 @@ func buildSetupProposal(g graph, cat *fleet.Catalog) (SetupRecord, error) {
 	}
 	rec.Seats = append(rec.Seats, assistantSeat)
 
-	rec.PlanID = setupPlanID(rec.Seats)
+	rec.PlanID = setupPlanID(rec)
 	return rec, nil
 }
 
@@ -374,32 +374,48 @@ func orUnknown(s string) string {
 	return s
 }
 
-// setupPlanID is a stable content hash of the seats a proposal would act on,
-// so an apply can recheck that what the person approved still matches the
-// live fleet and team graph before writing anything.
-func setupPlanID(seats []SetupSeat) string {
-	type key struct {
-		Role, Member, Source, Action string
-		Level                        int
-	}
-	keys := make([]key, len(seats))
-	for i, s := range seats {
-		k := key{Role: s.Role, Member: s.Member, Source: s.Source, Action: s.Action}
-		if s.Level != nil {
-			k.Level = *s.Level
-		}
-		keys[i] = k
-	}
-	data, _ := json.Marshal(keys)
+// setupPlanID binds the complete preview and any state on which it depends.
+func setupPlanID(value any) string {
+	data, _ := json.Marshal(value)
 	sum := sha256.Sum256(data)
-	return "plan-" + fmt.Sprintf("%x", sum[:8])
+	return "plan-" + fmt.Sprintf("%x", sum[:16])
+}
+
+func bindSetupPlan(rec *SetupRecord, r roster) {
+	roles := map[string]Role{}
+	for _, label := range setupRoleOrder {
+		if role, ok := r.Roles[label]; ok {
+			roles[label] = role
+		}
+	}
+	rec.PlanID = ""
+	rec.PlanID = setupPlanID(struct {
+		Record    SetupRecord
+		Roles     map[string]Role
+		Assistant string
+		Holds     []assistantHold
+	}{*rec, roles, r.Assistant, r.Holds})
 }
 
 // PreviewSetup computes the read-only team setup proposal. It never writes.
 func PreviewSetup() (SetupRecord, error) {
-	g, err := loadGraph(time.Now())
+	path, err := storePath()
 	if err != nil {
 		return SetupRecord{}, err
 	}
-	return buildSetupProposal(g, setupFleetCatalog())
+	now := time.Now()
+	r, err := load(path)
+	if err != nil {
+		return SetupRecord{}, err
+	}
+	r.refresh(now)
+	g, err := setupGraph(r, now)
+	if err != nil {
+		return SetupRecord{}, err
+	}
+	rec, err := buildSetupProposal(g, setupFleetCatalog())
+	if err == nil {
+		bindSetupPlan(&rec, r)
+	}
+	return rec, err
 }

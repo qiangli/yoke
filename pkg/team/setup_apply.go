@@ -28,6 +28,8 @@ type SetupUndoRecord struct {
 	AssistantTouched bool            `json:"assistant_touched,omitempty"`
 	AssistantBefore  string          `json:"assistant_before,omitempty"`
 	AssistantAfter   string          `json:"assistant_after,omitempty"`
+	Result           *SetupRecord    `json:"result,omitempty"`
+	AfterAssistant   string          `json:"after_assistant,omitempty"`
 	Used             bool            `json:"used,omitempty"`
 }
 
@@ -38,29 +40,23 @@ func newSetupUndoID(now time.Time) string {
 	return fmt.Sprintf("setup-%s-%d", strconv.FormatInt(now.UnixNano(), 36), setupUndoSeq)
 }
 
-// proposalMatchesCurrent reports whether the proposal's seats are already
-// exactly the live state, so a repeated or identical apply does nothing.
-func proposalMatchesCurrent(rec SetupRecord, current map[string]Role, existed map[string]bool, assistant string) bool {
-	for _, s := range rec.Seats {
-		switch s.Role {
-		case "supervisor", "manager", "builder":
-			if s.Action != ActionApply {
-				continue
-			}
-			rl, ok := existed[s.Role], current[s.Role]
-			if !rl {
-				return false
-			}
-			if ok.Holder != s.Member || ok.ReportsTo != setupParent[s.Role] {
-				return false
-			}
-		case "assistant":
-			if s.Action == ActionApply && assistant != s.Member {
-				return false
-			}
+// completedSetupMatches only accepts a saved, unused result whose exact
+// affected state and recomputed proposal still match the original approval.
+func completedSetupMatches(r roster, u SetupUndoRecord, rec SetupRecord) bool {
+	if u.Used || u.Result == nil || len(r.Holds) != 0 || r.Assistant != u.AfterAssistant {
+		return false
+	}
+	for _, label := range setupRoleOrder {
+		live, ok := r.Roles[label]
+		after, expected := u.After[label]
+		if ok != expected || (ok && !reflect.DeepEqual(live, after)) {
+			return false
 		}
 	}
-	return true
+	original := *u.Result
+	original.PlanID, original.Status, original.UndoID = "", StatusPreview, ""
+	rec.PlanID = ""
+	return reflect.DeepEqual(original, rec)
 }
 
 // setupSave is replaceable by tests to exercise failed commits.
@@ -139,6 +135,15 @@ func ApplySetup(actor caller, planID string) (SetupRecord, error) {
 	if err != nil {
 		return SetupRecord{}, err
 	}
+	for i := len(r.SetupUndo) - 1; i >= 0; i-- {
+		u := r.SetupUndo[i]
+		if u.PlanID == planID && completedSetupMatches(r, u, rec) {
+			result := *u.Result
+			result.Status, result.UndoID = StatusUnchanged, ""
+			return result, nil
+		}
+	}
+	bindSetupPlan(&rec, r)
 	if rec.PlanID != planID {
 		return SetupRecord{}, refuse("bashy team setup", "plan %s is stale (current proposal is %s); re-run `bashy team setup` and approve the new preview", planID, rec.PlanID)
 	}
@@ -146,14 +151,6 @@ func ApplySetup(actor caller, planID string) (SetupRecord, error) {
 		if seat.Role == "assistant" && seat.Action == ActionApply && len(r.Holds) != 0 {
 			return SetupRecord{}, refuse("bashy team show", "assistant has an active hold")
 		}
-	}
-	existed := map[string]bool{}
-	for k := range r.Roles {
-		existed[k] = true
-	}
-	if proposalMatchesCurrent(rec, r.Roles, existed, r.Assistant) {
-		rec.Status = StatusUnchanged
-		return rec, nil
 	}
 	undo := SetupUndoRecord{ID: newSetupUndoID(now), At: now.UTC(), Actor: actor.name, PlanID: planID, Existed: map[string]bool{}, Before: map[string]Role{}, After: map[string]Role{}}
 	for _, s := range rec.Seats {
@@ -199,6 +196,14 @@ func ApplySetup(actor caller, planID string) (SetupRecord, error) {
 		}
 		undo.After[s.Role] = r.Roles[s.Role]
 	}
+	for _, label := range setupRoleOrder {
+		if role, ok := r.Roles[label]; ok {
+			undo.After[label] = role
+		}
+	}
+	undo.AfterAssistant = r.Assistant
+	saved := rec
+	undo.Result = &saved
 	r.SetupUndo = append(r.SetupUndo, undo)
 	r.LastChange = &teamChange{Verb: "setup", Author: actor.name, Channel: actor.channel}
 	if err := setupSave(path, r); err != nil {

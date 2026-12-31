@@ -19,6 +19,17 @@ func newSetupCmd(jsonOut *bool) *cobra.Command {
 		Short: "Preview or apply a proposed chain of command for this computer",
 		Args:  argsExactly(0),
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			flags := cmd.Flags()
+			undoSet, benchmarkSet, boardSet, planSet := flags.Changed("undo"), flags.Changed("benchmark"), flags.Changed("leaderboard"), flags.Changed("plan-id")
+			modes := 0
+			for _, set := range []bool{undoSet, benchmarkSet, boardSet} {
+				if set {
+					modes++
+				}
+			}
+			if modes > 1 || (boardSet && (apply || planSet)) || (undoSet && planSet) || (!apply && planSet) || (undoSet && undoID == "") || (benchmarkSet && benchmarkAgent == "") || (boardSet && leaderboardFile == "") {
+				return refuse("bashy team setup", "incompatible or empty setup flags")
+			}
 			var rec SetupRecord
 			var err error
 			switch {
@@ -84,8 +95,8 @@ func renderSetup(w io.Writer, rec SetupRecord) {
 	}
 	if rec.Cost != nil {
 		c := rec.Cost
-		fmt.Fprintf(w, "cost: tokens=%s (%s) money=%s (%s) duration=%s (%s)\n",
-			optInt64(c.Tokens), orNotKnown(c.TokensBasis), optFloat(c.Money), orNotKnown(c.MoneyBasis), orDash(c.Duration), orNotKnown(c.DurationBasis))
+		fmt.Fprintf(w, "cost: tokens=%s (%s) money=%s (%s) quota_percent=%s duration=%s (%s)\n",
+			optInt64(c.Tokens), orNotKnown(c.TokensBasis), optFloat(c.Money), orNotKnown(c.MoneyBasis), optFloat(c.QuotaPercent), orDash(c.Duration), orNotKnown(c.DurationBasis))
 	}
 	for _, e := range rec.Evidence {
 		if e.Kind == "board" {

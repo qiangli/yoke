@@ -69,11 +69,11 @@ func TestSetupApplyIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if preview.PlanID != rec.PlanID {
-		t.Fatalf("expected the same plan after applying it: %s vs %s", preview.PlanID, rec.PlanID)
+	if preview.PlanID == rec.PlanID {
+		t.Fatal("post-apply state must produce a different plan")
 	}
 	actor := caller{name: "test-owner", person: true}
-	again, err := ApplySetup(actor, preview.PlanID)
+	again, err := ApplySetup(actor, rec.PlanID)
 	if err != nil {
 		t.Fatalf("repeated apply: %v", err)
 	}
@@ -337,4 +337,85 @@ func setupFleetFixtureAddAgent(t *testing.T, name string) {
 	root := cat.Root()
 	writeFile(t, filepath.Join(root, "models", name+"-model.yaml"), fmt.Sprintf("name: %s-model\nkind: local\nband: 3\nband_source: %s\n", name, fleet.BandDeclared))
 	writeFile(t, filepath.Join(root, "agents", name+".yaml"), fmt.Sprintf("agents:\n  - name: %s\n    tool: fakecli\n    model: %s-model\n", name, name))
+}
+
+func TestSetupPlanRejectsChangedPriorRole(t *testing.T) {
+	path := fixture(t)
+	setupFleetFixture(t, []setupFleetAgent{{name: "solo", band: 3, bandSource: fleet.BandDeclared, active: true, bench: true}})
+	preview, err := PreviewSetup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Roles["builder"] = Role{Label: "builder", Scope: "host", ReportsTo: "steward", Holder: "former"}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(path, r); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+	if _, err := ApplySetup(caller{name: "owner", person: true}, preview.PlanID); err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("expected stale: %v", err)
+	}
+	if !sameOrAbsent(t, path, before) {
+		t.Fatal("stale apply wrote state")
+	}
+}
+
+func TestSetupRepeatRejectsChangedRoleProperties(t *testing.T) {
+	path, rec := applyFullFleet(t)
+	r, err := load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := r.Roles["builder"]
+	budget := int32(17)
+	role.Budget = &budget
+	r.Roles["builder"] = role
+	if err := save(path, r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySetup(caller{name: "owner", person: true}, rec.PlanID); err == nil {
+		t.Fatal("changed result accepted")
+	}
+}
+
+func TestSetupPlanBindsModel(t *testing.T) {
+	fixture(t)
+	setupFleetFixture(t, []setupFleetAgent{{name: "solo", band: 3, bandSource: fleet.BandDeclared, active: true, bench: true}})
+	preview, err := PreviewSetup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := setupFleetCatalog().Root()
+	writeFile(t, filepath.Join(root, "models", "changed-model.yaml"), "name: changed-model\nkind: local\nband: 3\nband_source: declared\n")
+	writeFile(t, filepath.Join(root, "agents", "solo.yaml"), "agents:\n  - name: solo\n    tool: fakecli\n    model: changed-model\n")
+	if _, err := ApplySetup(caller{name: "owner", person: true}, preview.PlanID); err == nil {
+		t.Fatal("changed binding accepted")
+	}
+}
+
+func TestSetupRejectsIncompatibleFlags(t *testing.T) {
+	fixture(t)
+	for _, args := range [][]string{
+		{"setup", "--undo", "x", "--benchmark", "a", "--apply"},
+		{"setup", "--benchmark", "a", "--leaderboard", "file"},
+		{"setup", "--leaderboard", "file", "--apply"},
+		{"setup", "--undo", "x", "--apply", "--plan-id", "p"},
+		{"setup", "--plan-id", "p"},
+	} {
+		for _, json := range []bool{false, true} {
+			a := append([]string{}, args...)
+			if json {
+				a = append(a, "--json")
+			}
+			if _, err := invoke(a...); err == nil || !strings.Contains(err.Error(), "incompatible") {
+				t.Fatalf("%v: %v", a, err)
+			}
+		}
+	}
 }

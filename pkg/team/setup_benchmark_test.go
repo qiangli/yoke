@@ -130,3 +130,36 @@ func TestSetupBenchmarkDeniesUnverifiedWithoutRunner(t *testing.T) {
 		t.Fatal("MCP request reached benchmark")
 	}
 }
+
+func TestSetupBenchmarkBindsCostPacksAndQueriesOnce(t *testing.T) {
+	fakeSetupPerson(t)
+	fixture(t)
+	setupFleetFixture(t, []setupFleetAgent{{name: "solo", band: 3, bandSource: "declared", active: true}})
+	oldC, oldCost, oldRun := CalibrationLookup, BenchmarkCostLookup, runBenchmarkCertify
+	t.Cleanup(func() { CalibrationLookup, BenchmarkCostLookup, runBenchmarkCertify = oldC, oldCost, oldRun })
+	calls, price, pack, ran := 0, int64(1), "steer", false
+	CalibrationLookup = func() ([]PackCalibration, string, error) {
+		calls++
+		return []PackCalibration{{Pack: pack, Calibrated: true}}, "test", nil
+	}
+	BenchmarkCostLookup = func(string, []string) (SetupCost, error) { return SetupCost{Tokens: &price}, nil }
+	runBenchmarkCertify = func(string, []string) error { ran = true; return nil }
+	preview, err := PreviewSetupBenchmark("solo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	price++
+	if _, err := ApplySetupBenchmark("solo", preview.PlanID); err == nil || ran {
+		t.Fatal("changed cost accepted")
+	}
+	price--
+	pack = "floor"
+	if _, err := ApplySetupBenchmark("solo", preview.PlanID); err == nil || ran {
+		t.Fatal("changed packs accepted")
+	}
+	pack = "steer"
+	calls = 0
+	if _, err := ApplySetupBenchmark("solo", preview.PlanID); err != nil || !ran || calls != 1 {
+		t.Fatalf("apply: %v, ran %v, lookups %d", err, ran, calls)
+	}
+}
