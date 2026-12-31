@@ -65,6 +65,9 @@ func boardEntities(v boardView) map[string]boardChange {
 		}
 		out[kind+":"+key] = boardChange{Kind: kind, Key: key, Op: "upsert", SprintID: sprintID, Value: raw}
 	}
+	if v.PageCounts != nil {
+		put("counts", "page", 0, v.PageCounts)
+	}
 	for _, sp := range v.Sprints {
 		put("sprint", strconv.FormatInt(sp.ID, 10), sp.ID, sp)
 	}

@@ -61,6 +61,15 @@ func sessionRole(b *Board, name string) (string, int64) {
 	if name == "" {
 		return "", 0
 	}
+	// A live seat outranks a historical handoff, regardless of card order.
+	for _, s := range slices.Backward(b.Sprints) {
+		if s.ManagerStatus != "live" || strings.EqualFold(s.LeaseHolder, s.Reviewer) {
+			continue
+		}
+		if strings.EqualFold(name, s.LeaseHolder) || s.leaseInstance != "" && strings.EqualFold(strings.TrimPrefix(name, "instance:"), s.leaseInstance) {
+			return "manager", s.ID
+		}
+	}
 	// The board source lists sprints oldest first. Prefer a current seat
 	// over a story claim when a manager is also doing the work.
 	for _, s := range slices.Backward(b.Sprints) {
@@ -68,16 +77,20 @@ func sessionRole(b *Board, name string) (string, int64) {
 			continue
 		}
 		r := routeFor(s)
-		if s.leaseInstance != "" && strings.EqualFold(strings.TrimPrefix(name, "instance:"), s.leaseInstance) {
+		if !s.LeaseStale && s.leaseInstance != "" && strings.EqualFold(strings.TrimPrefix(name, "instance:"), s.leaseInstance) {
 			if strings.EqualFold(s.LeaseHolder, r.reviewer) {
 				return "reviewer", s.ID
 			}
 			return "manager", s.ID
 		}
+		// An explicit handoff identifies the intended recipient. A saved
+		// owner alone is never evidence of a current assignment.
+		assigned := s.ManagerStatus == "" || s.LeaseHolder != "" && !s.LeaseStale
+		pending := r.stage == "handed off" && r.manager != s.Manager
 		switch {
 		case strings.EqualFold(name, r.reviewer) && strings.EqualFold(name, s.LeaseHolder):
 			return "reviewer", s.ID
-		case strings.EqualFold(name, r.manager):
+		case strings.EqualFold(name, r.manager) && (assigned || pending):
 			return "manager", s.ID
 		case strings.EqualFold(name, r.supervisor):
 			return "supervisor", s.ID

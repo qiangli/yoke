@@ -29,6 +29,7 @@ type Options struct {
 }
 
 type Board struct {
+	PageCounts *team.StatusCounts `json:"-"`
 	// BashyHidden: HideBashy left at least one sprint out.
 	BashyHidden   bool `json:"-"`
 	dashboard     dashboardInputs
@@ -236,15 +237,16 @@ type LinkRef struct {
 }
 
 type Sprint struct {
-	ManagerLabel string      `json:"manager_label,omitempty"`
-	ManagerBadge *team.Badge `json:"manager_badge,omitempty"`
-	UUID         string      `json:"uuid,omitempty"`
-	ID           int64       `json:"id"`
-	Title        string      `json:"title"`
-	Epic         string      `json:"epic,omitempty"`
-	Column       string      `json:"column"`
-	Continuity   string      `json:"continuity,omitempty"`
-	Conductor    string      `json:"conductor,omitempty"`
+	ManagerStatus string      `json:"manager_status,omitempty"`
+	ManagerLabel  string      `json:"manager_label,omitempty"`
+	ManagerBadge  *team.Badge `json:"manager_badge,omitempty"`
+	UUID          string      `json:"uuid,omitempty"`
+	ID            int64       `json:"id"`
+	Title         string      `json:"title"`
+	Epic          string      `json:"epic,omitempty"`
+	Column        string      `json:"column"`
+	Continuity    string      `json:"continuity,omitempty"`
+	Conductor     string      `json:"conductor,omitempty"`
 	// Manager is the durable project-manager identity. Conductor is the live
 	// lease holder; during a pause the manager remains the right 1:1 chat even
 	// though no process currently holds the lease.

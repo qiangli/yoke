@@ -94,13 +94,13 @@
         buttons.delete(id);
         button.row = row;
         button.setAttribute('aria-expanded', String(this.selected?.id === id));
-        button.querySelector('strong').textContent = id;
+        button.querySelector('strong').textContent = row.display_name || id;
         button.querySelector('small').textContent = row.badge ? row.badge.about || '' : [row.tool, row.model].filter(Boolean).join(' · ');
         button.querySelector('.ba-badge').replaceChildren(...row.badge ? [window.bashyBoard.agentBadge(row.badge, {still:true})] : []);
         button.querySelector('.ba-role').textContent = [row.role, +row.sprint > 0 && '#'+row.sprint].filter(Boolean).join(' · ');
         const task = button.querySelector('.ba-task');
         task.textContent = task.title = row.task || row.mode;
-        button.querySelector('b').textContent = [row.state, row.state === "stalled" && window.bashyBoard.dur(+row.age_seconds), row.reach].filter(Boolean).join(' · ');
+        button.querySelector('b').textContent = [row.activity || row.state, row.activity && row.state === 'stalled' && 'stalled', row.state === "stalled" && window.bashyBoard.dur(+row.age_seconds), row.reach].filter(Boolean).join(' · ');
         button.querySelector('code').textContent = this.paused.has(id) ? 'bashy weave resume --run '+runNumber(row) : 'bashy chat attach '+id;
       }
       for (const button of buttons.values()) button.remove();

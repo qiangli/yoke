@@ -15,7 +15,7 @@ var PendingActivity func(time.Time) map[string]string
 const QuietFor = 10 * time.Minute
 
 func ActivityRank(state string) int {
-	return slices.Index([]string{"waiting_owner", "quiet", "working", "waiting_member", "stopped", "free", "unknown"}, state)
+	return slices.Index([]string{"waiting_owner", "quiet", "working", "waiting_member", "stopped", "idle", "free", "unknown"}, state)
 }
 func (m Member) Working() bool { return m.State == "leased" || m.State == "live" }
 func WindowKey(c room.Card) string {
@@ -78,6 +78,10 @@ func (m *Member) applyActivity(c room.Card, waits map[string]string, now time.Ti
 			}
 		}
 	}
+	// A live control channel by itself is presence, not a task.
+	if m.Activity == "working" && m.State == "live" && c.ID != "" && c.Mode != "oneshot" && c.Mode != "weave" && c.Mode != "external" && m.Task == "" && m.Todo == "" && c.AssignmentStart.IsZero() && m.LastOutput.IsZero() {
+		m.Activity = "idle"
+	}
 	for _, key := range []string{m.Session, m.Name, m.Nick} {
 		if key == "" || !m.Working() {
 			continue
@@ -86,7 +90,7 @@ func (m *Member) applyActivity(c room.Card, waits map[string]string, now time.Ti
 		case "waiting_owner":
 			m.Activity = "waiting_owner"
 		case "waiting_member":
-			if m.Activity == "working" {
+			if m.Activity == "working" || m.Activity == "idle" {
 				m.Activity = "waiting_member"
 			}
 		}
