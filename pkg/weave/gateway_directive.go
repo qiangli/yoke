@@ -1328,19 +1328,20 @@ func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir st
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = workdir
+	var offer *bus.GatewayRecordOffer
 	if d.Verb == "delegate" {
 		cmd.Env = chat.DelegateWorkerEnv(delegateTool, append(os.Environ(), launchEnv...))
 	} else {
 		cmd.Env = os.Environ()
-		// Plain pulls have no caller stdin. Give only the gate this display
-		// record, separate from both the caller flag and the approved argv.
+		// Give only the gate this display record, on a socket the gate checks
+		// back at this process, separate from the caller flag and the argv.
+		// No socket (Windows): no record, and the verb reads assistant.
 		if gatewayPlainRun(d) && d.record.Owner != "" && argvForRecord(d.Args.Argv) {
 			d.record.Client = strings.TrimSpace(d.record.Client)
 			if len(d.record.Client) > 40 {
 				d.record.Client = ""
 			}
-			data, _ := json.Marshal(d.record)
-			cmd.Stdin = bytes.NewReader(data)
+			offer, _ = bus.OfferGatewayRecord(cmd, d.record)
 		}
 		// Apply the same contact policy when a gateway run uses a CLI route.
 		switch d.Args.Argv[0] {
@@ -1351,7 +1352,10 @@ func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir st
 			cmd.Env = append(cmd.Env, shapestate.ClientEnv+"="+client)
 		}
 	}
-	out, err := cmd.CombinedOutput()
+	var combined bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &combined, &combined
+	err := offer.Run(cmd)
+	out := combined.Bytes()
 	if err == nil {
 		return string(out), 0, verified
 	}

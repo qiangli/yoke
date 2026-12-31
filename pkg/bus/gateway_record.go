@@ -106,7 +106,7 @@ func (r GatewayRecord) Identity() *principal.Identity {
 // reads a private descriptor from its server.
 func DirectMCPParent() bool {
 	exe, args := processCommand(os.Getppid())
-	if len(args) < 3 || args[1] != "mcp" || args[2] != "serve" || exe == "" {
+	if len(args) < 3 || args[1] != "mcp" || args[2] != "serve" || exe == "" || shellInvoked(args) {
 		return false
 	}
 	self, err := os.Executable()
@@ -122,7 +122,7 @@ func DirectMCPParent() bool {
 func DirectGatewayRunParent() bool {
 	exe, args := processCommand(os.Getppid())
 	self, err := os.Executable()
-	return err == nil && sameGatewayFile(exe, self) && len(args) >= 3 && args[1] == "gateway" && args[2] == "run"
+	return err == nil && sameGatewayFile(exe, self) && len(args) >= 3 && args[1] == "gateway" && args[2] == "run" && !shellInvoked(args)
 }
 
 // DirectConductorParent accepts the installed sibling outpost, or this
@@ -130,7 +130,7 @@ func DirectGatewayRunParent() bool {
 func DirectConductorParent() bool {
 	exe, args := processCommand(os.Getppid())
 	self, err := os.Executable()
-	if err != nil {
+	if err != nil || shellInvoked(args) {
 		return false
 	}
 	return sameGatewayFile(exe, filepath.Join(filepath.Dir(self), "outpost")) ||

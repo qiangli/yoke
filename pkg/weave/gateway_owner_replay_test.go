@@ -10,7 +10,32 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/qiangli/yoke/pkg/bus"
 )
+
+const recordEcho = "TEST_GATEWAY_RECORD_ECHO"
+
+// recordEchoBashy stands in for the gate: it prints the record it proves at
+// its parent (the conductor under test), or nothing.
+func recordEchoBashy(t *testing.T, dir string) {
+	t.Helper()
+	script := "#!/bin/sh\n" + recordEcho + "=1 exec '" + os.Args[0] + "' -test.run='^TestGatewayRecordEchoChild$'\n"
+	if err := os.WriteFile(filepath.Join(dir, "bashy"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGatewayRecordEchoChild(t *testing.T) {
+	if os.Getenv(recordEcho) == "" {
+		t.Skip("child half of recordEchoBashy")
+	}
+	if os.Getenv(bus.GatewayRecordFDEnv) == "3" {
+		if r, ok := bus.ProveGatewayParent(os.NewFile(3, "record"), true); ok {
+			_ = json.NewEncoder(os.Stdout).Encode(r)
+		}
+	}
+	os.Exit(0)
+}
 
 // A task file in the outbox is local data any program of the user can write.
 // Replaying its owed acknowledgement must not name the owner unless the hub
@@ -25,9 +50,7 @@ func TestGatewayReplayedTaskFileNeedsHubEvent(t *testing.T) {
 	t.Setenv("BASHY_HOME", t.TempDir())
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
-	if err := os.WriteFile(filepath.Join(bin, "bashy"), []byte("#!/bin/sh\n/bin/cat\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	recordEchoBashy(t, bin)
 	const owner = "owner@example.test"
 	for _, tc := range []struct {
 		name       string

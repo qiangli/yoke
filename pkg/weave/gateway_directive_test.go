@@ -1115,9 +1115,7 @@ func TestGatewayPullRecord(t *testing.T) {
 	isolateGateway(t)
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
-	if err := os.WriteFile(filepath.Join(dir, "bashy"), []byte("#!/bin/sh\n/bin/cat\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	recordEchoBashy(t, dir)
 	const owner = "owner@example.test"
 	for _, tc := range []struct {
 		key                      string
