@@ -253,7 +253,13 @@ func missing() ([]teamrun.Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	return st.Restore(lost, running), nil
+	back := st.Restore(lost, running)
+	for _, l := range lost {
+		if slices.ContainsFunc(running, l.Runs) {
+			teamrun.Forget(l) // someone opened it again
+		}
+	}
+	return back, nil
 }
 
 // restore brings the missing agents back, each one once.
@@ -270,7 +276,10 @@ func restore(cmd *cobra.Command) error {
 	var failed error
 	for _, a := range agents {
 		how, err := bringBack(a)
-		if err != nil {
+		var left leftToOwner
+		if errors.As(err, &left) {
+			a.Why = string(left)
+		} else if err != nil {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", a.Name, err))
 			how = ""
 		} else {

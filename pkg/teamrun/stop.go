@@ -16,6 +16,8 @@ const (
 	DefaultLimit = 10 * time.Minute
 	DefaultMax   = 30 * time.Minute
 	NowLimit     = 3 * time.Minute
+
+	settle = 10 * time.Second // from passing the door to being listed
 )
 
 // Ops reaches the real sessions.
@@ -62,7 +64,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 		o.Limit, o.Max = NowLimit, NowLimit
 	}
 	began := o.Clock()
-	var previous State
+	var previous, waiting State
 	// Close the door before looking who is inside: an agent that starts in
 	// between would be missed.
 	st, err := Update(func(s *State) error {
@@ -70,7 +72,14 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 			return fmt.Errorf("the agents are already %s; see: bashy team status", s.State)
 		}
 		previous = *s
-		*s = State{State: Stopping, By: o.By, Words: o.Words, Kept: o.Kept, Now: o.Now, Began: began, Max: began.Add(o.Max), Driver: os.Getpid()}
+		previous.Agents = slices.Clone(s.Agents)
+		// Whom an earlier stop ended and nobody brought back yet stays on the list.
+		waiting = *s
+		if s.State == Stopping {
+			waiting.endCutOff()
+		}
+		waiting.Agents = waiting.Back()
+		*s = State{Agents: waiting.Agents, State: Stopping, By: o.By, Words: o.Words, Kept: o.Kept, Now: o.Now, Began: began, Max: began.Add(o.Max), Driver: os.Getpid()}
 		s.DriverStart, _ = room.PIDStart(s.Driver)
 		return nil
 	})
@@ -82,27 +91,19 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 		_, undo := Update(func(s *State) error { *s = previous; return nil })
 		return previous, errors.Join(fmt.Errorf("nothing was ended: cannot list the agents: %w", err), undo)
 	}
-	// Whom an earlier stop ended and nobody brought back yet stays on the list.
-	waiting := previous
-	waiting.Agents = slices.Clone(previous.Agents)
-	if previous.State == Stopping {
-		waiting.endCutOff()
-	}
-	waiting.Agents = slices.DeleteFunc(waiting.Back(), func(w Agent) bool { return slices.ContainsFunc(agents, w.same) })
 
 	var asking sync.WaitGroup
 	defer asking.Wait()
-	add := func(agents, before []Agent) error {
+	add := func(agents []Agent) error {
 		first := 0
 		st, err = Update(func(s *State) error {
 			if s.State != Stopping || !s.Began.Equal(began) {
 				return ErrCancelled
 			}
-			s.Agents = append(s.Agents, before...)
 			first = len(s.Agents)
 			for _, a := range agents {
 				a.State, a.Until = Asked, o.Clock().Add(o.Limit)
-				if a.Rank == Steward {
+				if a.Rank == Steward || a.Until.After(s.Max) {
 					a.Until = s.Max // it is asked by its own stop, when its turn comes
 				}
 				s.Agents = append(s.Agents, a)
@@ -124,7 +125,16 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 		}
 		return nil
 	}
-	if err := add(agents, waiting.Agents); err != nil {
+	if _, err := Update(func(s *State) error {
+		if !s.Began.Equal(began) {
+			return ErrCancelled
+		}
+		s.Agents = slices.DeleteFunc(s.Agents, func(w Agent) bool { return slices.ContainsFunc(agents, w.Runs) })
+		return nil
+	}); err != nil {
+		return st, err
+	}
+	if err := add(agents); err != nil {
 		return st, err
 	}
 	for {
@@ -178,6 +188,10 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 		}
 		if !left {
 			// One that was starting when the door closed shows up only now.
+			if o.Clock().Sub(began) < settle {
+				o.Sleep(time.Second)
+				continue
+			}
 			late, err := list()
 			if err != nil {
 				o.Say("could not look for agents that were just starting: " + err.Error())
@@ -188,7 +202,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 			if len(late) == 0 {
 				break
 			}
-			if err := add(late, nil); err != nil {
+			if err := add(late); err != nil {
 				return st, err
 			}
 			continue
@@ -373,9 +387,12 @@ func (s State) Restore(lost, running []Agent) []Agent {
 		}
 	}
 	return slices.DeleteFunc(all.Back(), func(a Agent) bool {
-		return slices.ContainsFunc(running, func(r Agent) bool { return !r.Empty && r.Rank != Worker && a.same(r) })
+		return slices.ContainsFunc(running, func(r Agent) bool { return a.Runs(r) })
 	})
 }
+
+// Runs: r is this agent, at work.
+func (a Agent) Runs(r Agent) bool { return !r.Empty && r.Rank != Worker && a.same(r) }
 
 // same: one lasting agent. A tool the person opened without a name is told
 // apart by its conversation.

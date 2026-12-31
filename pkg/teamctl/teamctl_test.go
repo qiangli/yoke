@@ -171,8 +171,47 @@ func TestSessionHostIsNeverTheAgent(t *testing.T) {
 func TestNameOfAnotherSession(t *testing.T) {
 	private(t)
 	join(t, room.Card{ID: "a", Mode: "foreman", CtlSock: "none"})
-	if _, err := card(teamrun.Agent{ID: "a", PID: os.Getpid(), Start: "an earlier process"}); err == nil {
+	if _, err := card(teamrun.Agent{ID: "a", Session: "1 an earlier process"}); err == nil {
 		t.Fatal("a new session got what was meant for the old one")
+	}
+}
+
+func TestLimitsStayWithTheAgent(t *testing.T) {
+	private(t)
+	join(t, room.Card{ID: "limited", Nick: "limited", Mode: "interactive", CtlSock: "none"})
+	join(t, room.Card{ID: "unknown", Nick: "unknown", Mode: "interactive", CtlSock: "none"})
+	join(t, room.Card{ID: "free", Nick: "free", Mode: "interactive", CtlSock: "none"})
+	for id, gated := range map[string]bool{"limited": true, "free": false} {
+		if _, err := teamrun.Track(teamrun.Agent{ID: id, Name: id, Kind: "interactive", PID: os.Getpid(), Gated: gated}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := sessions(bus.ProvenCaller{}, time.Now())
+	if err != nil || len(got) != 3 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for _, a := range got {
+		if a.Gated != (a.ID != "free") {
+			t.Errorf("%s: gated %v", a.ID, a.Gated)
+		}
+	}
+	// It stays on the list until somebody opened it.
+	if _, err := teamrun.Update(func(s *teamrun.State) error {
+		s.State = teamrun.Stopped
+		s.Agents = []teamrun.Agent{{ID: "gone", Name: "gone", Kind: "interactive", Gated: true, State: teamrun.Ended}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{}
+	cmd.SetOut(new(strings.Builder))
+	for range 2 {
+		if err := start(cmd); err != nil {
+			t.Fatal(err)
+		}
+		if back, err := missing(); err != nil || len(back) != 1 || back[0].Name != "gone" {
+			t.Fatalf("%+v %v", back, err)
+		}
 	}
 }
 
@@ -253,7 +292,8 @@ func TestStartGivesBackNoMoreRights(t *testing.T) {
 		t.Errorf("%v / %s", err, got)
 	}
 	got, a.Unsafe, a.Gated = "", false, true
-	if how, err := bringBack(a); err != nil || got != "" || !strings.Contains(how, "left to the owner") {
+	var left leftToOwner
+	if how, err := bringBack(a); !errors.As(err, &left) || got != "" || how != "" {
 		t.Errorf("an agent with limits came back without them: %s / %v / %s", how, err, got)
 	}
 }

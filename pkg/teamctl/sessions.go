@@ -69,7 +69,8 @@ func sessions(self bus.ProvenCaller, now time.Time) ([]teamrun.Agent, error) {
 			}
 			continue
 		}
-		a := teamrun.Agent{ID: c.ID, Name: c.Nick, Kind: c.Mode, Tool: c.Tool, Binding: c.Binding, Task: c.Task, Cwd: c.Cwd, Log: c.LogPath, PID: c.PID, Start: c.HolderStart}
+		a := teamrun.Agent{ID: c.ID, Name: c.Nick, Kind: c.Mode, Tool: c.Tool, Binding: c.Binding, Task: c.Task, Cwd: c.Cwd, Log: c.LogPath, PID: c.PID, Start: c.HolderStart, Session: sessionOf(c)}
+		a.Gated = c.Mode == "interactive" // unless its record says that it asked nobody
 		if a.Name == "" {
 			a.Name = c.ID
 		}
@@ -94,7 +95,7 @@ func sessions(self bus.ProvenCaller, now time.Time) ([]teamrun.Agent, error) {
 		}
 		for _, t := range tracked {
 			if t.ID == c.ID && (t.PID == c.PID) {
-				a.Conversation, a.Unsafe, a.Sandbox, a.Roots = t.Conversation, t.Unsafe, t.Sandbox, t.Roots
+				a.Conversation, a.Unsafe, a.Gated, a.Sandbox, a.Roots = t.Conversation, t.Unsafe, t.Gated, t.Sandbox, t.Roots
 			}
 		}
 		held := roles(c.ID, c.Nick, c.Member, c.Instance)
@@ -151,15 +152,15 @@ func cardOf(id string) (room.Card, error) {
 	return room.Card{}, fmt.Errorf("%s has left", id)
 }
 
+// sessionOf tells one session from a later one with the same name.
+func sessionOf(c room.Card) string { return fmt.Sprintf("%d %s", c.PID, c.HolderStart) }
+
 // card is the live session of exactly this agent. Its name can belong to a
 // new session by now, which must get neither its messages nor its end.
 func card(a teamrun.Agent) (room.Card, error) {
 	c, err := cardOf(a.ID)
-	if err != nil || a.PID <= 0 {
+	if err != nil || sessionOf(c) == a.Session {
 		return c, err
-	}
-	if c.PID == a.PID && c.HolderStart == a.Start || c.HarnessPID == a.PID && c.HarnessStart == a.Start {
-		return c, nil
 	}
 	return room.Card{}, fmt.Errorf("%s has left; another session has its name now", a.ID)
 }
@@ -222,7 +223,10 @@ func (l live) Exit(a teamrun.Agent) (string, error) {
 	for end := time.Now().Add(exitWait); l.Alive(a) && time.Now().Before(end); {
 		time.Sleep(200 * time.Millisecond)
 	}
-	return conversationIn(a.Tool, a.Log, before), err
+	if err != nil {
+		return "", err // it may not have left, so nothing it printed is its farewell
+	}
+	return conversationIn(a.Tool, a.Log, before), nil
 }
 
 // Tools name the conversation when they leave: "claude --resume ID", "codex resume ID".

@@ -19,6 +19,11 @@ import (
 
 const waitGoal = "This session is being restored. Do nothing and answer only: waiting. The next message tells you what to do."
 
+// leftToOwner: not started and no failure; the agent stays on the list.
+type leftToOwner string
+
+func (l leftToOwner) Error() string { return string(l) }
+
 // bringBack starts one agent and puts its old conversation into the new
 // session. Without a conversation it goes on from its note.
 func bringBack(a teamrun.Agent) (string, error) {
@@ -28,7 +33,7 @@ func bringBack(a teamrun.Agent) (string, error) {
 		if a.Conversation != "" {
 			where = ", conversation " + a.Conversation
 		}
-		return fmt.Sprintf("left to the owner: it had limits that need a person at the terminal; open it with: bashy chat -i --agent %s (folder %s%s)", a.Name, a.Cwd, where), nil
+		return "", leftToOwner(fmt.Sprintf("left to the owner: it had limits that need a person at the terminal; open it with: bashy chat -i --agent %s (folder %s%s)", a.Name, a.Cwd, where))
 	}
 	first := waitGoal
 	if a.Conversation == "" {
@@ -140,7 +145,8 @@ var newCard = func(a teamrun.Agent, out string) (room.Card, error) {
 			pid = st.ServePID
 		}
 		for _, c := range cards {
-			if c.CtlSock != "" && (pid != 0 && c.PID == pid || a.Kind == "steward" && c.Mode == "steward") {
+			// The card is there before the program: it names the program once it runs.
+			if c.CtlSock != "" && (c.HarnessPID > 0 || c.Events) && (pid != 0 && c.PID == pid || a.Kind == "steward" && c.Mode == "steward") {
 				return c, nil
 			}
 		}

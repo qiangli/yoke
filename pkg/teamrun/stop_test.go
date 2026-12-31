@@ -278,6 +278,25 @@ func TestStopFindsWhoWasJustStarting(t *testing.T) {
 	}
 }
 
+func TestStopThatCannotListKeepsWhoWaits(t *testing.T) {
+	c := newComputer(t)
+	if _, err := Update(func(s *State) error {
+		s.State, s.Agents = Running, []Agent{{ID: "left", Name: "left", Kind: "foreman", State: Ended}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Stop(context.Background(), c, func() ([]Agent, error) {
+		if st, err := Load(); err != nil || len(st.Back()) != 1 {
+			t.Errorf("a crash now would lose the list: %+v %v", st, err)
+		}
+		return nil, fmt.Errorf("no list")
+	}, Options{})
+	if st, lerr := Load(); err == nil || lerr != nil || len(st.Back()) != 1 {
+		t.Fatalf("%+v %v", st, lerr)
+	}
+}
+
 func TestStopKeepsWhoStillWaits(t *testing.T) {
 	c := newComputer(t)
 	if _, err := Update(func(s *State) error {
@@ -287,7 +306,7 @@ func TestStopKeepsWhoStillWaits(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	st, err := c.run(t, Options{}, Agent{ID: "a", Name: "a", Kind: "foreman"})
+	st, err := c.run(t, Options{}, Agent{ID: "a", Name: "a", Kind: "foreman", Rank: Manager})
 	if err != nil || len(st.Agents) != 2 || find(st, "left").Conversation != "c" || c.gone["left"] != "" {
 		t.Fatalf("%+v %v", st, err)
 	}

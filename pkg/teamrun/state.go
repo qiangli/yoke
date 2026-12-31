@@ -58,7 +58,8 @@ type Agent struct {
 	Foreman      string `json:"foreman,omitempty"`
 	Log          string `json:"log,omitempty"`
 	PID          int    `json:"pid"`
-	Start        string `json:"start,omitempty"` // the process's start time: the pid alone can be another process later
+	Session      string `json:"session,omitempty"` // the live session itself: a name can be taken again
+	Start        string `json:"start,omitempty"`   // the process's start time: the pid alone can be another process later
 	Conversation string `json:"conversation,omitempty"`
 	Note         string `json:"note,omitempty"`
 	// What the session was allowed; a start gives it back, never more.

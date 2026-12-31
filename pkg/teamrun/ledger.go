@@ -91,10 +91,6 @@ func NoteConversation(getenv func(string) string) {
 	if !ok || !validKey(key) {
 		return
 	}
-	id := Conversation(tool, getenv)
-	if id == "" || len(id) > 128 {
-		return
-	}
 	dir, err := ledgerDir()
 	if err != nil {
 		return
@@ -106,6 +102,10 @@ func NoteConversation(getenv func(string) string) {
 	}
 	if time.Since(st.ModTime()) > time.Hour {
 		_ = os.Chtimes(file, time.Now(), time.Now()) // a sign of life
+	}
+	id := Conversation(tool, getenv)
+	if id == "" || len(id) > 128 {
+		return
 	}
 	path := filepath.Join(dir, key+".conversation")
 	if old, err := os.ReadFile(path); err == nil && string(old) == id {
@@ -179,6 +179,9 @@ func Lost(now time.Time) ([]Agent, error) {
 	var out []Agent
 	for _, a := range all {
 		if start, ok := room.PIDStart(a.PID); room.PidAlive(a.PID) && ok && start == a.Start {
+			if dir, err := ledgerDir(); err == nil {
+				_ = os.Chtimes(filepath.Join(dir, ledgerKey(a)+".json"), now, now)
+			}
 			continue
 		}
 		if now.Sub(a.seen) > lostFor {
