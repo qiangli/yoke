@@ -35,6 +35,7 @@ func hostSelecting(kind PermissionOptionKind) PermissionAsker {
 
 func TestRelayApprovalHostAllowOnceIsSingleUse(t *testing.T) {
 	isolateQueue(t)
+	t.Setenv(ask.PersonProofEnv, "none") // no terminal here
 	argv := []string{"rm", "-rf", "build"}
 	r := raiseConfirm(t, "card-1", argv...)
 	d, ok := RelayApproval(context.Background(), r, hostSelecting(PermissionAllowOnce))
@@ -51,6 +52,7 @@ func TestRelayApprovalHostAllowOnceIsSingleUse(t *testing.T) {
 
 func TestRelayApprovalHostRejectReplaysAsDeny(t *testing.T) {
 	isolateQueue(t)
+	t.Setenv(ask.PersonProofEnv, "none") // no terminal here
 	argv := []string{"git", "push", "--force"}
 	r := raiseConfirm(t, "card-1", argv...)
 	d, ok := RelayApproval(context.Background(), r, hostSelecting(PermissionRejectOnce))
@@ -66,6 +68,7 @@ func TestRelayApprovalHostRejectReplaysAsDeny(t *testing.T) {
 
 func TestRelayApprovalUnofferedOptionIsDeny(t *testing.T) {
 	isolateQueue(t)
+	t.Setenv(ask.PersonProofEnv, "none") // no terminal here
 	r := raiseConfirm(t, "card-1", "deploy")
 	d, ok := RelayApproval(context.Background(), r, func(context.Context, PermissionRequest) (PermissionResponse, error) {
 		return PermissionResponse{OptionID: "made-up"}, nil

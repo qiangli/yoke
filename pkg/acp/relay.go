@@ -90,7 +90,7 @@ func RelayApproval(ctx context.Context, r ask.Request, host PermissionAsker) (as
 		return d, ok
 	}
 	d := relayDecision(req, resp)
-	if _, err := ask.Decide(r.ID, d, ask.DecideOpts{Via: ask.ViaACP}); err != nil && !errors.Is(err, ask.ErrDecided) {
+	if _, err := ask.Decide(r.ID, d, ask.DecideOpts{Via: ask.ViaACP, Caller: ask.Caller{Channel: "acp"}}); err != nil && !errors.Is(err, ask.ErrDecided) {
 		return ask.Decision{}, false
 	}
 	return ask.LoadDecision(r.ID)

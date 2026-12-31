@@ -48,6 +48,7 @@ func (f *fakePeerPairing) Revoke(channel, sender string) (int, error) {
 
 func setupDMFrontDoorEnv(t *testing.T) *fakePeerPairing {
 	t.Helper()
+	t.Setenv(ask.PersonProofEnv, "none") // no terminal here
 	t.Setenv("BASHY_MEET_DIR", t.TempDir())
 	t.Setenv(ask.DirEnv, t.TempDir())
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())

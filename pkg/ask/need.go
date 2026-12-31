@@ -505,17 +505,31 @@ var ErrNotYours = errors.New("approve: only the human this request is for, or th
 // recording a decision. Directors use it before spending a model call: an
 // unseated process or an agent below the request is refused by the same K2 rule
 // as Decide, rather than asking a model and failing only afterwards.
-func CanDecideNeed(r Request) error {
+// A pass of bashy's own names itself.
+func CanDecideNeed(r Request, duty ...string) error {
 	if !r.IsNeed() {
 		return errors.New("approve: only a typed needs request can be answered by the director")
 	}
-	return checkNeedDecider(r, &Decision{}, DecideOpts{})
+	var c Caller
+	if len(duty) > 0 {
+		c.Duty = duty[0]
+	}
+	return checkNeedDecider(r, &Decision{}, DecideOpts{Caller: c})
 }
 
 // Caller says who decides. Human is set by a front end that authenticated a
-// person (the board); otherwise the process environment decides.
+// person (the board). With none of these set, the calling process decides: an
+// agent answers as that agent, anyone else has to be the person at a terminal
+// (provePerson).
 type Caller struct {
 	Human string
+	// Channel names a way that checked the person itself before it called,
+	// without naming them here: a paired chat, an editor's dialog, a remote
+	// answer. It lifts the terminal proof and nothing else.
+	Channel string
+	// Duty names a pass of bashy's own (a timeout, the triage pass). It
+	// decides under that name, never as the person.
+	Duty string
 }
 
 // checkNeedDecider authorizes the person or a permitted agent and records
@@ -535,9 +549,22 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 		return nil
 	}
 	agent := callerAgent()
+	if agent == "" && opt.Caller.Duty != "" {
+		// A timeout only ever refuses; any other pass answers triage alone.
+		if refuses := opt.Caller.Duty == DutyTimeout && d.Verdict == VerdictDeny; !refuses && n.Kind != NeedTriage {
+			return fmt.Errorf("%w (%s, a pass of bashy's own, does not answer this kind)", ErrNotYours, opt.Caller.Duty)
+		}
+		d.By, d.OnBehalfOf = opt.Caller.Duty, n.Human
+		return nil
+	}
 	if agent == "" {
 		if !sameHuman(needHuman(), n.Human) {
 			return ErrNotYours
+		}
+		if opt.Caller.Channel == "" {
+			if err := provePerson(); err != nil {
+				return fmt.Errorf("%w: %w", ErrNotYours, err)
+			}
 		}
 		d.By = needHuman()
 		return nil
@@ -750,6 +777,9 @@ func SetDelegation(d Delegation) (Delegation, error) {
 		}
 		d.Instruction, d.GrantedBy = strings.TrimSpace(d.Instruction), agent
 	} else {
+		if err := provePerson(); err != nil {
+			return Delegation{}, fmt.Errorf("%w: %w", ErrHumanOnly, err)
+		}
 		d.Instruction, d.GrantedBy = "", ""
 	}
 	if strings.TrimSpace(d.To) == "" {

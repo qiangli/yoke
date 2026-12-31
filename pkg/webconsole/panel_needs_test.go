@@ -28,6 +28,7 @@ import (
 func isolateNeedsStore(t *testing.T) {
 	t.Helper()
 	t.Setenv(ask.DirEnv, t.TempDir())
+	t.Setenv(ask.PersonProofEnv, "none") // a server has no terminal
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
 	t.Setenv("BASHY_PRINCIPAL", currentOSUser())
 	t.Setenv("BASHY_AGENT", "mgr-741")

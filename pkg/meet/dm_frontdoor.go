@@ -283,7 +283,7 @@ func runDMFrontDoor(cmd *cobra.Command, agent, channel, sender, thread, text str
 		if verb == "/deny" {
 			verdict = ask.VerdictDeny
 		}
-		r, err := ask.Decide(id, ask.Decision{Verdict: verdict, By: human}, ask.DecideOpts{})
+		r, err := ask.Decide(id, ask.Decision{Verdict: verdict, By: human}, ask.DecideOpts{Caller: ask.Caller{Channel: "dm"}})
 		if err != nil {
 			return err
 		}

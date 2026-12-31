@@ -157,7 +157,7 @@ func applyRemote(d RemoteDirective, pol RemotePolicy) (Request, Decision, error)
 	if d.ByURN != "" {
 		by = d.ByURN + " (" + by + ")"
 	}
-	opts := DecideOpts{Token: d.Token, Via: ViaRemote, TraceID: d.TraceID}
+	opts := DecideOpts{Token: d.Token, Via: ViaRemote, TraceID: d.TraceID, Caller: Caller{Channel: "remote"}}
 	if r.IsNeed() && r.Approval.Need != nil {
 		// Decide as the person the policy admitted, never as whatever agent
 		// launched this process (the local identity says who RAN the hub, not

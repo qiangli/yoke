@@ -48,6 +48,7 @@ func TestTodayAnswerClosedChannel(t *testing.T) {
 	config := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", config)
 	t.Setenv("BASHY_ASK_DIR", t.TempDir())
+	t.Setenv(ask.PersonProofEnv, "none") // a service has no terminal
 	t.Setenv("BASHY_AGENT", "")
 	t.Setenv("BASHY_AGENT_ID", "")
 	t.Setenv("WEAVE_AGENT", "")
@@ -251,6 +252,7 @@ func TestTodayAnswerForgedDirectivesRejectedThroughApplyAndDrain(t *testing.T) {
 	config := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", config)
 	t.Setenv("BASHY_ASK_DIR", t.TempDir())
+	t.Setenv(ask.PersonProofEnv, "none") // a service has no terminal
 	t.Setenv("BASHY_AGENT", "")
 	t.Setenv("BASHY_AGENT_ID", "")
 	t.Setenv("WEAVE_AGENT", "")

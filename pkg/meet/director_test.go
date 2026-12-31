@@ -27,6 +27,7 @@ func directorTestRoom(t *testing.T, speaker, text string) *State {
 	t.Setenv("BASHY_MEET_DIR", filepath.Join(root, "meet"))
 	t.Setenv("BASHY_HOME", filepath.Join(root, "home"))
 	t.Setenv("BASHY_ASK_DIR", filepath.Join(root, "ask"))
+	t.Setenv(ask.PersonProofEnv, "none") // the director answers as its own agent
 	t.Setenv("BASHY_ROOM_DIR", filepath.Join(root, "room"))
 	t.Setenv("BASHY_STEWARD_DIR", filepath.Join(root, "steward"))
 	t.Setenv("BASHY_SPRINT", "")

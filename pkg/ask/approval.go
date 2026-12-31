@@ -476,6 +476,11 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 		}
 		d.Via = firstNonEmpty(d.Via, opt.Via, ViaHuman)
 	} else {
+		if opt.Caller == (Caller{}) && callerAgent() == "" {
+			if err := provePerson(); err != nil {
+				return Request{}, fmt.Errorf("%w: %w", ErrNotYours, err)
+			}
+		}
 		// A local decision made by an agent process is the agent's, on the
 		// requesting person's behalf; recording it as the human hid who
 		// decided (Sprint 791: genie's allow was recorded by=unknown
@@ -592,7 +597,7 @@ func WaitDecision(ctx context.Context, id string) (Decision, error) {
 // because nobody objected". It tolerates losing the race to a real decision and
 // returns whichever decision actually stands.
 func DenyUnanswered(id, reason string) Decision {
-	_, err := Decide(id, Decision{Verdict: VerdictDeny, By: "bashy", Reason: reason}, DecideOpts{Via: ViaTimeout})
+	_, err := Decide(id, Decision{Verdict: VerdictDeny, By: "bashy", Reason: reason}, DecideOpts{Via: ViaTimeout, Caller: Caller{Duty: DutyTimeout}})
 	if err != nil && !errors.Is(err, ErrDecided) {
 		return Decision{Verdict: VerdictDeny, By: "bashy", Via: ViaTimeout, Reason: reason, At: time.Now()}
 	}
@@ -701,7 +706,7 @@ func ReviewVersion(ctx context.Context, r Request, rv ReviewFunc, timeout time.D
 		return Decision{}, false
 	}
 	// A reviewer's allow is never "always": standing grants are a human's call.
-	_, err := Decide(r.ID, Decision{Verdict: verdict, By: "reviewer", DeciderVersion: version, Reason: res.reason}, DecideOpts{Via: ViaReview})
+	_, err := Decide(r.ID, Decision{Verdict: verdict, By: "reviewer", DeciderVersion: version, Reason: res.reason}, DecideOpts{Via: ViaReview, Caller: Caller{Duty: "reviewer"}})
 	if err != nil && !errors.Is(err, ErrDecided) {
 		return Decision{}, false
 	}
