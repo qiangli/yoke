@@ -70,6 +70,7 @@ type Link struct {
 	Role
 	Liveness role.Liveness `json:"liveness"`
 	instance string
+	ended    bool
 }
 
 type graph map[string]Link
@@ -160,7 +161,7 @@ func spine(now time.Time, r roster) (graph, error) {
 		}
 		g[label] = Link{
 			Role:     Role{Label: label, ReportsTo: parent, Scope: fmt.Sprintf("sprint:%d", sprint.Number), Holder: sprint.Holder},
-			Liveness: sprint.Liveness, instance: sprint.HolderInstance,
+			Liveness: sprint.Liveness, instance: sprint.HolderInstance, ended: sprint.Ended,
 		}
 	}
 	return g, nil

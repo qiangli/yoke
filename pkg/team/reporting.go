@@ -33,7 +33,7 @@ type ReportLine struct {
 // record `team show` prints and leaves out sprints that are not in work.
 func Reporting() ([]ReportLine, error) {
 	now := time.Now()
-	g, err := loadGraph(now)
+	g, err := loadTeamView(now)
 	if err != nil {
 		return nil, err
 	}
@@ -62,6 +62,7 @@ func reporting(g graph, all []Member, now time.Time) ([]ReportLine, error) {
 		}
 		return all[i], true
 	}
+	bossCtx := buildBossContext(g, all, now)
 	var out []ReportLine
 	for _, label := range sortedLabels(g) {
 		entry := g[label]
@@ -84,6 +85,9 @@ func reporting(g graph, all []Member, now time.Time) ([]ReportLine, error) {
 		}
 		if m, ok := holder(label); ok {
 			line.Member, line.Name = m.Name, memberName(m)
+			if parent := hostParent(m, bossCtx); parent != "" {
+				line.ReportsTo = parent
+			}
 			line.Running = m.Session != "" || (label == "steward" && m.Working())
 		} else if entry.Holder != "" && line.Kind != "owner" {
 			// A holder that is no member of this computer. Its id stays here.
@@ -101,12 +105,11 @@ func reporting(g graph, all []Member, now time.Time) ([]ReportLine, error) {
 			roles[l.Member] = l.Role
 		}
 	}
-	bossCtx := buildBossContext(g, all, now)
 	bossCtx.RoleOf = roles
 	seen := map[string]bool{}
 	for _, m := range all {
 		key := fmt.Sprintf("%s/%d", m.Name, m.Sprint)
-		if !m.Working() || seen[key] {
+		if !m.Working() || seen[key] || sprints[m.Sprint].Ended {
 			continue
 		}
 		seen[key] = true

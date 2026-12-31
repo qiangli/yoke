@@ -104,8 +104,19 @@ func sameAgent(a, b string) bool {
 	return na != "" && na == nb
 }
 
+// hostParent gives the same reporting line to every session and sprint of a host officer.
+func hostParent(m Member, ctx BossContext) string {
+	if slices.Contains(m.Seats, "assistant") || sameAgent(m.Name, ctx.Assistant) {
+		return "owner"
+	}
+	if slices.Contains(m.Seats, "steward") || sameAgent(m.Name, ctx.Steward) {
+		return "assistant"
+	}
+	return ""
+}
+
 // BossOf returns the boss of agent m and never returns an empty Role:
-//  1. Never self, no cycles: assistant -> owner; steward -> running assistant else owner.
+//  1. Never self, no cycles: assistant -> owner; steward -> assigned assistant else owner.
 //  2. On a sprint (unless m holds that sprint's conductor seat): its sprint manager ("conductor:<N>").
 //  3. Outside a sprint with an explicitly assigned boss: that boss.
 //  4. Outside a sprint: the running agent that gave the work (walking departed starters),
@@ -230,8 +241,8 @@ func BossOf(m Member, ctx BossContext) Boss {
 
 	isSteward := slices.Contains(m.Seats, "steward") || sameAgent(self, stewardName)
 	if isSteward {
-		if assistantRunning && !sameAgent(assistantName, self) {
-			return Boss{Kind: "assistant", Role: "assistant", Member: assistantName, Running: true, Watched: true}
+		if assistantName != "" && !sameAgent(assistantName, self) {
+			return Boss{Kind: "assistant", Role: "assistant", Member: assistantName, Running: assistantRunning, Watched: assistantRunning}
 		}
 		return Boss{Kind: "owner", Role: "owner"}
 	}

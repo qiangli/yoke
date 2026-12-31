@@ -104,7 +104,7 @@ func FriendlyToolName(tool string) string {
 // --json`) and the active, steerable members with an installed tool that can
 // be added to the team. Friendly names match AssistantCandidates.
 func TeamMemberList() ([]Member, []AssistantCandidate, error) {
-	g, err := loadGraph(time.Now())
+	g, err := loadTeamView(time.Now())
 	if err != nil {
 		return nil, nil, err
 	}

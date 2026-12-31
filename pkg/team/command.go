@@ -257,13 +257,28 @@ func newTemplatesCmd(jsonOut *bool) *cobra.Command {
 	}
 }
 
+// loadTeamView hides completed seats only in Team. The board and routing
+// still need the historical owner and successor for message forwarding.
+func loadTeamView(now time.Time) (graph, error) {
+	g, err := loadGraph(now)
+	if err != nil {
+		return nil, err
+	}
+	for label, l := range g {
+		if l.ended {
+			delete(g, label)
+		}
+	}
+	return g, nil
+}
+
 func newShowCmd(jsonOut *bool) *cobra.Command {
 	var filter string
 	cmd := &cobra.Command{
 		Use: "show", Short: "Show roles, point totals and members by scope", Args: argsExactly(0),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			now := time.Now()
-			g, err := loadGraph(now)
+			g, err := loadTeamView(now)
 			if err != nil {
 				return err
 			}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +77,56 @@ func TestReporting(t *testing.T) {
 	for _, secret := range []string{"SECRET-TOKEN", "secret-model", "pool-a", "pool-b"} {
 		if strings.Contains(string(data), secret) {
 			t.Fatalf("the rows reveal %q: %s", secret, data)
+		}
+	}
+}
+
+func TestTeamHostSeatBeforeSprint(t *testing.T) {
+	fixture(t)
+	dir := filepath.Join(os.Getenv("BASHY_HOME"), "fleet", "pool")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"bindings":["tm-helper"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := fleet.New().SaveAgent(fleet.Agent{Name: "tm-helper", Nick: "Hal", Tool: "claude", Model: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
+		return []role.SprintSeat{{Number: 975, Open: true, Holder: "tm-helper", Liveness: role.LivenessLapsed}, {Number: 959, Ended: true, Holder: "tm-helper", Liveness: role.LivenessLive}}, nil
+	}
+	if _, err := AssignAssistant("test-owner", "tm-helper"); err != nil {
+		t.Fatal(err)
+	}
+	members, _, err := TeamMemberList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range members {
+		if m.Name == "tm-helper" {
+			found = true
+			if slices.Contains(m.Seats, "conductor:959") || m.ReportsTo != "owner" || BossOf(m, BossContext{}).Role != "owner" || !slices.Contains(m.Seats, "assistant") || !slices.Contains(m.Seats, "conductor:975") {
+				t.Errorf("assistant with sprint: %+v", m)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("assistant missing")
+	}
+	lines, err := Reporting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []string{run(t, "show", "--json"), func() string { b, _ := json.Marshal(lines); return string(b) }()} {
+		if strings.Contains(view, "conductor:959") || !strings.Contains(view, "conductor:975") {
+			t.Errorf("completed or missing manager: %s", view)
+		}
+	}
+	for _, l := range lines {
+		if l.Member == "tm-helper" && l.ReportsTo != "owner" {
+			t.Errorf("organization: %+v", l)
 		}
 	}
 }

@@ -251,6 +251,10 @@ func members(g graph) ([]Member, error) {
 	bossCtx := buildBossContext(g, rows, now)
 	for i := range rows {
 		m := &rows[i]
+		if parent := hostParent(*m, bossCtx); parent != "" {
+			m.ReportsTo = parent
+			continue
+		}
 		if m.Sprint > 0 {
 			manager := fmt.Sprintf("conductor:%d", m.Sprint)
 			if slices.Contains(m.Seats, manager) && g != nil {
