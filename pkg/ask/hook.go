@@ -14,6 +14,7 @@ import (
 	"maps"
 	"os"
 	"os/signal"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -136,6 +137,8 @@ func runPermissionHook(ctx context.Context, in io.Reader, out io.Writer, wait ti
 		"hookEventName": "PermissionRequest", "decision": decision}})
 }
 
+var maskRest = regexp.MustCompile(`(\[redacted:[^\]]*\])[A-Za-z0-9_+/=.-]+`)
+
 // shown is the action in words. partly says why that is not everything the
 // owner would allow, and is empty when it is.
 func (q permissionQuestion) shown() (text, partly string) {
@@ -147,7 +150,17 @@ func (q permissionQuestion) shown() (text, partly string) {
 	}
 	// Masked before and after spelling out: a key over two lines shows only
 	// before it, one cut by a hidden character only by its own shape.
-	mask := func(s string) string { return string(secrets.EnvValueRedactor(os.Environ()).Redact([]byte(s))) }
+	// A masked part is not shown, and it can be what matters, such as the key
+	// a command would send away. It also makes a long text look short.
+	redactor, masked := secrets.EnvValueRedactor(os.Environ()), false
+	mask := func(s string) string {
+		out := string(redactor.Redact([]byte(s)))
+		if out == s {
+			return s
+		}
+		masked = true
+		return maskRest.ReplaceAllString(out, "$1") // of a key longer than its known form
+	}
 	in, _ = maskStrings(in, mask).(map[string]any)
 
 	command, isRun := in["command"].(string)
@@ -179,6 +192,9 @@ func (q permissionQuestion) shown() (text, partly string) {
 		if in["edit_mode"] != "insert" {
 			partly = "it would replace or delete a cell whose present content is not shown"
 		}
+	}
+	if masked {
+		partly = "a part that looks like a key is masked"
 	}
 	if rs := []rune(text); len(rs) > hookShown {
 		return string(rs[:hookShown]) + "…", "it is too long to show in full"

@@ -542,6 +542,11 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 		d.By = needHuman()
 		return nil
 	}
+	if _, ok := r.TerminalQuestion(); ok {
+		// The answer goes straight back to the agent that asked, as the
+		// person's own word. No agent gives it, not even a no on instruction.
+		return fmt.Errorf("%w (this is an agent's own permission question; only %s answers it, yes or no, in Needs you or in that agent's terminal)", ErrNotYours, n.Human)
+	}
 	if instr := strings.TrimSpace(opt.Instruction); instr != "" {
 		// Only the agent holding the person's assistant seat records a
 		// decision on the person's words, and never on a request it raised
