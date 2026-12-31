@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 // A-191: both entry points lead to a confirmed choice with a full team.
 func TestTeamChangeRoles(t *testing.T) {
 	var holder string
+	var mu sync.Mutex
 	members := make([]map[string]any, 30)
 	options := make([]map[string]any, 30)
 	for i := range members {
@@ -26,6 +28,8 @@ func TestTeamChangeRoles(t *testing.T) {
 	members[0]["state"] = "working"
 	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
 			switch r.URL.Path {
 			case "/api/team":
 				json.NewEncoder(w).Encode(map[string]any{"members": members, "chain": []any{map[string]any{"role": "owner", "kind": "owner", "name": "You"}, map[string]any{"role": "assistant", "kind": "assistant", "name": holder, "member": holder, "can_change": true}}})
@@ -66,6 +70,8 @@ func TestTeamChangeRoles(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if holder != "member29" {
 		t.Fatalf("holder = %q", holder)
 	}
