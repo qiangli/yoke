@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +66,7 @@ func TestPermissionHookAnswers(t *testing.T) {
 	if !strings.Contains(out, `"behavior":"allow"`) || !strings.Contains(out, `"hookEventName":"PermissionRequest"`) {
 		t.Errorf("yes: %s", out)
 	}
-	if title := r.Approval.Need.Title; !strings.Contains(title, "run make ␠deploy ⏎ rm old in the folder shop") {
+	if title := r.Approval.Need.Title; !strings.Contains(title, "asks to run in the folder /x/shop: make ␠deploy ⏎ rm old") {
 		t.Errorf("title = %q", title)
 	}
 	out, _ = askHook(t, rec, 5*time.Second, ownerSays(t, hookNo))
@@ -119,5 +121,87 @@ func TestPermissionHookShowsWhatItAsks(t *testing.T) {
 		if err := runPermissionHook(context.Background(), strings.NewReader(bad), &bytes.Buffer{}, time.Second); err == nil {
 			t.Errorf("%q was taken as a question", bad)
 		}
+	}
+}
+
+// Yes is offered only when the request shows everything that will happen.
+func TestPermissionHookOffersYesOnlyForAllOfIt(t *testing.T) {
+	dir := t.TempDir()
+	old := filepath.Join(dir, "old.txt")
+	if err := os.WriteFile(old, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fresh, long := filepath.Join(dir, "new.txt"), strings.Repeat("word ", 200)
+	for name, c := range map[string]struct {
+		tool  string
+		input map[string]any
+		yes   bool
+		shows []string
+	}{
+		"edit":              {"Edit", map[string]any{"file_path": old, "old_string": "blue", "new_string": "green\nred", "replace_all": true}, true, []string{old, `old_string "blue"`, `new_string "green\nred"`, "replace_all true"}},
+		"long edit":         {"Edit", map[string]any{"file_path": old, "old_string": "a", "new_string": long}, false, []string{"too long"}},
+		"new file":          {"Write", map[string]any{"file_path": fresh, "content": "hello"}, true, []string{fresh, `content "hello"`}},
+		"long new file":     {"Write", map[string]any{"file_path": fresh, "content": long}, false, []string{"too long"}},
+		"replaced file":     {"Write", map[string]any{"file_path": old, "content": "hello"}, false, []string{"present content is not shown"}},
+		"new cell":          {"NotebookEdit", map[string]any{"notebook_path": fresh, "edit_mode": "insert", "new_source": "x = 2"}, true, []string{`new_source "x = 2"`}},
+		"replaced cell":     {"NotebookEdit", map[string]any{"notebook_path": fresh, "cell_id": "c1", "new_source": "x = 2"}, false, []string{"present content is not shown"}},
+		"several edits":     {"MultiEdit", map[string]any{"file_path": old, "edits": []any{map[string]any{"old_string": "a", "new_string": "b"}}}, true, []string{`"new_string":"b"`}},
+		"other tool":        {"WebFetch", map[string]any{"url": "https://example.com/", "prompt": "title"}, true, []string{`url "https://example.com/"`, `prompt "title"`}},
+		"long other tool":   {"mcp__x__send", map[string]any{"text": long}, false, []string{"too long"}},
+		"command, settings": {"Bash", map[string]any{"command": "ls", "dangerouslyDisableSandbox": true}, true, []string{"dangerouslyDisableSandbox true", ": ls"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, r := askHook(t, hookRecord(t, c.tool, c.input), 100*time.Millisecond, func(func(), Request) {})
+			if got := len(r.Approval.Options) == 2; got != c.yes {
+				t.Errorf("yes offered = %v, want %v: %s", got, c.yes, r.Approval.Need.Title)
+			}
+			for _, part := range c.shows {
+				if !strings.Contains(r.Approval.Need.Title, part) {
+					t.Errorf("title %q does not show %q", r.Approval.Need.Title, part)
+				}
+			}
+			if c.yes && (r.Approval.Need.Question != "" || strings.Contains(r.Approval.Need.Title, "…")) {
+				t.Errorf("a shortened text was offered for a yes: %q", r.Approval.Need.Title)
+			}
+		})
+	}
+	bad := `{"hook_event_name":"PermissionRequest","tool_name":"X","tool_input":[1]}`
+	if _, r := askHook(t, bad, 100*time.Millisecond, func(func(), Request) {}); len(r.Approval.Options) != 1 {
+		t.Error("an input that could not be read can be allowed")
+	}
+}
+
+// One answer counts once, for its own question, while that question is open.
+func TestPermissionHookAnswerCountsOnce(t *testing.T) {
+	rec := hookRecord(t, "Bash", map[string]any{"command": "ls"})
+	owner := func(r Request, option string) error {
+		_, err := Decide(r.ID, Decision{Verdict: VerdictAllow, OptionID: option}, DecideOpts{Caller: Caller{Human: r.Approval.Need.Human}})
+		return err
+	}
+	out, first := askHook(t, rec, 5*time.Second, func(_ func(), r Request) {
+		if err := owner(r, hookNo); err != nil {
+			t.Error(err)
+		}
+		if err := owner(r, hookYes); err == nil {
+			t.Error("a second answer was taken")
+		}
+	})
+	if !strings.Contains(out, `"behavior":"deny"`) {
+		t.Errorf("no, then yes: %s", out)
+	}
+	// The same question again is a new request; the old answer is not used.
+	out, second := askHook(t, rec, 300*time.Millisecond, func(_ func(), r Request) {
+		if err := owner(first, hookYes); err == nil {
+			t.Error("a finished question was answered again")
+		}
+	})
+	if out != "" || first.ID == second.ID {
+		t.Errorf("replayed: %q, same request %v", out, first.ID == second.ID)
+	}
+	if err := owner(second, hookYes); err == nil {
+		t.Error("an answer after the end was taken")
+	}
+	if _, ok := LoadDecision(second.ID); ok {
+		t.Error("an answer after the end was recorded")
 	}
 }
