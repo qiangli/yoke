@@ -293,36 +293,25 @@
     }
     for (const r of rows) if (!byRole.has(r.reports_to)) visit(r);
     rows.forEach(visit);
-    const grouped = new Map();
-    const rowFor = new Map();
+    const groups = [];
+    const byMember = new Map();
     for (const r of ordered) {
-      // Vacant roles and the owner remain distinct; occupied roles share a row.
-      const key = r.kind !== 'owner' && r.name ? (r.member || r.name).toLowerCase() : '';
-      if (key && grouped.has(key)) {
-        grouped.get(key).push(r);
-      } else {
-        const roles = [r];
-        if (key) grouped.set(key, roles);
-        const row = node('li', 'tm-row');
-        roles.row = row;
-        rowFor.set(r, row);
-        chainRowsEl.append(row);
+      const key = r.kind !== 'owner' && r.member ? r.member : '';
+      let roles = key && byMember.get(key);
+      if (!roles) {
+        roles = [];
+        groups.push(roles);
+        if (key) byMember.set(key, roles);
       }
+      roles.push(r);
     }
-    // Render roles inside their shared row. Children retain their own rows and
-    // their depth is still derived from the original reporting links.
-    const rendered = new Set();
-    for (const r of ordered) {
-      const key = r.kind !== 'owner' && r.name ? (r.member || r.name).toLowerCase() : '';
-      const roles = key ? grouped.get(key) : [r];
-      if (key && rendered.has(key)) continue;
-      if (key) rendered.add(key);
-      const row = key ? roles.row : rowFor.get(r);
-      if (!row) continue;
-      if (open && roles.some(x => x.role === openRole)) {
-        row.replaceWith(open);
+    for (const roles of groups) {
+      if (open && roles.some(r => r.role === openRole)) {
+        chainRowsEl.append(open);
         continue;
       }
+      const row = node('li', 'tm-row');
+      chainRowsEl.append(row);
       for (const r of roles) {
         if (!row.dataset.role) {
           row.dataset.role = r.role;
@@ -502,22 +491,15 @@
     // keeps the order inside each group.
     const order = STATES;
     const count = Object.fromEntries(order.map(function (k) { return [k, 0]; }));
-    const groups = new Map();
-    for (const m of members) {
-      const key = m.agent_key || m.name;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(m);
-    }
-    const shown = [...groups.values()].map(function (entries) {
-      const m = entries[0];
+    const shown = members.map(function (m) {
       const role = chain.find(function (r) { return r.running && r.member === m.name; });
-      return { m: m, entries: entries, role: role, stateKey: stateOf(m, !!role) };
+      return { m: m, role: role, stateKey: stateOf(m, !!role) };
     }).sort(function (a, b) { return order.indexOf(a.stateKey) - order.indexOf(b.stateKey); });
     for (const g of arrange(shown, chain)) {
       if (g.title) listEl.append(groupTitle(g));
       for (const r of g.rows) drawCard(r);
     }
-    function drawCard({ m, entries, role, stateKey }) {
+    function drawCard({ m, role, stateKey }) {
       count[stateKey]++;
       const card = document.createElement('div');
       card.className = 'tm-card';
@@ -566,14 +548,6 @@
       }
       if (readOnly && m.since) meta.append(node('span','tm-state','Since ' + (formatSince(m.since) || 'unknown')));
       meta.append(stateText);
-      const sessions = Math.max(entries.length, ...entries.map(e => e.sessions || 0));
-      if (sessions > 1) meta.append(node('span', 'tm-state', sessions + ' sessions'));
-      const sprints = new Set(entries.map(e => e.sprint).filter(Boolean));
-      for (const r of chain) if (r.member === m.name && r.sprint) sprints.add(r.sprint);
-      for (const sprint of sprints) meta.append(node('span', 'tm-state', 'Sprint #' + sprint));
-      for (const entry of entries.slice(1)) {
-        if (entry.task) meta.append(node('span', 'tm-state', entry.task));
-      }
 
       if (workedText(m)) meta.append(node('span', 'tm-state', 'Worked ' + workedText(m) + ' so far'));
       meta.insertBefore(mark(stateKey), stateText);
