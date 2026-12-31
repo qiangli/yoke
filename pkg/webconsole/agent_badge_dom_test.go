@@ -103,6 +103,7 @@ func TestAgentBadgeOnTeamPage(t *testing.T) {
 				chromedp.Evaluate(`document.querySelector('`+badgeOf("assistant")+`').getAttribute('aria-label')`, &label),
 				chromedp.Evaluate(`getComputedStyle(document.querySelector('`+badgeOf("assistant")+` .ab-role')).color`, &colour),
 				chromedp.Click(badgeOf("assistant"), chromedp.ByQuery), chromedp.Evaluate(card, &two),
+				chromedp.KeyEvent(kb.Escape), // on a phone the open card may lie over the next badge
 				chromedp.Click(badgeOf("conductor:28"), chromedp.ByQuery), chromedp.Evaluate(card, &below), badgeShot("card-"+name),
 				chromedp.Evaluate(`document.querySelector('`+badgeOf("conductor:28")+`').getAttribute('aria-expanded')`, &expanded),
 				chromedp.KeyEvent(kb.Escape), // the open card may lie over the next badge
