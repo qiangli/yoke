@@ -272,7 +272,7 @@
     chainEl.hidden = membersTitleEl.hidden = !rows.length;
     const byRole = new Map(rows.map(function (r) { return [r.role, r]; }));
     // An open choice keeps its row; a list that arrives late must not close it.
-    const open = openRole && [...chainRowsEl.children].find(function (e) { return e.dataset.role === openRole; });
+    const open = openRole && [...chainRowsEl.children].find(function (e) { return e.dataset.role === openRole || e.querySelector('[data-role-entry="' + CSS.escape(openRole) + '"]'); });
     if (!byRole.has(openRole)) openRole = '';
     chainRowsEl.replaceChildren();
     // Keep a starter and its descendants together even when names sort
@@ -285,44 +285,73 @@
     }
     for (const r of rows) if (!byRole.has(r.reports_to)) visit(r);
     rows.forEach(visit);
+    const grouped = new Map();
+    const rowFor = new Map();
     for (const r of ordered) {
-      if (open && r.role === openRole) {
-        chainRowsEl.append(open);
+      // Vacant roles and the owner remain distinct; occupied roles share a row.
+      const key = r.kind !== 'owner' && r.name ? (r.member || r.name).toLowerCase() : '';
+      if (key && grouped.has(key)) {
+        grouped.get(key).push(r);
+      } else {
+        const roles = [r];
+        if (key) grouped.set(key, roles);
+        const row = node('li', 'tm-row');
+        roles.row = row;
+        rowFor.set(r, row);
+        chainRowsEl.append(row);
+      }
+    }
+    // Render roles inside their shared row. Children retain their own rows and
+    // their depth is still derived from the original reporting links.
+    const rendered = new Set();
+    for (const r of ordered) {
+      const key = r.kind !== 'owner' && r.name ? (r.member || r.name).toLowerCase() : '';
+      const roles = key ? grouped.get(key) : [r];
+      if (key && rendered.has(key)) continue;
+      if (key) rendered.add(key);
+      const row = key ? roles.row : rowFor.get(r);
+      if (!row) continue;
+      if (open && roles.some(x => x.role === openRole)) {
+        row.replaceWith(open);
         continue;
       }
-      const row = node('li', 'tm-row');
-      row.dataset.role = r.role;
-      row.style.setProperty('--depth', depthOf(r, byRole));
-      const main = node('div', 'tm-row-main');
-      const meta = node('div', 'tm-meta');
-      meta.append(node('span', 'tm-role', roleTitle(r)));
-      if (r.name) meta.append(node('span', 'tm-name', r.name));
-      if (r.kind !== 'owner' && r.name) {
-        // Nobody here knows whether a holder outside the team is free.
-        if (r.member || r.running) {
-          row.dataset.state = stateOf(members.find(function (m) { return r.member && m.name === r.member; }), r.running);
-          meta.append(mark(row.dataset.state));
-          details(meta, members.find(m => m.name === r.member), !r.task && !r.sprint_title);
+      for (const r of roles) {
+        if (!row.dataset.role) {
+          row.dataset.role = r.role;
+          row.style.setProperty('--depth', depthOf(r, byRole));
+        }
+        const main = node('div', 'tm-row-main');
+        main.dataset.roleEntry = r.role;
+        const meta = node('div', 'tm-meta');
+        meta.append(node('span', 'tm-role', roleTitle(r)));
+        if (r.name) meta.append(node('span', 'tm-name', r.name));
+        if (r.kind !== 'owner' && r.name) {
+          // Nobody here knows whether a holder outside the team is free.
+          if (r.member || r.running) {
+            row.dataset.state = stateOf(members.find(function (m) { return r.member && m.name === r.member; }), r.running);
+            meta.append(mark(row.dataset.state));
+            details(meta, members.find(m => m.name === r.member), !r.task && !r.sprint_title);
+          }
+        }
+        const state = roleState(r);
+        if (state) meta.append(node('span', 'tm-state', state));
+        if (r.kind === 'steward' && !r.name && !r.can_change) {
+          meta.append(node('span', 'tm-state', 'Change this on your computer.'));
+        }
+        main.append(meta);
+        const member = members.find(m => m.name === r.member);
+        if (member && r === roles[0] && member.sessions > 1) meta.append(node('span', 'tm-state', member.sessions + ' sessions'));
+        if (member) main.append(chatLink(member));
+        row.append(main);
+        if (r.can_change) {
+          const change = node('button', 'tm-btn', r.name ? 'Change' : 'Choose');
+          change.type = 'button';
+          change.setAttribute('aria-label', change.textContent + ': ' + roleTitle(r));
+          change.setAttribute('aria-expanded', 'false');
+          change.addEventListener('click', function () { openChoices(r, row, change); });
+          main.append(change);
         }
       }
-      const state = roleState(r);
-      if (state) meta.append(node('span', 'tm-state', state));
-      if (r.kind === 'steward' && !r.name && !r.can_change) {
-        meta.append(node('span', 'tm-state', 'Change this on your computer.'));
-      }
-      main.append(meta);
-      const member = members.find(m => m.name === r.member);
-      if (member) main.append(chatLink(member));
-      row.append(main);
-      if (r.can_change) {
-        const change = node('button', 'tm-btn', r.name ? 'Change' : 'Choose');
-        change.type = 'button';
-        change.setAttribute('aria-label', change.textContent + ': ' + roleTitle(r));
-        change.setAttribute('aria-expanded', 'false');
-        change.addEventListener('click', function () { openChoices(r, row, change); });
-        main.append(change);
-      }
-      chainRowsEl.append(row);
     }
   }
 
@@ -458,15 +487,22 @@
     // keeps the order inside each group.
     const order = STATES;
     const count = Object.fromEntries(order.map(function (k) { return [k, 0]; }));
-    const shown = members.map(function (m) {
+    const groups = new Map();
+    for (const m of members) {
+      const key = m.agent_key || m.name;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(m);
+    }
+    const shown = [...groups.values()].map(function (entries) {
+      const m = entries[0];
       const role = chain.find(function (r) { return r.running && r.member === m.name; });
-      return { m: m, role: role, stateKey: stateOf(m, !!role) };
+      return { m: m, entries: entries, role: role, stateKey: stateOf(m, !!role) };
     }).sort(function (a, b) { return order.indexOf(a.stateKey) - order.indexOf(b.stateKey); });
     for (const g of arrange(shown, chain)) {
       if (g.title) listEl.append(groupTitle(g));
       for (const r of g.rows) drawCard(r);
     }
-    function drawCard({ m, role, stateKey }) {
+    function drawCard({ m, entries, role, stateKey }) {
       count[stateKey]++;
       const card = document.createElement('div');
       card.className = 'tm-card';
@@ -513,6 +549,14 @@
       }
       if (readOnly && m.since) meta.append(node('span','tm-state','Since ' + (formatSince(m.since) || 'unknown')));
       meta.append(stateText);
+      const sessions = Math.max(entries.length, ...entries.map(e => e.sessions || 0));
+      if (sessions > 1) meta.append(node('span', 'tm-state', sessions + ' sessions'));
+      const sprints = new Set(entries.map(e => e.sprint).filter(Boolean));
+      for (const r of chain) if (r.member === m.name && r.sprint) sprints.add(r.sprint);
+      for (const sprint of sprints) meta.append(node('span', 'tm-state', 'Sprint #' + sprint));
+      for (const entry of entries.slice(1)) {
+        if (entry.task) meta.append(node('span', 'tm-state', entry.task));
+      }
 
       if (workedText(m)) meta.append(node('span', 'tm-state', 'Worked ' + workedText(m) + ' so far'));
       meta.insertBefore(mark(stateKey), stateText);
