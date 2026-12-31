@@ -335,3 +335,38 @@ func TestTeamChangeRefusals(t *testing.T) {
 		t.Fatalf("a refused request changed something: %q %v", holder, e.handed)
 	}
 }
+
+func TestTeamStewardKeptNumber(t *testing.T) {
+	for _, holder := range []string{"session-legacy", "yara-tm"} {
+		t.Run(holder, func(t *testing.T) {
+			e := setupTeamRoles(t)
+			st := &e.steward.status
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{"seat_kept":true,"authority":{"holder":{"name":%q},"epoch":4}}`, holder)), st); err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Confirm string
+				Options []teamRoleOption
+			}
+			if code := e.get(t, "/api/team/role?role=steward", e.owner, &got); code != http.StatusOK || got.Confirm != "4" {
+				t.Fatal(code, got)
+			}
+			found := false
+			for _, o := range got.Options {
+				if o.Name == "yara-tm" {
+					found = true
+					if o.Reuse != (holder == o.Name) {
+						t.Fatal(o)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("missing choice")
+			}
+			code, body := e.change(`{"role":"steward","name":"yara-tm"}`, e.owner)
+			if (code == http.StatusOK) != (holder == "yara-tm") {
+				t.Fatal(code, body)
+			}
+		})
+	}
+}
