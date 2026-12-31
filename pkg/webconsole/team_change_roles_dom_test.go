@@ -26,12 +26,13 @@ func TestTeamChangeRoles(t *testing.T) {
 		options[i] = map[string]any{"name": name, "label": name}
 	}
 	members[0]["state"] = "working"
+	members[0]["working"] = true
 	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			mu.Lock()
-			defer mu.Unlock()
 			switch r.URL.Path {
 			case "/api/team":
+				mu.Lock()
+				defer mu.Unlock()
 				json.NewEncoder(w).Encode(map[string]any{"members": members, "chain": []any{map[string]any{"role": "owner", "kind": "owner", "name": "You"}, map[string]any{"role": "assistant", "kind": "assistant", "name": holder, "member": holder, "can_change": true}}})
 			case "/api/team/role":
 				if r.Method == http.MethodGet {
@@ -42,7 +43,9 @@ func TestTeamChangeRoles(t *testing.T) {
 					Name string `json:"name"`
 				}
 				json.NewDecoder(r.Body).Decode(&body)
+				mu.Lock()
 				holder = body.Name
+				mu.Unlock()
 				json.NewEncoder(w).Encode(map[string]any{"message": "Role changed"})
 			default:
 				next.ServeHTTP(w, r)
