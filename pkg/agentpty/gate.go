@@ -352,9 +352,9 @@ var formCursorRow = regexp.MustCompile(`^\s*[❯›➤]\s*(\d+[.)]|[-•])?\s*\S
 
 // Codex and Claude put the same mark before every message they were sent, and
 // one of these before their own words and tool runs. A form is the last thing
-// on the screen, so such a row below the mark makes it a message in the talk.
+// on the screen, so such a row below a mark on plain text makes it a message in the talk.
+// A mark on a numbered or listed option stays a form: an Enter would answer it.
 // Read as a form, it held all input for good.
-var formFooter = regexp.MustCompile(`(?i)^\s*•\s.*\b(enter|esc|press|confirm|navigate)\b`)
 var agentWordsRow = regexp.MustCompile(`^\s*[•▸⏺✻]\s`)
 
 // looksLikeQuestionForm reports whether the screen shows an open
@@ -366,7 +366,7 @@ var agentWordsRow = regexp.MustCompile(`^\s*[•▸⏺✻]\s`)
 // row, no option rows) is not a form.
 func looksLikeQuestionForm(tail string) bool {
 	screen := screenEnd(tail, trustDialogLines)
-	options, cursor, bullets := 0, false, false
+	options, cursor, plain := 0, false, false
 	for _, row := range strings.Split(screen, "\n") {
 		text := ScreenText(row)
 		if formOptionRow.MatchString(text) {
@@ -374,8 +374,8 @@ func looksLikeQuestionForm(tail string) bool {
 		}
 		if m := formCursorRow.FindStringSubmatch(text); m != nil && !isComposerReadyRow(strings.ToLower(text)) {
 			cursor = true
-			bullets = m[1] == "•"
-		} else if cursor && !bullets && agentWordsRow.MatchString(text) && !formFooter.MatchString(text) {
+			plain = m[1] == ""
+		} else if cursor && plain && agentWordsRow.MatchString(text) {
 			cursor = false
 		}
 	}

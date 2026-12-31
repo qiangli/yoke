@@ -416,7 +416,7 @@ func TestLooksLikeQuestionForm(t *testing.T) {
 	if looksLikeQuestionForm("› Do this:\r\n  - build\r\n  - test\r\n• ok\r\n  1. built\r\n  2. tested\r\n") {
 		t.Error("a message with a list, already answered, read as a form")
 	}
-	if !looksLikeQuestionForm("❯ 1. Allow\r\n  2. Deny\r\n• Enter to confirm\r\n") {
+	if !looksLikeQuestionForm("❯ 1. Allow\r\n  2. Deny\r\n• Use arrow keys to select\r\n") {
 		t.Error("the footer of a form let input through")
 	}
 	if !looksLikeQuestionForm("Theme\r\n❯ Dark\r\n  - Light\r\n  - System\r\n") {
