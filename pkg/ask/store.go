@@ -64,45 +64,62 @@ func Dir() string {
 
 // dirWithoutHome is the store of a caller that sets no BASHY_HOME. Before the
 // store followed BASHY_HOME it was everybody's.
-func dirWithoutHome() string {
-	if rt := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); rt != "" {
-		return filepath.Join(rt, "bashy", "ask")
-	}
+func dirWithoutHome() string { return dirsWithoutHome()[0] }
+
+// dirsWithoutHome lists the places that store can be, the one in use first: a
+// caller with a runtime directory and one without it had different ones.
+func dirsWithoutHome() []string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		home = "."
 	}
-	return filepath.Join(home, ".bashy", "ask")
+	dirs := []string{filepath.Join(home, ".bashy", "ask")}
+	if rt := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); rt != "" {
+		dirs = append([]string{filepath.Join(rt, "bashy", "ask")}, dirs...)
+	}
+	return dirs
 }
 
-// leftBehind names the store this caller had before the store followed
-// BASHY_HOME, when approvals still wait there. They are counted, never listed
-// or answered from here: reading both would join two stores that BASHY_HOME
-// keeps apart.
+// leftBehind names the stores used before the store followed BASHY_HOME, when
+// approvals still wait there. They are counted, never listed or answered from
+// here: reading them would join stores that BASHY_HOME keeps apart.
 func leftBehind(now time.Time) string {
-	old := dirWithoutHome()
-	if os.Getenv(DirEnv) != "" || filepath.Clean(old) == filepath.Clean(Dir()) {
-		return ""
-	}
-	entries, err := os.ReadDir(old)
-	if err != nil {
+	if os.Getenv(DirEnv) != "" || os.Getenv("BASHY_HOME") == "" {
 		return ""
 	}
 	open := 0
-	for _, e := range entries {
-		b, err := os.ReadFile(filepath.Join(old, e.Name(), requestFile))
-		var r Request
-		if err != nil || json.Unmarshal(b, &r) != nil || !r.IsApproval() || !r.Expires.IsZero() && now.After(r.Expires) {
+	var show []string
+	for _, old := range dirsWithoutHome() {
+		if filepath.Clean(old) == filepath.Clean(Dir()) {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(old, e.Name(), decisionFile)); os.IsNotExist(err) {
-			open++
+		if n := openIn(old, now); n > 0 {
+			open += n
+			show = append(show, DirEnv+"="+shellQuote(old)+" bashy approve list")
 		}
 	}
 	if open == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d open in the folder used without BASHY_HOME; see them with: %s=%s bashy approve list", open, DirEnv, shellQuote(old))
+	return fmt.Sprintf("%d open where bashy keeps them without BASHY_HOME; see them with: %s", open, strings.Join(show, "; "))
+}
+
+// openIn counts what `approve list` would show for that store. It changes
+// nothing there.
+func openIn(dir string, now time.Time) int {
+	entries, _ := os.ReadDir(dir)
+	open := 0
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name(), requestFile))
+		var r Request
+		if err != nil || json.Unmarshal(b, &r) != nil || !r.IsApproval() || now.After(r.Expires) || r.ClearableReport() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, e.Name(), decisionFile)); os.IsNotExist(err) {
+			open++
+		}
+	}
+	return open
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

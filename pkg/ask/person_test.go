@@ -84,7 +84,12 @@ func TestCheckedWaysNeedNoTerminal(t *testing.T) {
 		}
 		return r
 	}
-	page, chat, seat, late := ask("page"), ask("chat"), ask("delegate"), ask("late")
+	page, chat, seat, late, closed := ask("page"), ask("chat"), ask("seat"), ask("late"), ask("closed")
+	if _, _, err := runApprove(t, "delegate", "--to", "deputy", "--kind", "decision"); err != nil {
+		t.Fatal(err)
+	}
+	delegated := ask("delegated")
+	seatAssistant(t, "assistant-1")
 	remote, err := Raise(ApprovalSpec{Source: SourceConfirm, Argv: []string{"a"}})
 	if err != nil {
 		t.Fatal(err)
@@ -118,9 +123,23 @@ func TestCheckedWaysNeedNoTerminal(t *testing.T) {
 			t.Errorf("timeout: %+v %v", d, ok)
 		}
 	}
+	asAgent(t, "assistant-1")
+	if _, _, err := runApprove(t, "allow", seat.ID, "--option", "yes", "--on-instruction", "yes, do it"); err != nil {
+		t.Errorf("the seat on instruction: %v", err)
+	}
+	if d, ok := LoadDecision(seat.ID); !ok || d.By != "assistant-1" || d.Via != ViaInstruction {
+		t.Errorf("the seat's record: %+v %v", d, ok)
+	}
+	asAgent(t, "deputy")
+	if _, _, err := runApprove(t, "deny", delegated.ID); err != nil {
+		t.Errorf("delegate: %v", err)
+	}
+	if d, ok := LoadDecision(delegated.ID); !ok || d.By != "deputy" || d.Via != ViaDelegate {
+		t.Errorf("the delegate's record: %+v %v", d, ok)
+	}
 	// A channel lifts the terminal proof only: an agent stays an agent.
 	asAgent(t, "intruder")
-	if _, err := Decide(seat.ID, allow, DecideOpts{Caller: Caller{Channel: "dm"}}); !errors.Is(err, ErrNotYours) {
+	if _, err := Decide(closed.ID, allow, DecideOpts{Caller: Caller{Channel: "dm"}}); !errors.Is(err, ErrNotYours) {
 		t.Errorf("an agent through a channel: %v", err)
 	}
 }

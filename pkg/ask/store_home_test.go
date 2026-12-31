@@ -63,6 +63,25 @@ func TestStoreFollowsBashyHome(t *testing.T) {
 		t.Fatalf("the other caller's list = %q, %v", out, err)
 	}
 
+	// Whatever this caller's runtime directory is, the request left in the home
+	// folder is still named; one left in the runtime directory is named too.
+	if _, errOut, err := runApprove(t, "list"); err != nil || !strings.Contains(errOut, "1 open") {
+		t.Fatalf("with a runtime directory: note = %q, err = %v", errOut, err)
+	}
+	t.Setenv("BASHY_HOME", "")
+	other := raise(t, "--kind", "decision", "--title", "asked with a runtime directory", "--option", "yes")
+	// A silent report is not in the list the note points to, nor in its count.
+	raise(t, "--kind", "triage", "--title", "a silent report")
+	t.Setenv("BASHY_HOME", own)
+	if _, errOut, err := runApprove(t, "list"); err != nil || strings.Count(errOut, "\n") != 1 || !strings.Contains(errOut, "2 open") || strings.Count(errOut, DirEnv+"=") != 2 {
+		t.Fatalf("two places: note = %q, err = %v", errOut, err)
+	}
+	t.Setenv("BASHY_HOME", "")
+	if _, _, err := runApprove(t, "deny", other); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BASHY_HOME", own)
+
 	// Nothing open there any more: the note is gone.
 	t.Setenv("XDG_RUNTIME_DIR", "")
 	if note := leftBehind(time.Now()); note == "" {
