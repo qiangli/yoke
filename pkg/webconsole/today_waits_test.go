@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/room"
 )
 
@@ -202,5 +203,57 @@ func TestTodayWaitCountdownIsOneUrgentEntry(t *testing.T) {
 			t.Fatalf("second %d: the same question became a new entry", sec)
 		}
 		id = waits[0].ID
+	}
+}
+
+// A question the CLI handed over is answered in its own request, so the same
+// question on the screen is not listed a second time. Another open request of
+// that session hides nothing.
+func TestTodayWaitHandedOverQuestionShowsOnce(t *testing.T) {
+	isolateNeedsStore(t)
+	h, _, cookie := newTodayChatTestServer(t)
+	dir := t.TempDir()
+	screen := filepath.Join(dir, "screen")
+	if err := os.WriteFile(screen, []byte("Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	card := room.Card{ID: "wait-handed", Mode: "interactive", Tool: "claude", PID: os.Getpid(),
+		CtlSock: filepath.Join(dir, "ctl"), LogPath: screen, Cols: 80, Rows: 24, Caps: []string{room.CapKeyboardControl}}
+	if err := room.Join(card); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { room.Leave(card.ID) })
+	t.Setenv("BASHY_AGENT", card.ID)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	count := func() string {
+		req, _ := http.NewRequest("GET", srv.URL+"/api/sprint/needs", nil)
+		req.AddCookie(cookie)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return string(b)
+	}
+	old := waitStillFor
+	waitStillFor = 0
+	t.Cleanup(func() { waitStillFor = old })
+	raise := func(key string, labels ...string) {
+		if _, err := ask.RaiseNeed(ask.NeedSpec{Kind: "approval", Title: "Question " + key, Key: key, Risk: []string{"access"}, Labels: labels}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := count(); !strings.Contains(got, `"count":1`) {
+		t.Fatalf("on the screen only: %s", got)
+	}
+	raise("other")
+	if got := count(); !strings.Contains(got, `"count":2`) {
+		t.Fatalf("with an unrelated request: %s", got)
+	}
+	raise("handed", "terminal-question")
+	if got := count(); !strings.Contains(got, `"count":2`) || strings.Contains(got, `"id":"wait-`) {
+		t.Fatalf("handed over: %s, want the two requests and no screen entry", got)
 	}
 }

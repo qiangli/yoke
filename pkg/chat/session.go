@@ -303,6 +303,9 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 	l.roomSession = opt.RoomID
 
 	argv := append([]string{}, l.Args...)
+	if bashy, err := agentShellLauncher(); err == nil {
+		argv = append(argv, agentlaunch.QuestionHookArgs(toAgentLaunch(l), bashy)...)
+	}
 
 	// If the tool can TELL us when a turn ends, let it. See pkg/chat/events.go:
 	// everything else here infers a turn boundary from 25 seconds of silence,

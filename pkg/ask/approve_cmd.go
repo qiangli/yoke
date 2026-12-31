@@ -81,7 +81,7 @@ an approval.`,
 	}
 	cmd.CompletionOptions.DisableDefaultCmd = true
 	cmd.AddCommand(newApproveListCmd(), newApproveShowCmd(), newApproveAllowCmd(),
-		newApproveDenyCmd(), newApproveWaitCmd(), newApproveRequestCmd(), newApproveDelegateCmd(), newApproveForgetCmd(), newApproveRulesCmd())
+		newApproveDenyCmd(), newApproveWaitCmd(), newApproveRequestCmd(), newApproveDelegateCmd(), newApproveForgetCmd(), newApproveRulesCmd(), newApproveHookCmd())
 	return cmd
 }
 

@@ -158,7 +158,9 @@ type NeedSpec struct {
 	Risk      []string
 	Key       string
 	Sprint    string
-	FromRole  string
+	// TTL shortens how long the request waits; zero means NeedTTL.
+	TTL      time.Duration
+	FromRole string
 	// At starts the walk AT this link (inclusive) instead of the caller's
 	// chain: for requests raised on behalf of something else, such as the
 	// reaper raising for a stalled run, whose parent link is known and must
@@ -362,6 +364,8 @@ func raiseNeed(spec NeedSpec, now time.Time) (Request, error) {
 	ttl := NeedTTL
 	if report {
 		ttl = ReportTTL
+	} else if spec.TTL > 0 {
+		ttl = spec.TTL
 	}
 	return raiseApproval(ApprovalSpec{
 		Source: SourceNeeds, Argv: []string{"needs", spec.Kind, need.Title},

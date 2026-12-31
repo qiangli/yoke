@@ -170,6 +170,9 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 	native := nativeHarnesses[l.ToolName]
 
 	argv := append([]string{}, l.Args...)
+	if bashy, err := agentShellLauncher(); err == nil {
+		argv = append(argv, agentlaunch.QuestionHookArgs(toAgentLaunch(l), bashy)...)
+	}
 
 	cwd := opt.Cwd
 	if cwd == "" {

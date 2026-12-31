@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpty"
+	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
@@ -79,9 +80,20 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 			work[m.WindowKey] = m
 		}
 	}
+	handed := map[string]bool{} // sessions whose question already has its own request
+	pending, _ := ask.PendingNeeds()
+	for _, p := range pending {
+		if from, ok := p.TerminalQuestion(); ok && from != "" {
+			handed[from] = true
+		}
+	}
 	for _, w := range waits {
 		card, ok := meet.TodayWindow(w.SessionKey)
 		if !ok || !s.canWriteTerminal(r, card) {
+			delete(work, w.SessionKey)
+			continue
+		}
+		if w.WaitKind == string(agentpty.WaitKindPermission) && (handed[card.ID] || card.Nick != "" && handed[card.Nick]) {
 			delete(work, w.SessionKey)
 			continue
 		}
