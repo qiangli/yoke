@@ -16,13 +16,23 @@ import (
 	"time"
 )
 
+// maskShapes masks as for a reader away from the machine: with the rule for
+// key material that has no header. maskLocal masks as by default.
 func maskShapes(t *testing.T, text string) string {
 	t.Helper()
+	return string(shapeMasker(true).Redact([]byte(text)))
+}
+
+func maskLocal(t *testing.T, text string) string {
+	t.Helper()
+	return string(shapeMasker(false).Redact([]byte(text)))
+}
+
+func shapeMasker(blocks bool) *Redactor {
 	r := NewRedactor()
-	if err := r.SetShapeMode(ShapeMask); err != nil {
-		t.Fatal(err)
-	}
-	return string(r.Redact([]byte(text)))
+	_ = r.SetShapeMode(ShapeMask)
+	r.SetEncodedBlocks(blocks)
+	return r
 }
 
 func testKey(t *testing.T) (*rsa.PrivateKey, []string) {
@@ -83,6 +93,16 @@ func TestKeyBodyIsMasked(t *testing.T) {
 		if !strings.Contains(out, c.keep) {
 			t.Errorf("%s: want %q in\n%s", c.name, c.keep, out)
 		}
+		// A key under its header is masked the same by default; lines
+		// without a header are then left as they are.
+		local := maskLocal(t, c.text)
+		if strings.Contains(c.keep, "key-or-encoded-block") {
+			if local != c.text {
+				t.Errorf("%s, by default: changed\n%s", c.name, local)
+			}
+		} else if local != out {
+			t.Errorf("%s, by default: want the same as from away, got\n%s", c.name, local)
+		}
 	}
 }
 
@@ -123,8 +143,12 @@ func TestKeyBlockFalseAlarms(t *testing.T) {
 	for i := 0; i < len(encoded); i += 76 {
 		wrapped.WriteString(encoded[i:min(i+76, len(encoded))] + "\n")
 	}
-	if out := maskShapes(t, "image:\n"+wrapped.String()+"end\n"); out != "image:\n[redacted:key-or-encoded-block]\nend\n" {
+	image := "image:\n" + wrapped.String() + "end\n"
+	if out := maskShapes(t, image); out != "image:\n[redacted:key-or-encoded-block]\nend\n" {
 		t.Errorf("picture in base64:\n%s", out)
+	}
+	if out := maskLocal(t, image); out != image {
+		t.Errorf("picture in base64, by default:\n%s", out)
 	}
 	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
@@ -134,6 +158,20 @@ func TestKeyBlockFalseAlarms(t *testing.T) {
 	cert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 	if out := maskShapes(t, cert); out != "-----BEGIN CERTIFICATE-----\n[redacted:key-or-encoded-block]\n-----END CERTIFICATE-----\n" {
 		t.Errorf("certificate:\n%s", out)
+	}
+	if out := maskLocal(t, cert); out != cert {
+		t.Errorf("certificate, by default:\n%s", out)
+	}
+	// What masks shell output and logs at the machine keeps both as well.
+	var shell bytes.Buffer
+	w := NewHostRedactingWriter(&shell)
+	w.Write([]byte(cert + image))
+	w.Close()
+	if shell.String() != cert+image || string(EnvValueRedactor(nil).Redact([]byte(cert))) != cert {
+		t.Errorf("certificate and picture in output at the machine:\n%s", shell.String())
+	}
+	if found := DetectCredentialShapes([]byte(cert + image)); len(found) != 0 {
+		t.Errorf("certificate and picture reported as %d credential shapes", len(found))
 	}
 	_ = lines
 }
@@ -206,28 +244,32 @@ func TestKeyInAStreamIsMasked(t *testing.T) {
 			sizes = append(sizes, -split)
 		}
 		for _, size := range sizes {
-			r := NewRedactor()
-			_ = r.SetShapeMode(ShapeMask)
-			var out bytes.Buffer
-			w := r.Writer(&out)
-			if size < 0 { // two writes, divided at -size
-				w.Write([]byte(text[:-size]))
-				w.Write([]byte(text[-size:]))
-			} else {
-				for rest := text; rest != ""; {
-					n := min(size, len(rest))
-					w.Write([]byte(rest[:n]))
-					rest = rest[n:]
+			for _, blocks := range []bool{true, false} {
+				if name == "context" && !blocks {
+					continue // no header: masked only for a reader away
 				}
-			}
-			w.Close()
-			got := out.String()
-			if line := leaked(got, lines); line != "" {
-				t.Fatalf("%s in writes of %d: key line %s is shown\n%s", name, size, line, got)
-			}
-			first, last := text[:strings.Index(text, "\n")+1], text[strings.LastIndex(text[:len(text)-1], "\n")+1:]
-			if !strings.HasPrefix(got, first) || !strings.HasSuffix(got, last) {
-				t.Fatalf("%s in writes of %d: the text around the key is lost\n%s", name, size, got)
+				r := shapeMasker(blocks)
+				var out bytes.Buffer
+				w := r.Writer(&out)
+				if size < 0 { // two writes, divided at -size
+					w.Write([]byte(text[:-size]))
+					w.Write([]byte(text[-size:]))
+				} else {
+					for rest := text; rest != ""; {
+						n := min(size, len(rest))
+						w.Write([]byte(rest[:n]))
+						rest = rest[n:]
+					}
+				}
+				w.Close()
+				got := out.String()
+				if line := leaked(got, lines); line != "" {
+					t.Fatalf("%s in writes of %d: key line %s is shown\n%s", name, size, line, got)
+				}
+				first, last := text[:strings.Index(text, "\n")+1], text[strings.LastIndex(text[:len(text)-1], "\n")+1:]
+				if !strings.HasPrefix(got, first) || !strings.HasSuffix(got, last) {
+					t.Fatalf("%s in writes of %d: the text around the key is lost\n%s", name, size, got)
+				}
 			}
 		}
 	}
@@ -254,8 +296,7 @@ func TestMaskingFiveMegabytes(t *testing.T) {
 		}
 	}
 	text := b.String()
-	r := NewRedactor()
-	_ = r.SetShapeMode(ShapeMask)
+	r := shapeMasker(true)
 	best := time.Hour
 	var out []byte
 	for range 3 {

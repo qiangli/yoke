@@ -12,8 +12,10 @@ import "bytes"
 // message puts in front of it.
 //
 // What else has that form is masked too, and named honestly: the body of a
-// public certificate, and a picture or archive written out in base64. What
-// stays readable: one long line (a checksum in a lock file, a key in
+// public certificate, and a picture or archive written out in base64. For
+// that reason the rule without a header is asked for (SetEncodedBlocks) by a
+// caller that answers somebody away from the machine; by default only the
+// key under its header is masked. What stays readable under the rule: one long line (a checksum in a lock file, a key in
 // authorized_keys form), lines of digits and one case of letters (a list of
 // hashes in hex), and lines that each end in "=" (a list of digests).
 

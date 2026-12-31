@@ -67,6 +67,7 @@ type Redactor struct {
 	secrets  []registeredSecret
 	matcher  *valueMatcher
 	shape    ShapeMode
+	blocks   bool
 	reporter func(ShapeMatch)
 	host     *Redactor
 }
@@ -121,6 +122,18 @@ func (r *Redactor) SetShapeMode(mode ShapeMode) error {
 	return nil
 }
 
+// SetEncodedBlocks widens the shapes by key material that stands without a
+// header: two or more lines in a row of base64, named key-or-encoded-block.
+// It is off by default, because the body of a certificate and a picture or
+// archive written out in base64 have the same form, and a reader at the
+// machine wants to see them. A caller that answers somebody away from the
+// machine turns it on. A private key under its header is covered either way.
+func (r *Redactor) SetEncodedBlocks(on bool) {
+	r.mu.Lock()
+	r.blocks = on
+	r.mu.Unlock()
+}
+
 // SetShapeReporter installs a callback for credential-shape warnings. A
 // ShapeMatch contains only a kind and byte location, never the matched text.
 // Passing nil disables callbacks while leaving shape detection report-only.
@@ -149,9 +162,10 @@ func (r *Redactor) Writer(w io.Writer) io.WriteCloser {
 // DetectCredentialShapes finds common credential shapes without returning the
 // matching text. Shape detection is intentionally a warning signal: callers
 // should expect false positives and should not silently alter output from this
-// function alone.
+// function alone. Key material without a header is not looked for; see
+// SetEncodedBlocks.
 func DetectCredentialShapes(b []byte) []ShapeMatch {
-	return detectCredentialShapes(b)
+	return detectCredentialShapes(b, false)
 }
 
 func validSecretName(name string) bool {
@@ -170,6 +184,7 @@ func validSecretName(name string) bool {
 type redactorConfig struct {
 	matcher  *valueMatcher
 	shape    ShapeMode
+	blocks   bool
 	reporter func(ShapeMatch)
 	tailLen  int
 }
@@ -206,6 +221,7 @@ func (r *Redactor) snapshot() redactorConfig {
 	return redactorConfig{
 		matcher:  matcher,
 		shape:    r.shape,
+		blocks:   r.blocks,
 		reporter: r.reporter,
 		tailLen:  tailLen,
 	}
@@ -389,7 +405,7 @@ func (cfg redactorConfig) transformPrefix(b []byte, boundary int, inKey, final b
 
 	var shapes []ShapeMatch
 	if cfg.shape == ShapeMask || cfg.reporter != nil {
-		shapes = seenThroughShapes(plainCredentialShapes(plain), cuts)
+		shapes = seenThroughShapes(plainCredentialShapes(plain, cfg.blocks), cuts)
 	}
 	// blockEnd holds where key material ends; a writer reads it to know that
 	// its output stopped inside a key.
@@ -606,12 +622,12 @@ func (m *valueMatcher) addCandidates(b []byte, best map[int]matchCandidate) {
 	}
 }
 
-func detectCredentialShapes(b []byte) []ShapeMatch {
+func detectCredentialShapes(b []byte, blocks bool) []ShapeMatch {
 	if firstControl(b) < 0 {
-		return plainCredentialShapes(b)
+		return plainCredentialShapes(b, blocks)
 	}
 	plain, cuts := stripControl(b)
-	return seenThroughShapes(plainCredentialShapes(plain), cuts)
+	return seenThroughShapes(plainCredentialShapes(plain, blocks), cuts)
 }
 
 // seenThroughShapes places shapes found in stripped text in the text they
@@ -628,8 +644,9 @@ func seenThroughShapes(shapes []ShapeMatch, cuts []controlCut) []ShapeMatch {
 	return shapes
 }
 
-// plainCredentialShapes reads text that holds no control text.
-func plainCredentialShapes(b []byte) []ShapeMatch {
+// plainCredentialShapes reads text that holds no control text. With blocks
+// it also takes key material that stands without a header.
+func plainCredentialShapes(b []byte, blocks bool) []ShapeMatch {
 	var matches []ShapeMatch
 	for i := 0; i < len(b); {
 		var kind string
@@ -665,7 +682,11 @@ func plainCredentialShapes(b []byte) []ShapeMatch {
 		i = end
 	}
 	known := len(matches)
-	for _, block := range keyBlockShapes(b) {
+	var headerless []ShapeMatch
+	if blocks {
+		headerless = keyBlockShapes(b)
+	}
+	for _, block := range headerless {
 		inside := false
 		for _, m := range matches[:known] {
 			if inside = m.block && block.Offset >= m.Offset && block.Offset < m.Offset+m.Length; inside {
