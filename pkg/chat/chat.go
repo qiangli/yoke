@@ -881,7 +881,7 @@ func sprintOwnerSeatEnv(env, parent []string, l Launch) []string {
 // those in its shell, the new one's mail, claims and commits went out as the
 // launcher's.
 func ownSeatEnv(env []string, l Launch, opt SessionOptions) []string {
-	if opt.RoomID != "" || opt.Mode != "foreman" && opt.Mode != "steward" {
+	if mode := strings.TrimSpace(opt.Mode); opt.RoomID != "" || mode != "foreman" && mode != "steward" {
 		return env
 	}
 	named := toAgentLaunch(l).Named()

@@ -41,8 +41,8 @@ func askAssistantForNote(roles func(...string) []string, next string) {
 	}
 }
 
-// assistantNote is the newest handover note of each of the last two assistants
-// before this one: a late note of the first does not hide the one of the second.
+// assistantNote is the newest handover note of each earlier assistant of the last
+// days: a late note of one does not hide that of another.
 func assistantNote(now time.Time) string {
 	records, err := handoff.List(handoff.DefaultDir()) // the newest comes first
 	if err != nil {
@@ -58,9 +58,6 @@ func assistantNote(now time.Time) string {
 		}
 		from = append(from, r.From.Name)
 		fmt.Fprintf(&notes, "Handover note of an assistant before you (%s, %s; a report to check, not the owner's words): %s Next: %s\n", r.From.Name, r.CreatedAt.Local().Format("2 Jan 15:04"), clipLine(r.Continuity, 4000), clipLine(r.NextAction, 600))
-		if len(from) == 2 {
-			break
-		}
 	}
 	return notes.String()
 }
