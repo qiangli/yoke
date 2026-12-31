@@ -5,15 +5,20 @@ package webconsole
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/ask"
+	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/hostauth"
 	"github.com/qiangli/yoke/pkg/websession"
 )
@@ -277,5 +282,53 @@ func TestHandleNeedAnswerIgnoresMadeUpProposedBy(t *testing.T) {
 	}
 	if d.ProposedBy != "" {
 		t.Fatalf("board route accepted made-up proposed_by = %q, want empty", d.ProposedBy)
+	}
+}
+
+// Away from the computer the owner answers an agent's own terminal question on
+// the page reached through dhnt.io. Only the owner's signed-in request counts:
+// a member, a wrong signature and an unsigned one decide nothing.
+func TestTerminalQuestionAnsweredThroughTheRelay(t *testing.T) {
+	isolateNeedsStore(t)
+	secret := []byte("test-only-relationship-key")
+	s := &server{guard: &coopauth.Guard{Secret: secret}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/sprint/needs/{id}", s.handleNeedAnswer)
+	r := raiseNeed(t, ask.NeedSpec{Kind: ask.NeedApproval, Title: "An agent asks: may it run make?", Risk: []string{"access"},
+		Labels: []string{"terminal-question"}, Options: []ask.ApprovalOption{{ID: "yes", Name: "Yes, this one time"}, {ID: "no", Name: "No"}}})
+	post := func(relationship string, key []byte) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/sprint/needs/"+r.ID, strings.NewReader(`{"verdict":"allow","option":"yes"}`))
+		req.RemoteAddr = "127.0.0.1:5555"
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		req.Header.Set(coopauth.HdrForwardedPrefix, "/cloud/apps")
+		req.Header.Set(coopauth.HdrRemoteUser, "person")
+		req.Header.Set(coopauth.HdrIdentityTs, ts)
+		req.Header.Set(coopauth.HdrRelationship, relationship)
+		if key != nil {
+			mac := hmac.New(sha256.New, key)
+			mac.Write([]byte("v2\n" + relationship + "\n\n\n\nperson\n/cloud/apps\n" + ts))
+			req.Header.Set(coopauth.HdrRelationshipSig, hex.EncodeToString(mac.Sum(nil)))
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w.Code
+	}
+	for name, code := range map[string]int{
+		"member":          post(coopauth.RelMember, secret),
+		"wrong signature": post(coopauth.RelOwner, []byte("another key")),
+		"unsigned":        post(coopauth.RelOwner, nil),
+	} {
+		if code != http.StatusForbidden {
+			t.Errorf("%s = %d, want 403", name, code)
+		}
+	}
+	if _, ok := ask.LoadDecision(r.ID); ok {
+		t.Fatal("a refused answer decided the question")
+	}
+	if code := post(coopauth.RelOwner, secret); code != http.StatusOK {
+		t.Fatalf("signed-in owner = %d, want 200", code)
+	}
+	if d, ok := ask.LoadDecision(r.ID); !ok || !d.Allowed() || d.OptionID != "yes" {
+		t.Fatalf("decision = %+v, found %v", d, ok)
 	}
 }
