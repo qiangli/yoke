@@ -155,6 +155,16 @@ func TestTodayWaitHeldByRunningStarter(t *testing.T) {
 // A permission question is for the person alone: a running starter cannot
 // grant it, so the chain of command never holds one back.
 func TestTodayWaitPermissionStaysWithPersonEvenWhenHeld(t *testing.T) {
+	for kind, screen := range map[string]string{
+		"permission": "Do you want to run this command?\n❯ 1. Allow once\n  2. Always allow\n  3. No\n",
+		"sign-in":    "Enter your API key: ",
+	} {
+		t.Run(kind, func(t *testing.T) { waitStaysWithPerson(t, screen) })
+	}
+}
+
+func waitStaysWithPerson(t *testing.T, screen string) {
+	t.Helper()
 	isolateNeedsStore(t)
 	h, s, cookie := newTodayChatTestServer(t)
 	old := waitStillFor
@@ -171,7 +181,7 @@ func TestTodayWaitPermissionStaysWithPersonEvenWhenHeld(t *testing.T) {
 
 	dir := t.TempDir()
 	childScreen := filepath.Join(dir, "child-screen")
-	if err := os.WriteFile(childScreen, []byte("Do you want to run this command?\n❯ 1. Allow once\n  2. Always allow\n  3. No\n"), 0o600); err != nil {
+	if err := os.WriteFile(childScreen, []byte(screen), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	child := room.Card{
@@ -209,9 +219,9 @@ func TestTodayWaitPermissionStaysWithPersonEvenWhenHeld(t *testing.T) {
 	defer res.Body.Close()
 	b, _ := io.ReadAll(res.Body)
 	if !strings.Contains(string(b), `"count":1`) {
-		t.Fatalf("a permission question held by a running starter must still reach the person: %s", b)
+		t.Fatalf("a question only the person can answer, held by a running starter must still reach the person: %s", b)
 	}
 	if qs := s.openQuestions(time.Now()); len(qs) != 1 {
-		t.Fatalf("permission question missing from the desktop notice: %d", len(qs))
+		t.Fatalf("question missing from the desktop notice: %d", len(qs))
 	}
 }

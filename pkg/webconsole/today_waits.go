@@ -67,6 +67,12 @@ func waitAgentName(seat meet.TodaySeat) string {
 	return "Agent"
 }
 
+// personOnly tells the questions no agent can answer for the person: a
+// permission and a sign-in. The chain of command never holds one back.
+func personOnly(kind string) bool {
+	return kind == string(agentpty.WaitKindPermission) || kind == string(agentpty.WaitKindSignIn)
+}
+
 // startersByName picks, per member name, the row that best answers "is this
 // name running right now": a working row when one exists, else any row (its
 // Starter still names who to ask next if this name is not it).
@@ -130,10 +136,7 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 			continue
 		}
 		if m, ok := work[w.SessionKey]; ok {
-			// A permission question is for the person alone: a running
-			// starter cannot grant it, so the chain of command never
-			// holds one back.
-			if w.WaitKind != string(agentpty.WaitKindPermission) && heldByRunningStarter(m.Starter, byName) {
+			if !personOnly(w.WaitKind) && heldByRunningStarter(m.Starter, byName) {
 				delete(work, w.SessionKey)
 				continue
 			}

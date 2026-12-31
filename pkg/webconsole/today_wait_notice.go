@@ -167,7 +167,7 @@ func (s *server) openQuestions(now time.Time) []waitQuestion {
 		// A question the running starter still holds does not reach the
 		// desktop either: the chain of command holds it up the same way
 		// it holds up the board, unless it has already been handed over.
-		if w.WaitKind != string(agentpty.WaitKindPermission) {
+		if !personOnly(w.WaitKind) {
 			if m, ok := work[w.SessionKey]; ok && heldByRunningStarter(m.Starter, byName) {
 				continue
 			}
