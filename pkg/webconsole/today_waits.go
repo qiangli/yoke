@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpty"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
@@ -60,9 +61,75 @@ func (t *waitTracker) prune(live map[string]bool) {
 	}
 }
 
+func isBareToolName(name, cardTool string) bool {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return true
+	}
+	if cardTool != "" && strings.EqualFold(n, strings.TrimSpace(cardTool)) {
+		return true
+	}
+	switch strings.ToLower(n) {
+	case "claude", "claude code", "codex", "gemini", "agy", "muse", "agent":
+		return true
+	}
+	if cardTool != "" {
+		if t, ok := fleet.New().Tool(cardTool); ok && t.Display != "" && strings.EqualFold(n, t.Display) {
+			return true
+		}
+	}
+	return false
+}
+
 func waitAgentName(seat meet.TodaySeat) string {
-	if seat.Name != "" {
-		return seat.Name
+	card := seat.Window()
+	member := strings.TrimSpace(card.Member)
+	if member == "" && strings.HasPrefix(seat.ID, "member:") {
+		member = strings.TrimSpace(strings.TrimPrefix(seat.ID, "member:"))
+	}
+	if member != "" {
+		if a, ok := fleet.New().Agent(member); ok {
+			if nick := strings.TrimSpace(a.NickName()); !isBareToolName(nick, card.Tool) {
+				return nick
+			}
+		}
+		if nick := strings.TrimSpace(card.Nick); nick != "" && nick != card.ID && !isBareToolName(nick, card.Tool) {
+			return nick
+		}
+		if !isBareToolName(member, card.Tool) {
+			return member
+		}
+	}
+	if nick := strings.TrimSpace(card.Nick); nick != "" && nick != card.ID && !isBareToolName(nick, card.Tool) {
+		return nick
+	}
+	if name := strings.TrimSpace(seat.Name); !isBareToolName(name, card.Tool) {
+		return name
+	}
+	if id := strings.TrimSpace(card.ID); id != "" {
+		return id
+	}
+	if id, ok := strings.CutPrefix(seat.ID, "session:"); ok && strings.TrimSpace(id) != "" {
+		return strings.TrimSpace(id)
+	}
+	if name := strings.TrimSpace(seat.Name); name != "" {
+		return name
+	}
+	return "Agent"
+}
+
+func memberWaitName(m team.Member, c room.Card) string {
+	if nick := strings.TrimSpace(m.Nick); !isBareToolName(nick, c.Tool) {
+		return nick
+	}
+	if name := strings.TrimSpace(m.Name); !isBareToolName(name, c.Tool) {
+		return name
+	}
+	if member := strings.TrimSpace(c.Member); !isBareToolName(member, c.Tool) {
+		return member
+	}
+	if id := strings.TrimSpace(c.ID); id != "" {
+		return id
 	}
 	return "Agent"
 }
@@ -248,10 +315,7 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 				continue
 			}
 			if asksPersonOnly(m, c) {
-				name := m.Nick
-				if name == "" {
-					name = m.Name
-				}
+				name := memberWaitName(m, c)
 				since := m.LastOutput
 				if since.Before(m.Since) {
 					since = m.Since
