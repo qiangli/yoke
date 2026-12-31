@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/coopauth"
 )
 
 func todayPhoneFixture(t *testing.T) (http.Handler, *server, *http.Cookie, string) {
@@ -103,5 +105,45 @@ func TestTodayPhoneStream(t *testing.T) {
 	}
 	if _, ok := s.pairing.mustLoad(t).findDevice(other.ID, time.Now()); !ok {
 		t.Fatal("other device lost")
+	}
+}
+
+// TestTodayScopeInstallPaths covers the mounted resources and keeps other Today
+// endpoints closed. Console-wide page assets are independently available.
+func TestTodayScopeInstallPaths(t *testing.T) {
+	h, s, c, _ := todayPhoneFixture(t)
+	for _, path := range []string{"/today", "/today/", "/today/index.html", "/today/data.json", "/today/view.json", "/today/feed", "/today/stream", "/today.js", "/today_chat.js", "/pulse.js", "/today-sw.js", "/offline.html", "/today/today.webmanifest"} {
+		t.Run(path, func(t *testing.T) {
+			if !s.scopeAllows([]string{"today"}, path) {
+				t.Error("today scope refused", path)
+			}
+			if s.scopeAllows([]string{"meet"}, path) {
+				t.Error("without today admitted", path)
+			}
+		})
+	}
+	for _, path := range []string{"/today/unknown", "/today/site.json", "/api/today/chat/session", "/today/today-sw.js", "/today/offline.html"} {
+		if s.scopeAllows([]string{"today"}, path) {
+			t.Error("unexpected grant", path)
+		}
+	}
+	w := teamReq(h, "GET", "/today/unknown", "localhost", "", "", c, false)
+	if w.Code != http.StatusForbidden || !strings.Contains(strings.ToLower(w.Body.String()), "computer") || strings.Contains(strings.ToLower(w.Body.String()), "re-pair") {
+		t.Errorf("misleading refusal: %d %s", w.Code, w.Body.String())
+	}
+	for _, path := range []string{"/today/today.webmanifest", "/today/today-sw.js", "/today/offline.html"} {
+		w := teamReq(h, "POST", path, "localhost", "http://localhost", "", c, false)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("POST %s = %d", path, w.Code)
+		}
+	}
+}
+
+func TestTodayPhoneMountedManifest(t *testing.T) {
+	_, s, c, _ := todayPhoneFixture(t)
+	h := s.consoleGate(coopauth.Mount("/today", s.todayFrameHandler(http.NotFoundHandler())))
+	w := teamReq(h, "GET", "/today/today.webmanifest", "localhost", "", "", c, false)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/manifest+json" {
+		t.Fatalf("mounted manifest: %d %q", w.Code, w.Header().Get("Content-Type"))
 	}
 }

@@ -367,6 +367,10 @@ func (s *server) deviceAdmits(w http.ResponseWriter, r *http.Request, deviceID s
 			http.Error(w, "Pair again with Team selected to manage members.", http.StatusForbidden)
 			return device{}, false
 		}
+		if s.newScopeSet(d.Scope)[seg] {
+			http.Error(w, "A paired phone or browser cannot open this page. Open it on the computer itself.", http.StatusForbidden)
+			return device{}, false
+		}
 		http.Error(w, fmt.Sprintf(
 			"this device is paired for %s and %q is not in that scope; re-pair with: bashy app pair --allow %s",
 			strings.Join(d.Scope, ", "), name, name), http.StatusForbidden)

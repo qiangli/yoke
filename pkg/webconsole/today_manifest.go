@@ -15,7 +15,12 @@ import (
 // one applies), trailing-slashed; iconPrefix is resolved the same way a
 // browser resolves a manifest icon src: relative to the manifest's own URL.
 func todayManifestJSON(scope, iconPrefix string) []byte {
-	type icon struct{ Src, Sizes, Type, Purpose string }
+	type icon struct {
+		Src     string `json:"src"`
+		Sizes   string `json:"sizes"`
+		Type    string `json:"type"`
+		Purpose string `json:"purpose"`
+	}
 	m := struct {
 		Name            string `json:"name"`
 		ShortName       string `json:"short_name"`

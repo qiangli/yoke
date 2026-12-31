@@ -159,7 +159,7 @@ func (s *server) scopeAllows(scope []string, path string) bool {
 		return set["team"]
 	case "/api/team/add", "/api/team/stop", "/api/team/remove":
 		return set["team"] && set[scopeTeamWrite]
-	case "/today", "/today/", "/today/index.html", "/today/data.json", "/today/view.json", "/today/feed", "/today/stream", "/today.js", "/today_chat.js", "/pulse.js":
+	case "/today", "/today/", "/today/index.html", "/today/today.webmanifest", "/today/data.json", "/today/view.json", "/today/feed", "/today/stream", "/today.js", "/today_chat.js", "/pulse.js", "/today-sw.js", "/offline.html":
 		return set["today"]
 	case "/api/today/chat/messages":
 		return hasTodayReadScope(set)

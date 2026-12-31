@@ -61,6 +61,24 @@ func TestTodayManifestServed(t *testing.T) {
 		t.Fatalf("Content-Type = %q", ct)
 	}
 	raw := w.Body.String()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &fields); err != nil {
+		t.Fatal(err)
+	}
+	var icons []map[string]json.RawMessage
+	if err := json.Unmarshal(fields["icons"], &icons); err != nil || len(icons) == 0 {
+		t.Fatalf("icons: %v", err)
+	}
+	for _, icon := range icons {
+		for _, name := range []string{"src", "sizes", "type", "purpose"} {
+			if _, ok := icon[name]; !ok {
+				t.Errorf("missing exact icon field %q in %s", name, raw)
+			}
+			if _, ok := icon[strings.ToUpper(name[:1])+name[1:]]; ok {
+				t.Errorf("capitalized icon field %q in %s", name, raw)
+			}
+		}
+	}
 	for _, secret := range []string{"token", "ticket", "secret", "account", "session", "cookie", "password"} {
 		if strings.Contains(strings.ToLower(raw), secret) {
 			t.Fatalf("manifest names %q", secret)
