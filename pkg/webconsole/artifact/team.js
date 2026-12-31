@@ -238,7 +238,7 @@
     for (const b of views.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed', String(b.dataset.view === value));
     chainEl.hidden = value !== 'chain';
     work.hidden = value !== 'work';
-    membersTitleEl.hidden = listEl.hidden = value !== 'members';
+    membersTitleEl.hidden = listEl.hidden = document.getElementById('team-members-roles').hidden = value !== 'members';
     sortEl.parentElement.hidden = value === 'chain'; // the tree has its own order
     if (value !== 'members') pickerEl.hidden = true;
     if (value !== 'chain') closeChoices();
@@ -684,6 +684,7 @@
     };
     return;
   }
+  for (const b of document.querySelectorAll('.tm-change-roles')) b.onclick = () => switchView('chain');
   for (const b of views.querySelectorAll('[data-view]')) b.onclick = () => switchView(b.dataset.view);
   sortEl.onchange = () => {
     try { localStorage.setItem('team.sort', sortEl.value); } catch {}
