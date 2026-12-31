@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 )
 
@@ -64,6 +65,7 @@ func leaked(out string, lines []string) string {
 }
 
 func TestKeyBodyIsMasked(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	_, lines := testKey(t)
 	body := lines[1 : len(lines)-1]
 	block := strings.Join(lines, "\n") + "\n"
@@ -118,6 +120,7 @@ func TestKeyBlockSlashesAndLeadingPlus(t *testing.T) {
 	slash2 := strings.Repeat("Jk6/", 3) + strings.Repeat("Lm7nPq8r", 6) + "St9u"
 	plus1 := "+" + strings.Repeat("aB3dE5fG", 7) + "hI7jK9l"
 	plus2 := strings.Repeat("mN2pQ4rS", 8)
+	plusBoth2 := "+" + strings.Repeat("mN2pQ4rS", 7) + "tU6vW8x"
 	plusOnly1 := "+" + strings.Repeat("aBcDeFgH", 7) + "iJkLmNo"
 	plusOnly2 := strings.Repeat("pQrStUvW", 8)
 
@@ -131,6 +134,11 @@ func TestKeyBlockSlashesAndLeadingPlus(t *testing.T) {
 			"two lines, first starts with plus",
 			"x\n" + plus1 + "\n" + plus2 + "\ny\n",
 			"x\n[redacted:key-or-encoded-block]\ny\n",
+		},
+		{
+			"two lines, both start with plus (residual keeps leading plus)",
+			"x\n" + plus1 + "\n" + plusBoth2 + "\ny\n",
+			"x\n+[redacted:key-or-encoded-block]\ny\n",
 		},
 		{
 			"two lines, leading plus is the only mixed char",
