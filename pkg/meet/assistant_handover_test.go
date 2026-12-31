@@ -1,0 +1,71 @@
+package meet
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/handoff"
+	"github.com/qiangli/yoke/pkg/principal"
+	"github.com/qiangli/yoke/pkg/room"
+)
+
+func TestOldAssistantIsAskedForItsNote(t *testing.T) {
+	cards := todayFixture(t)
+	*cards = []room.Card{
+		{ID: "old-session", Nick: "Orchid", CtlSock: "a"},
+		{ID: "old-oneshot", Nick: "Orchid"},
+		{ID: "another", Nick: "Maple", CtlSock: "b"},
+	}
+	steer := assistantSteer
+	t.Cleanup(func() { assistantSteer = steer })
+	asked := make(chan string, 3)
+	assistantSteer = func(id, _, text string) (chat.SteerReceipt, error) {
+		asked <- id + " " + text
+		return chat.SteerReceipt{}, nil
+	}
+	roles := func(ids ...string) []string {
+		if slices.Contains(ids, "Orchid") {
+			return []string{"assistant"}
+		}
+		return nil
+	}
+	askAssistantForNote(roles, "Willow")
+	select {
+	case got := <-asked:
+		if !strings.HasPrefix(got, "old-session ") || !strings.Contains(got, "Willow is now") || !strings.Contains(got, "bashy handoff --as role:assistant") {
+			t.Fatal(got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the old assistant was not asked")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if len(asked) != 0 {
+		t.Fatal("somebody else was asked too: ", <-asked)
+	}
+}
+
+func TestNewAssistantReadsTheNote(t *testing.T) {
+	todayFixture(t)
+	now := time.Now()
+	for id, r := range map[string]handoff.Record{
+		"20260101T000000Z-00000001": {Role: "role:assistant", CreatedAt: now.Add(-8 * 24 * time.Hour), Continuity: "long over"},
+		"20260101T000000Z-00000002": {Role: "role:assistant", CreatedAt: now.Add(-time.Hour), Continuity: "the plumber\ncalls at noon", NextAction: "ring back"},
+		"20260101T000000Z-00000003": {Role: "role:steward", CreatedAt: now, Continuity: "not for this seat"},
+	} {
+		r.ID, r.From = id, principal.Ref{Name: "orchid"}
+		if _, err := handoff.Save(handoff.DefaultDir(), &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dm, err := ensureRelayDM("assistant", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := nextAssistantPrompt(t, dm)
+	if !strings.Contains(prompt, "the assistant before you (orchid") || !strings.Contains(prompt, "the plumber calls at noon Next: ring back") || strings.Contains(prompt, "long over") || strings.Contains(prompt, "not for this seat") {
+		t.Fatal(prompt)
+	}
+}

@@ -99,7 +99,7 @@ func (d relayDM) promptAt(request string, text string) func() (string, error) {
 		}
 		brief, err := agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
 		if d.Agent == "assistant" {
-			brief = assistantBrief + openUpdateBrief(events) + brief
+			brief = assistantBrief + assistantNote(nowFn()) + openUpdateBrief(events) + brief
 		}
 		return brief + text, err
 	}

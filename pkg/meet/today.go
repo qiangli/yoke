@@ -792,7 +792,13 @@ func AssignTodayAssistant(human, name string) (team.AssistantCandidate, error) {
 	if assistantIsWorking(dm.room.ID) {
 		return team.AssistantCandidate{}, ErrAssistantAnswering
 	}
-	return team.AssignAssistant(human, name)
+	old, _ := team.CurrentAssistant()
+	roles := team.HostRoles(time.Now())
+	chosen, err := team.AssignAssistant(human, name)
+	if err == nil && old != chosen.Name {
+		askAssistantForNote(roles, team.AssistantDisplayName(chosen.Name))
+	}
+	return chosen, err
 }
 
 // Only a targeted owner reply closes an update. Never infer a recipient
