@@ -249,8 +249,22 @@ func firstControl(b []byte) int {
 	return -1
 }
 
+// controlReading says how much text a control character takes with it.
+// Readers do not agree: a terminal takes a sequence as a whole and a string
+// up to its end; a terminal that does not know the string, or a reader that
+// only drops the control characters, shows what follows. A value is looked
+// for under each reading, so that no reader can put together what was not
+// found.
+type controlReading uint8
+
+const (
+	readSequences controlReading = iota // a sequence as a whole, a string up to its end
+	readOpeners                         // a sequence as a whole, of a string only its opener
+	readBytes                           // the control characters themselves and nothing after them
+)
+
 // controlEnd returns the end of the control text that starts at i.
-func controlEnd(b []byte, i int) int {
+func controlEnd(b []byte, i int, how controlReading) int {
 	end, kind := i+1, b[i]
 	if kind == 0xc2 {
 		end, kind = i+2, 0
@@ -260,7 +274,10 @@ func controlEnd(b []byte, i int) int {
 		case 0x90, 0x98, 0x9d, 0x9e, 0x9f:
 			kind = ']'
 		}
-	} else if kind != 0x1b || end >= len(b) {
+		if how == readBytes {
+			return end
+		}
+	} else if kind != 0x1b || end >= len(b) || how == readBytes {
 		return end
 	} else {
 		kind = b[end]
@@ -276,6 +293,9 @@ func controlEnd(b []byte, i int) int {
 			end++
 		}
 	case ']', 'P', 'X', '^', '_': // a string, closed by BEL or ESC \ in its line
+		if how == readOpeners {
+			return end
+		}
 		for end < len(b) && b[end] != '\n' {
 			if b[end] == 0x07 {
 				return end + 1
@@ -300,13 +320,39 @@ func controlEnd(b []byte, i int) int {
 	return end
 }
 
+// plainControl reports control text that reads the same under every
+// reading as far as a value goes: a single control character, or a colour
+// or erase sequence in its common form, ESC [ digits m or K. Dropped as
+// bytes it leaves "[", which is part of no value, and letters that begin
+// none.
+func plainControl(b []byte, i, end int) bool {
+	if end-i == 1 || end-i == 2 && b[i] == 0xc2 {
+		return true
+	}
+	if end-i < 3 || b[i] != 0x1b || b[i+1] != '[' || b[end-1] != 'm' && b[end-1] != 'K' {
+		return false
+	}
+	for _, c := range b[i+2 : end-1] {
+		if (c < '0' || c > '9') && c != ';' {
+			return false
+		}
+	}
+	return true
+}
+
 // controlCut says that removed bytes were taken out before plain[at].
 type controlCut struct{ at, removed int }
 
 // stripControl returns b without control text and where it was cut.
 func stripControl(b []byte) ([]byte, []controlCut) {
-	plain := make([]byte, 0, len(b))
-	var cuts []controlCut
+	plain, cuts, _ := stripControlAs(b, readSequences)
+	return plain, cuts
+}
+
+// stripControlAs strips under one reading. other reports control text that
+// another reading takes differently in a way that matters for a value.
+func stripControlAs(b []byte, how controlReading) (plain []byte, cuts []controlCut, other bool) {
+	plain = make([]byte, 0, len(b))
 	removed := 0
 	for i := 0; i < len(b); {
 		if !controlAt(b, i) {
@@ -314,7 +360,8 @@ func stripControl(b []byte) ([]byte, []controlCut) {
 			i++
 			continue
 		}
-		end := controlEnd(b, i)
+		end := controlEnd(b, i, how)
+		other = other || !plainControl(b, i, end)
 		removed += end - i
 		i = end
 		if n := len(cuts); n > 0 && cuts[n-1].at == len(plain) {
@@ -323,7 +370,7 @@ func stripControl(b []byte) ([]byte, []controlCut) {
 			cuts = append(cuts, controlCut{len(plain), removed})
 		}
 	}
-	return plain, cuts
+	return plain, cuts, other
 }
 
 // seenThrough maps a span found in stripped text back to the text it was
@@ -348,4 +395,38 @@ func seenThrough(cuts []controlCut, start, end int) (int, int) {
 		return at(start), at(start)
 	}
 	return at(start), at(end-1) + 1
+}
+
+// reading is one way to read a text: its plain form, and how a span found
+// there is placed in the text it was made from. The plain form is for
+// finding only; what goes out is the text itself.
+type reading struct {
+	plain []byte
+	cuts  []controlCut
+}
+
+// place returns the span of the text for a span of the plain form.
+func (r reading) place(start, end int) (int, int) {
+	if len(r.cuts) == 0 {
+		return start, end
+	}
+	return seenThrough(r.cuts, start, end)
+}
+
+// readings returns the ways b is read. The first is the reading of a
+// terminal, or b itself when it holds no control text; the others exist
+// only where a reader could see something else.
+func readings(b []byte) []reading {
+	if firstControl(b) < 0 {
+		return []reading{{plain: b}}
+	}
+	plain, cuts, other := stripControlAs(b, readSequences)
+	all := []reading{{plain: plain, cuts: cuts}}
+	if other {
+		for _, how := range []controlReading{readOpeners, readBytes} {
+			plain, cuts, _ := stripControlAs(b, how)
+			all = append(all, reading{plain: plain, cuts: cuts})
+		}
+	}
+	return all
 }

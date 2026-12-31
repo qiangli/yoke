@@ -455,24 +455,23 @@ func (cfg redactorConfig) transformPrefix(b []byte, boundary int, inKey, final b
 	if cfg.matcher != nil {
 		cfg.matcher.addCandidates(b, best)
 	}
-	// Control text does not hide a value: what is found in the text without
-	// it is masked in the text with it.
-	plain, cuts := b, []controlCut(nil)
-	if firstControl(b) >= 0 {
-		plain, cuts = stripControl(b)
-		if cfg.matcher != nil {
+	// Control text does not hide a value: what is found in a plain form of
+	// the text is masked in the text itself.
+	all := readings(b)
+	plain, cuts := all[0].plain, all[0].cuts
+	var shapes []ShapeMatch
+	for i, r := range all {
+		if cfg.matcher != nil && (i > 0 || len(r.cuts) > 0) {
 			seen := make(map[int]matchCandidate)
-			cfg.matcher.addCandidates(plain, seen)
+			cfg.matcher.addCandidates(r.plain, seen)
 			for start, candidate := range seen {
-				start, candidate.end = seenThrough(cuts, start, candidate.end)
+				start, candidate.end = r.place(start, candidate.end)
 				setCandidate(best, start, candidate)
 			}
 		}
-	}
-
-	var shapes []ShapeMatch
-	if cfg.shape == ShapeMask || cfg.reporter != nil {
-		shapes = seenThroughShapes(plainCredentialShapes(plain, cfg.blocks), cuts)
+		if cfg.shape == ShapeMask || cfg.reporter != nil {
+			shapes = addShapes(shapes, r.shapes(cfg.blocks))
+		}
 	}
 	// blockEnd holds where key material ends; a writer reads it to know that
 	// its output stopped inside a key.
@@ -690,23 +689,40 @@ func (m *valueMatcher) addCandidates(b []byte, best map[int]matchCandidate) {
 }
 
 func detectCredentialShapes(b []byte, blocks bool) []ShapeMatch {
-	if firstControl(b) < 0 {
-		return plainCredentialShapes(b, blocks)
+	var shapes []ShapeMatch
+	for _, r := range readings(b) {
+		shapes = addShapes(shapes, r.shapes(blocks))
 	}
-	plain, cuts := stripControl(b)
-	return seenThroughShapes(plainCredentialShapes(plain, blocks), cuts)
+	return shapes
 }
 
-// seenThroughShapes places shapes found in stripped text in the text they
-// were stripped from.
-func seenThroughShapes(shapes []ShapeMatch, cuts []controlCut) []ShapeMatch {
-	if len(cuts) == 0 {
+// shapes returns the shapes of the plain form, placed in the text.
+func (r reading) shapes(blocks bool) []ShapeMatch {
+	shapes := plainCredentialShapes(r.plain, blocks)
+	if len(r.cuts) == 0 {
 		return shapes
 	}
 	for i, m := range shapes {
-		start, end := seenThrough(cuts, m.Offset, m.Offset+m.Length)
+		start, end := r.place(m.Offset, m.Offset+m.Length)
 		shapes[i].Offset, shapes[i].Length = start, end-start
-		shapes[i].contextStart, _ = seenThrough(cuts, m.contextStart, m.contextStart)
+		shapes[i].contextStart, _ = r.place(m.contextStart, m.contextStart)
+	}
+	return shapes
+}
+
+// addShapes adds what another reading found, without what is known already.
+func addShapes(shapes, more []ShapeMatch) []ShapeMatch {
+	if len(shapes) == 0 || len(more) == 0 {
+		return append(shapes, more...)
+	}
+	known := make(map[[2]int]bool, len(shapes))
+	for _, m := range shapes {
+		known[[2]int{m.Offset, m.Length}] = true
+	}
+	for _, m := range more {
+		if !known[[2]int{m.Offset, m.Length}] {
+			shapes = append(shapes, m)
+		}
 	}
 	return shapes
 }
