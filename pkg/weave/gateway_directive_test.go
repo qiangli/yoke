@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -562,7 +563,15 @@ func gatewayGatedRun(t *testing.T, g *gatewayConductor, c *gatewayTestClient, ta
 	waitGatewayState(t, g, key, "needs-approval")
 	deadline := time.After(2 * time.Second)
 	for {
-		for _, emitted := range c.snapshot() {
+		// The record is written before its event is sent. A caller that counts
+		// events next must not meet that one late.
+		events := c.snapshot()
+		if !slices.ContainsFunc(events, func(e AppendEventReq) bool {
+			return e.Kind == "state" && strings.Contains(string(e.Detail), `"needs-approval"`)
+		}) {
+			events = nil
+		}
+		for _, emitted := range events {
 			if emitted.Kind != "approval" {
 				continue
 			}
