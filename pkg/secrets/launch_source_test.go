@@ -29,7 +29,7 @@ func TestAgentStartsUseWorkerEnvironment(t *testing.T) {
 		"weave_heartbeat.go:runWeaveHeartbeat:self":            1,
 		"weave_heartbeat_unix.go:weaveHeartbeatDaemonize:self": 1,
 		"weave_impl.go:weaveSpawnResumeWrapper:exe":            1, // re-enters runWeaveStart
-		"weave_impl.go:runWeaveShell:shell":                    1,
+		"weave_impl.go:workspaceShell:shell":                   2, // interactive weave shell, with -i for Bashy
 		// These launchers already set the environment through WorkerEnv.
 		"weave_tools.go:liveProbeReady:tool":      1,
 		"weave_autopilot.go:Run:m.Bin":            1,
