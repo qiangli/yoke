@@ -660,7 +660,8 @@ func plainCredentialShapes(b []byte, blocks bool) []ShapeMatch {
 		var kind string
 		var end int
 		switch {
-		case bytes.HasPrefix(b[i:], []byte("sk-")):
+		// In desk- and task- identifiers the prefix is part of a word.
+		case bytes.HasPrefix(b[i:], []byte("sk-")) && (i == 0 || !asciiAlphaNum(b[i-1])):
 			end = tokenEnd(b, i+3, i)
 			if end-(i+3) >= 16 {
 				kind = "openai-key"
