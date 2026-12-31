@@ -212,6 +212,16 @@ func BossOf(m Member, ctx BossContext) Boss {
 	if found, ok := lookup(self); ok {
 		self = found.Name
 	}
+	selfKey := normAgent(self)
+	isSelf := func(name string) bool {
+		if sameAgent(name, self) || sameAgent(name, m.Name) || (m.Session != "" && sameAgent(name, m.Session)) {
+			return true
+		}
+		if found, ok := lookup(name); ok {
+			return sameAgent(found.Name, self)
+		}
+		return false
+	}
 
 	isAssistant := slices.Contains(m.Seats, "assistant") || sameAgent(self, assistantName)
 	if isAssistant {
@@ -236,6 +246,80 @@ func BossOf(m Member, ctx BossContext) Boss {
 		return Boss{}, false
 	}
 
+	fallbackUpper := func() Boss {
+		if b, ok := upper(); ok {
+			return b
+		}
+		return Boss{Kind: "owner", Role: "owner"}
+	}
+
+	// reachesSelf reports whether following candidate's own upward chain
+	// (sprint manager, assigned boss, or starter — through running AND idle
+	// rows) leads back to self.
+	reachesSelf := func(candidate Member) bool {
+		if selfKey == "" {
+			return false
+		}
+		visited := map[string]bool{}
+		cur := candidate
+		for {
+			ck := normAgent(cur.Name)
+			if ck == "" {
+				return false
+			}
+			if ck == selfKey || isSelf(cur.Name) {
+				return true
+			}
+			if visited[ck] {
+				return false
+			}
+			visited[ck] = true
+
+			if slices.Contains(cur.Seats, "assistant") || sameAgent(cur.Name, assistantName) {
+				return false
+			}
+			if slices.Contains(cur.Seats, "steward") || sameAgent(cur.Name, stewardName) {
+				return false
+			}
+
+			var nextName string
+			if cur.Sprint > 0 {
+				sprintRole := fmt.Sprintf("conductor:%d", cur.Sprint)
+				mgrName := managers[cur.Sprint]
+				if slices.Contains(cur.Seats, sprintRole) || (mgrName != "" && sameAgent(cur.Name, mgrName)) {
+					return false
+				}
+				nextName = mgrName
+			} else if assigned := strings.TrimSpace(cur.AssignedBoss); assigned != "" {
+				low := strings.ToLower(assigned)
+				switch {
+				case low == "owner", low == "steward", low == "assistant":
+					return false
+				case strings.HasPrefix(low, "conductor:"):
+					if n, err := strconv.ParseInt(strings.TrimPrefix(low, "conductor:"), 10, 64); err == nil && n > 0 {
+						nextName = managers[n]
+					}
+				default:
+					nextName = assigned
+				}
+			} else {
+				nextName = cur.Starter
+			}
+
+			if strings.TrimSpace(nextName) == "" {
+				return false
+			}
+			if isSelf(nextName) {
+				return true
+			}
+			next, ok := lookup(nextName)
+			if !ok {
+				return false
+			}
+			cur = next
+		}
+	}
+
 	roleForMember := func(p Member) string {
 		if sameAgent(p.Name, assistantName) || slices.Contains(p.Seats, "assistant") {
 			return "assistant"
@@ -255,20 +339,20 @@ func BossOf(m Member, ctx BossContext) Boss {
 	if m.Sprint > 0 {
 		sprintRole := fmt.Sprintf("conductor:%d", m.Sprint)
 		mgrName := managers[m.Sprint]
-		isManager := slices.Contains(m.Seats, sprintRole) || (mgrName != "" && sameAgent(self, mgrName))
+		isManager := slices.Contains(m.Seats, sprintRole) || (mgrName != "" && isSelf(mgrName))
 		if isManager {
-			if b, ok := upper(); ok {
-				return b
-			}
-			return Boss{Kind: "owner", Role: "owner"}
+			return fallbackUpper()
 		}
 		mgrRunning := false
-		if mgrName != "" && !sameAgent(mgrName, self) {
+		if mgrName != "" && !isSelf(mgrName) {
 			if mgr, ok := lookup(mgrName); ok {
+				if reachesSelf(mgr) {
+					return fallbackUpper()
+				}
 				mgrName = mgr.Name
 				mgrRunning = mgr.Working()
 			}
-		} else if sameAgent(mgrName, self) {
+		} else if isSelf(mgrName) {
 			mgrName = ""
 		}
 		_, watchedAbove := upper()
@@ -297,8 +381,14 @@ func BossOf(m Member, ctx BossContext) Boss {
 			mgrRunning := false
 			if n, err := strconv.ParseInt(strings.TrimPrefix(low, "conductor:"), 10, 64); err == nil && n > 0 {
 				mgrName = managers[n]
-				if mgrName != "" && !sameAgent(mgrName, self) {
+				if slices.Contains(m.Seats, low) || (mgrName != "" && isSelf(mgrName)) {
+					return fallbackUpper()
+				}
+				if mgrName != "" {
 					if mgr, ok := lookup(mgrName); ok {
+						if reachesSelf(mgr) {
+							return fallbackUpper()
+						}
 						mgrName = mgr.Name
 						mgrRunning = mgr.Working()
 					}
@@ -306,19 +396,23 @@ func BossOf(m Member, ctx BossContext) Boss {
 			}
 			return Boss{Kind: "assigned", Role: low, Member: mgrName, Running: mgrRunning, Watched: mgrRunning || watchedAbove}
 		default:
-			if !sameAgent(assigned, self) {
-				if p, ok := lookup(assigned); ok {
-					return Boss{Kind: "assigned", Role: roleForMember(p), Member: p.Name, Running: p.Working(), Watched: p.Working() || watchedAbove}
-				}
-				return Boss{Kind: "assigned", Role: assigned, Running: false, Watched: watchedAbove}
+			if isSelf(assigned) {
+				return fallbackUpper()
 			}
+			if p, ok := lookup(assigned); ok {
+				if isSelf(p.Name) || reachesSelf(p) {
+					return fallbackUpper()
+				}
+				return Boss{Kind: "assigned", Role: roleForMember(p), Member: p.Name, Running: p.Working(), Watched: p.Working() || watchedAbove}
+			}
+			return Boss{Kind: "assigned", Role: assigned, Running: false, Watched: watchedAbove}
 		}
 	}
 
 	starter := m.Starter
 	seen := map[string]bool{}
-	if k := normAgent(self); k != "" {
-		seen[k] = true
+	if selfKey != "" {
+		seen[selfKey] = true
 	}
 	for starter != "" {
 		k := normAgent(starter)
@@ -330,7 +424,7 @@ func BossOf(m Member, ctx BossContext) Boss {
 		if !ok {
 			break
 		}
-		if p.Working() && !sameAgent(p.Name, self) {
+		if p.Working() && !isSelf(p.Name) && !reachesSelf(p) {
 			return Boss{
 				Kind:    "starter",
 				Role:    roleForMember(p),
@@ -342,10 +436,7 @@ func BossOf(m Member, ctx BossContext) Boss {
 		starter = p.Starter
 	}
 
-	if b, ok := upper(); ok {
-		return b
-	}
-	return Boss{Kind: "owner", Role: "owner"}
+	return fallbackUpper()
 }
 
 // peekGraph loads the team graph without taking locks or mutating roles.json.
