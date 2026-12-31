@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -239,17 +240,27 @@ func TestWaitNoticeWaitsWhileThePersonTypes(t *testing.T) {
 	if typedWithin(cmd.Process.Pid, time.Now().Add(time.Hour), waitNoticeIdle) {
 		t.Fatal("an idle terminal counted as typed in")
 	}
-	typed := func() bool { return typedWithin(cmd.Process.Pid, time.Now(), 800*time.Millisecond) }
-	time.Sleep(1200 * time.Millisecond)
+	// Linux moves a terminal's access time only when a new 8-second step begins
+	// (whole seconds), so there one key may stay unseen: type across a full step.
+	window, limit := 800*time.Millisecond, 3*time.Second
+	if runtime.GOOS == "linux" {
+		window, limit = 2*time.Second, 12*time.Second
+	}
+	typed := func() bool { return typedWithin(cmd.Process.Pid, time.Now(), window) }
+	time.Sleep(window + 400*time.Millisecond)
 	if typed() {
 		t.Fatal("nobody typed yet")
 	}
-	if _, err := master.Write([]byte("y\n")); err != nil {
-		t.Fatal(err)
-	}
-	for end := time.Now().Add(3 * time.Second); !typed(); time.Sleep(20 * time.Millisecond) {
+	var next time.Time // when to type again
+	for end := time.Now().Add(limit); !typed(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("a key in the terminal was not seen")
+		}
+		if next.IsZero() || runtime.GOOS == "linux" && time.Now().After(next) {
+			if _, err := master.Write([]byte("y\n")); err != nil {
+				t.Fatal(err)
+			}
+			next = time.Now().Add(200 * time.Millisecond)
 		}
 	}
 }
