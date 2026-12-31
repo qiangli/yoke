@@ -208,6 +208,7 @@ type server struct {
 	servers       shapedServers // declared shaped app servers (shaped_server.go)
 	todayStreams  todayStreams  // shared Today readers (today_stream.go)
 	waits         waitTracker   // terminal screens standing still (today_waits.go)
+	notices       waitNotices   // questions already shown or announced (today_wait_notice.go)
 	// consoleSeed runs the launcher presentation's source seed once per
 	// process (console_shaped.go); consoleSeedErr is its memoized outcome.
 	consoleSeed    sync.Once

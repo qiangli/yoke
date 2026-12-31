@@ -304,6 +304,11 @@ func runServe(ctx context.Context, out io.Writer, opts Options, bind string, por
 		return err
 	}
 	defer func() { _ = closer() }()
+	// Only the console on the usual address watches: a second one on another
+	// port would tell the person twice.
+	if WaitNotice != nil && port == DefaultPort {
+		go console.watchWaits(ctx, out)
+	}
 
 	h := hostguard.Wrap(guardOptions(opts.Names), raw)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}

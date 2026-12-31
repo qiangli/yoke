@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpty"
-	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
@@ -80,20 +79,15 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 			work[m.WindowKey] = m
 		}
 	}
-	handed := map[string]bool{} // sessions whose question already has its own request
-	pending, _ := ask.PendingNeeds()
-	for _, p := range pending {
-		if from, ok := p.TerminalQuestion(); ok && from != "" {
-			handed[from] = true
-		}
-	}
+	handed := handedQuestions(now) // these show as their own request
+	has := func(id string) bool { _, ok := handed[id]; return ok && id != "" }
 	for _, w := range waits {
 		card, ok := meet.TodayWindow(w.SessionKey)
 		if !ok || !s.canWriteTerminal(r, card) {
 			delete(work, w.SessionKey)
 			continue
 		}
-		if w.WaitKind == string(agentpty.WaitKindPermission) && (handed[card.ID] || card.Nick != "" && handed[card.Nick]) {
+		if w.WaitKind == string(agentpty.WaitKindPermission) && (has(card.ID) || has(card.Nick)) {
 			delete(work, w.SessionKey)
 			continue
 		}
@@ -155,6 +149,10 @@ func (s *server) terminalWaits(now time.Time) []needView {
 	if err != nil {
 		return nil
 	}
+	return s.seatWaits(seats, now)
+}
+
+func (s *server) seatWaits(seats []meet.TodaySeat, now time.Time) []needView {
 	live := map[string]bool{}
 	var out []needView
 	for _, seat := range seats {

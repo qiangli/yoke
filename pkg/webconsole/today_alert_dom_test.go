@@ -21,6 +21,7 @@ import (
 // count and the full board) from a test phase, and records answers.
 type alertFixture struct {
 	phase  atomic.Int32 // 0 none, 1 new asking, 2 old at load, 3 report only, 4 second asking, 5 two asking, 6 third asking, 7 denied
+	shown  atomic.Value // the questions the chat last said it has drawn
 	mu     sync.Mutex
 	posted []string
 }
@@ -88,6 +89,7 @@ func (f *alertFixture) wrap(next http.Handler) http.Handler {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"seat":"assistant"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/sprint/needs":
+			f.shown.Store(r.URL.Query().Get("shown"))
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(f.light())
 		case r.Method == http.MethodGet && r.URL.Path == "/api/sprint":
@@ -130,6 +132,9 @@ func TestTodayChatAlertShowsAndAnswers(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	if got := fx.shown.Load(); got != "" {
+		t.Fatalf("the chat says it has drawn %q before any question", got)
+	}
 	fx.phase.Store(1)
 	var sounds, vibrated int
 	var above bool
@@ -143,6 +148,12 @@ func TestTodayChatAlertShowsAndAnswers(t *testing.T) {
 	}
 	if sounds != 1 {
 		t.Errorf("sounds = %d, want 1 for the new question after a touch", sounds)
+	}
+	// The desktop shows no notice for a question the chat has drawn (A-229).
+	for end := time.Now().Add(5 * time.Second); fx.shown.Load() != "alert-need-1"; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the chat drew the question and named %q", fx.shown.Load())
+		}
 	}
 	if vibrated < 1 {
 		t.Errorf("vibrations = %d, want at least 1 where the browser has it", vibrated)

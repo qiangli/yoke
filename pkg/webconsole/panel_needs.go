@@ -124,6 +124,13 @@ func (s *server) handleBoardNeeds(w http.ResponseWriter, r *http.Request) {
 			out["newest_approval"] = map[string]string{"id": wt.ID, "title": wt.Title}
 		}
 	}
+	// A chat in front of the person, here or on their paired phone, names the
+	// questions it has drawn.
+	if shown := r.URL.Query().Get("shown"); shown != "" {
+		if _, phone := s.phoneViewer(r, false); phone || s.localViewer(r, false) {
+			s.notices.shown(strings.Split(shown, ","), now)
+		}
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, out)
 }

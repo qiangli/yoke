@@ -208,6 +208,7 @@
   let alertTouched = false, alertPrimed = false, alertShownID = '', alertSounds = 0, alertAudio = null;
   let alertLastCount = -1, alertLastNewest = null, alertReading = false, alertStopped = false, alertTimer = null;
   const alertSeen = new Set();
+  let alertOpen = [];
   let alertSoundOn = true;
   try { alertSoundOn = localStorage.getItem('today.chat.sound') !== 'off'; } catch {}
   function drawAlertSound() {
@@ -256,11 +257,17 @@
   // full board is read when that pair changes. Every waiting question is
   // remembered by ID from the first board read; an ID is marked seen
   // only after its board read has succeeded and it was shown or sounded.
+  // Each read names the questions drawn here, so the computer shows no
+  // notice for them (A-229).
+  function needsRead() {
+    return '/api/sprint/needs' + (alertOpen.length ? '?shown=' + alertOpen.map(encodeURIComponent).join(',') : '');
+  }
   async function pollChatAlert() {
     if (alertStopped || alertReading || document.hidden) return;
     alertReading = true;
+    let drawn = false;
     try {
-      const res = await fetch('/api/sprint/needs', { cache: 'no-store', credentials: 'same-origin' });
+      const res = await fetch(needsRead(), { cache: 'no-store', credentials: 'same-origin' });
       if (res.status === 401 || res.status === 403) { stopAlertPolling(); return; }
       if (!res.ok) return;
       const light = await res.json();
@@ -280,11 +287,13 @@
       if (newestID ? !mine : asks.length) return;
       alertLastCount = count;
       alertLastNewest = newestID;
+      alertOpen = asks.map(n => String(n.id || n.short));
       for (const n of asks) {
         const id = String(n.id || n.short);
         if (alertSeen.has(id)) continue;
         if (alertPrimed) { alertVibrate(); playAlertSound(); }
         alertSeen.add(id);
+        drawn = true;
       }
       if (!alertPrimed) {
         alertPrimed = true;
@@ -310,7 +319,10 @@
       }
       alertShownID = String(mine.id || mine.short);
     } catch {}
-    finally { alertReading = false; }
+    finally {
+      alertReading = false;
+      if (drawn && !document.hidden) fetch(needsRead(), { cache: 'no-store', credentials: 'same-origin' }).catch(() => {});
+    }
   }
   // The local Needs endpoints belong to the console only.
   if (account) soundBtn.hidden = true;

@@ -41,6 +41,11 @@ func TestPhoneAnswersRequests(t *testing.T) {
 		t.Helper()
 		f.request("POST", f.lan+"/api/sprint/needs/"+r.ID, `{"verdict":"allow"}`, origin, phoneHost(f), f.cookie(who), want)
 	}
+	// The phone names what its chat has drawn, so the computer stays silent.
+	f.request("GET", f.lan+"/api/sprint/needs?shown=drawn", "", "", phoneHost(f), f.cookie(owner), 200)
+	if _, ok := f.s.notices.told["drawn"]; !ok {
+		t.Fatal("a question drawn on the paired phone does not count as shown")
+	}
 	self := "http://" + phoneHost(f)
 	post(chatOnly, self, 403)
 	post(other, self, 403)
