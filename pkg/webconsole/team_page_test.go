@@ -59,7 +59,7 @@ func setupTeamTestEnv(t *testing.T) (http.Handler, *server, *http.Cookie, *agent
 		_ = cat.SaveTool(fleet.Tool{Name: "claude", CLI: fleet.ToolCLI{Binary: fakeClaude}})
 	}
 	for _, m := range []fleet.Model{
-		{Name: "secret-model-1", Kind: fleet.ModelKindLocal},
+		{Name: "secret-model-1", Kind: fleet.ModelKindLocal, Band: 4},
 		{Name: "secret-model-2", Kind: fleet.ModelKindLocal},
 	} {
 		if err := cat.SaveModel(m); err != nil {
@@ -230,6 +230,9 @@ func TestTeamPageKnownMemberAndNoTokens(t *testing.T) {
 	}
 	if strings.Contains(body, "secret-model-1") {
 		t.Fatalf("/api/team leaked raw model name!")
+	}
+	if !strings.Contains(body, `"band":4`) {
+		t.Fatalf("/api/team does not give the band: %s", body)
 	}
 }
 
