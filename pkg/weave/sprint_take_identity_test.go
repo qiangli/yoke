@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/bus"
 )
 
 // takeFixture is one sprint in a private store, owned by one registered agent.
@@ -211,6 +213,55 @@ func TestGatewaySprintManagerRequest(t *testing.T) {
 		out, code := runSprint(t, tc.args...)
 		if code == 0 || strings.TrimSpace(out) != "bashy "+tc.want {
 			t.Error(out)
+		}
+	}
+}
+
+func TestGatewaySprintMoveRefusedWithoutLease(t *testing.T) {
+	takeFixture(t, "painter")
+	t.Setenv("BASHY_SPRINT_ENFORCE", "")
+	t.Setenv("BASHY_SPRINT_LEASE_TOKEN", "")
+	t.Setenv("BASHY_GATEWAY_CAP", "read,write")
+	bus.SetGatewayRecord("owner@example.test", "Dots")
+	t.Cleanup(func() { bus.SetGatewayRecord("", "") })
+
+	beforeNoLease := sprintOwnerSnapshotT(t, 1)
+	out, code := runSprint(t, "move", "1", "doing")
+	if code == 0 || !strings.Contains(out, "no live manager") || !strings.Contains(out, "sprint start 1 --owner NAME --instruction") {
+		t.Fatalf("move without any manager lease: code=%d out=%q", code, out)
+	}
+	afterNoLease := sprintOwnerSnapshotT(t, 1)
+	if afterNoLease.Column != beforeNoLease.Column || len(afterNoLease.Thread) != len(beforeNoLease.Thread) {
+		t.Fatalf("move without any manager mutated sprint: column %q->%q thread %d->%d", beforeNoLease.Column, afterNoLease.Column, len(beforeNoLease.Thread), len(afterNoLease.Thread))
+	}
+
+	t.Setenv("BASHY_GATEWAY_CAP", "")
+	if out, code := runSprint(t, "take", "1", "--owner", "painter"); code != 0 {
+		t.Fatal(out)
+	}
+	t.Setenv("BASHY_GATEWAY_CAP", "read,write")
+	beforeHeld := sprintOwnerSnapshotT(t, 1)
+	for _, args := range [][]string{
+		{"move", "1", "doing"},
+		{"move", "1", "doing", "--override", "--reason", "remote"},
+		{"checkpoint", "1", "-m", "remote checkpoint"},
+	} {
+		out, code := runSprint(t, args...)
+		if code == 0 {
+			t.Fatalf("%v without lease succeeded: %q", args, out)
+		}
+		if !strings.Contains(out, "bashy sprint comment 1") {
+			t.Fatalf("%v refusal missing comment call: %q", args, out)
+		}
+		if strings.Contains(out, "backlog → doing") {
+			t.Fatalf("%v reported column change: %q", args, out)
+		}
+		after := sprintOwnerSnapshotT(t, 1)
+		if after.Column != beforeHeld.Column {
+			t.Fatalf("%v changed column from %q to %q", args, beforeHeld.Column, after.Column)
+		}
+		if len(after.Thread) != len(beforeHeld.Thread) {
+			t.Fatalf("%v credited thread entries: before=%d after=%d (%+v)", args, len(beforeHeld.Thread), len(after.Thread), after.Thread[len(beforeHeld.Thread):])
 		}
 	}
 }

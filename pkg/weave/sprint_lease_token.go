@@ -140,6 +140,20 @@ func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) e
 	if verb == "accept" && contracted(s) && s.Lease != nil && !strings.EqualFold(budgetOwner(s), s.Lease.Holder) {
 		return requireBudgetOwner(s, "sprint accept")
 	}
+	if remoteSprintCommand() {
+		if sprintLeaseTokenPresented(s) {
+			return nil
+		}
+		if _, stale, free := weaveStoryLeaseState(s); free || stale {
+			return fmt.Errorf("sprint #%d has no live manager. Choose a manager from bashy agent list and run bashy sprint start %d --owner NAME --instruction %q", s.ID, s.ID, "Review the sprint")
+		}
+		notice := fmt.Sprintf("Only the manager holds the lease for sprint #%d. Contact the manager with bashy sprint comment %d MESSAGE.", s.ID, s.ID)
+		if flagErrOutputMode(cmd) == weavecli.OutputJSON {
+			return fmt.Errorf("%s", notice)
+		}
+		fmt.Fprintln(cmd.ErrOrStderr(), notice)
+		return ec(weavecli.ExitInvalidArg)
+	}
 	override, _ := cmd.Flags().GetBool("override")
 	// focus already has a string-valued priority override. Preserve that API.
 	if f := cmd.Flags().Lookup("override"); f != nil && f.Value.Type() == "string" {
@@ -195,9 +209,6 @@ func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) e
 	cause += " (the saved token is read only for the holder) and presents no " + sprintLeaseTokenEnv
 	fix := "fix: run it from the manager's session, or set " + sprintLeaseTokenEnv + " to the manager's token, or use --override --reason <reason>"
 	notice := msg + "; " + cause + "; " + fix
-	if remoteSprintCommand() {
-		notice = fmt.Sprintf("Only the manager holds the lease for sprint #%d. Contact the manager with bashy sprint comment %d MESSAGE.", s.ID, s.ID)
-	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("BASHY_SPRINT_ENFORCE")), "must") {
 		return fmt.Errorf("%s", notice)
 	}
