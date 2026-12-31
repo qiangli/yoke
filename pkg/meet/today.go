@@ -37,13 +37,27 @@ type TodaySeat struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Task       string `json:"task"`
-	card       room.Card
-	instance   string
-	sprint     int64
+	// Active says that the seat's terminal is still being written to, so an
+	// answer that is not here yet is on its way, not lost.
+	Active   bool `json:"active,omitempty"`
+	card     room.Card
+	instance string
+	sprint   int64
 }
 
 func (s TodaySeat) CanReceiveNow() bool {
 	return s.ID != "assistant" && s.Live && chat.SteerableCard(s.card) && !s.card.Turn.Blocks(time.Now())
+}
+
+// A working agent redraws its terminal at least every few seconds.
+const seatActiveFor = 15 * time.Second
+
+func (s TodaySeat) activeAt(now time.Time) bool {
+	if !s.Live || s.card.LogPath == "" {
+		return false
+	}
+	st, err := os.Stat(s.card.LogPath)
+	return err == nil && now.Sub(st.ModTime()) < seatActiveFor
 }
 
 var todayCards = room.PeekMembers
@@ -502,6 +516,7 @@ func TodayView(human string) (map[string]any, error) {
 	roles := map[string]TodaySeat{}
 	for i := range seats {
 		seat := &seats[i]
+		seat.Active = seat.activeAt(time.Now())
 		if seat.RoleKey != "" {
 			roles[seat.ID] = *seat
 		}

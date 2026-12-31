@@ -1038,8 +1038,20 @@
       m.agent_key === a.agent_key || m.agent_key === a.session_key : a.seats.includes(m.seat || 'assistant'));
   }
 
+  // What a minute without a reply means. The delivery receipt is not a reply,
+  // so its age counts on each poll, also when the transcript did not change.
+  function awaited(a, messages = historyFor(a)) {
+    const sent = messages.findLast(m => m.role === 'owner');
+    // A session that ended or stopped has its own line.
+    const minutes = a.running && !a.stopped && sent?.seat && sent.seat !== 'assistant' &&
+      ['waiting', 'delivered', 'sent'].includes(sent.status) ?
+      Math.floor((Date.now() - Date.parse(sent.ts)) / 60000) : 0;
+    // While its terminal moves, the agent works and the answer is to come.
+    return {sent, minutes, late: minutes >= 1 && !!a.active, overdue: minutes >= 1 && !a.active};
+  }
+
   function working(a) {
-    if (!a.running || a.busy) return false;
+    if (!a.running || a.busy || awaited(a).overdue) return false;
     const m = historyFor(a).at(-1);
     return a.seats.includes('assistant') && view.working || m?.role === 'owner' && ['sent', 'delivered',
       'waiting'
@@ -1077,6 +1089,7 @@
         a.seat = seat.id;
         a.context = seat.context;
         a.session_key = seat.session_key;
+        a.active = seat.active;
         a.terminal = seat.terminal;
         a.stopped = seat.stopped;
         a.notice = seat.notice;
@@ -1087,6 +1100,7 @@
         // session the same agent already has.
         a.context = seat.context;
         a.session_key = seat.session_key;
+        a.active = seat.active;
         a.terminal = seat.terminal;
       }
       a.running ||= live;
@@ -1353,15 +1367,10 @@
     send.textContent = a.seat && fresh !== a.id ? 'Send' : 'Start and send';
     input.placeholder = 'Message ' + a.nick;
     const messages = historyFor(a);
-    // The delivery receipt is not a reply. Reconsider its age on each poll
-    // even if the transcript has not changed since the previous render.
-    const sent = messages.findLast(m => m.role === 'owner');
-    const overdue = !!sent?.seat && sent.seat !== 'assistant' &&
-      ['waiting', 'delivered', 'sent'].includes(sent.status) &&
-      Date.now() - Date.parse(sent.ts) >= 60000;
-    const canWatch = overdue && !terminal.hidden && !terminal.disabled && !!a.session_key && a.running;
+    const {sent, minutes, late, overdue} = awaited(a, messages);
+    const canWatch = overdue && !terminal.hidden && !terminal.disabled && !!a.session_key;
     const recent = preview && preview.key === (a.session_key || a.window) ? preview.lines : '';
-    const hash = JSON.stringify([recent, messages, working(a), !!ended, a.stopped, overdue, canWatch]);
+    const hash = JSON.stringify([recent, messages, working(a), !!ended, a.stopped, overdue, late && minutes, canWatch]);
     if (rendered === hash) return;
     const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
     rendered = hash;
@@ -1405,7 +1414,7 @@
       if (m.status === 'error') box.append(el('div', {
         class: 'tc-who'
       }, 'Failed'));
-      else if (!(overdue && m === sent) && (m.delivery || ['pending', 'queued', 'failed'].includes(m.status))) box.append(el('div', {
+      else if (!((overdue || late) && m === sent) && (m.delivery || ['pending', 'queued', 'failed'].includes(m.status))) box.append(el('div', {
         class: 'tc-who'
       }, m.delivery || m.status));
       list.append(box);
@@ -1422,7 +1431,9 @@
         wait.append(' ', watch);
       }
       list.append(wait);
-    } else if (working(a)) list.append(el('div', {
+    } else if (late) list.append(el('div', {class:'tc-empty', role:'status'},
+      a.nick + ' is still working (' + minutes + ' min). The answer comes here.'));
+    else if (working(a)) list.append(el('div', {
       class: 'tc-empty'
     }, a.nick + ' is working…'));
     else if (!messages.length && !ended && !a.stopped) list.append(el('div', {

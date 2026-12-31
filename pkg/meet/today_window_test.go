@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -338,6 +339,44 @@ func TestTodayAgentsAreToldAPersonReads(t *testing.T) {
 			if !strings.Contains(c.text, want) {
 				t.Errorf("%s lacks %q", name, want)
 			}
+		}
+	}
+}
+
+// The chat tells an agent at work from one that stopped without an answer.
+func TestTodaySeatActive(t *testing.T) {
+	cards := windowFixture(t)
+	log := filepath.Join(t.TempDir(), "capture")
+	if err := os.WriteFile(log, []byte("working"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id := (*cards)[2].ID
+	(*cards)[2].LogPath = log
+	for _, tc := range []struct {
+		age  time.Duration
+		want bool
+	}{{0, true}, {time.Minute, false}} {
+		at := time.Now().Add(-tc.age)
+		if err := os.Chtimes(log, at, at); err != nil {
+			t.Fatal(err)
+		}
+		view, err := TodayView("fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, s := range view["seats"].([]TodaySeat) {
+			if s.card.ID == id {
+				found = true
+				if s.Active != tc.want {
+					t.Errorf("last output %s ago: active = %t", tc.age, s.Active)
+				}
+			} else if s.Active {
+				t.Errorf("%s is active without a capture", s.ID)
+			}
+		}
+		if !found {
+			t.Fatal("the window is missing")
 		}
 	}
 }

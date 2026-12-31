@@ -486,12 +486,13 @@ func TestTodayTerminalEndToEnd(t *testing.T) {
 }
 
 func todayUnansweredMail(t *testing.T) {
-	for _, mode := range []string{"local", "phone", "authorized phone", "unsigned", "no capture", "answered"} {
+	for _, mode := range []string{"local", "phone", "authorized phone", "unsigned", "no capture", "answered", "working", "ended"} {
 		t.Run(mode, func(t *testing.T) {
 			sent := time.Now().UTC().Add(-2 * time.Minute)
 			if mode == "local" {
 				sent = time.Now().UTC()
 			}
+			var still atomic.Bool
 			status := "waiting"
 			if mode == "answered" {
 				status = "answered"
@@ -505,8 +506,8 @@ func todayUnansweredMail(t *testing.T) {
 					w.Header().Set("Content-Type", "application/json")
 					json.NewEncoder(w).Encode(map[string]any{
 						"can_terminal": mode != "unsigned" && mode != "phone", "phone": mode == "phone" || mode == "authorized phone",
-						"seats":    []any{map[string]any{"id": "session:one", "session_key": "opaque-launch", "name": "Sam", "live": true, "terminal": map[string]bool{"watch": mode != "no capture"}}},
-						"messages": []any{map[string]any{"seat": "session:one", "role": "owner", "ts": sent, "text": "Check progress", "status": status}},
+						"seats":    []any{map[string]any{"id": "session:one", "session_key": "opaque-launch", "name": "Sam", "live": mode != "ended", "active": mode == "working" && !still.Load(), "terminal": map[string]bool{"watch": mode != "no capture"}}},
+						"messages": []any{map[string]any{"seat": "session:one", "role": "owner", "ts": sent, "text": "Check progress", "status": status, "delivery": "Waiting for the session's next turn"}},
 					})
 				})
 			})
@@ -522,9 +523,23 @@ func todayUnansweredMail(t *testing.T) {
 				}
 				useChat(t, ctx, chromedp.Evaluate(`(()=>{const now=Date.now; Date.now=()=>now()+61000})()`, nil), seeChat("No reply yet"))
 			}
+			if mode == "working" {
+				var body string
+				useChat(t, ctx, seeChat("Sam is still working (2 min)"), chromedp.Evaluate(`document.body.innerText`, &body))
+				if strings.Contains(body, "No reply yet") || strings.Contains(body, "View terminal") || strings.Contains(body, "next turn") {
+					t.Fatalf("a working agent looks like no reply: %s", body)
+				}
+				still.Store(true) // its terminal stops without an answer
+				useChat(t, ctx, seeChat("No reply yet"), seeChat("View terminal"),
+					chromedp.Poll(`document.querySelector("#today-chat-title").parentElement.querySelector(".tc-state").innerText==="ready"`, nil))
+				return
+			}
+			if mode == "ended" {
+				useChat(t, ctx, seeChat("session has ended"))
+			}
 			var note, link bool
 			useChat(t, ctx, chromedp.Evaluate(`document.body.innerText.includes('No reply yet')`, &note), chromedp.Evaluate(`document.body.innerText.includes('View terminal')`, &link))
-			if note != (mode != "answered") || link != (mode == "local" || mode == "authorized phone") {
+			if note != (mode != "answered" && mode != "ended") || link != (mode == "local" || mode == "authorized phone") {
 				t.Fatalf("notice=%t link=%t", note, link)
 			}
 			if link {
