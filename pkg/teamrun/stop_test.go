@@ -342,6 +342,12 @@ func TestCutOffSessionsComeBack(t *testing.T) {
 	if err != nil || len(lost) != 1 || lost[0].ID != "crashed" || lost[0].Conversation != "own-conversation" || lost[0].Note == "" {
 		t.Fatalf("%+v %v", lost, err)
 	}
+	if err := KeepConversation("crashed", 1<<30, "loaded-again"); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := Lost(now); err != nil || len(again) != 1 || again[0].Conversation != "loaded-again" {
+		t.Errorf("the conversation a start loaded is not kept: %+v %v", again, err)
+	}
 	lost[0].Conversation = ""
 	st := State{Agents: []Agent{{ID: "s", Name: "stopped", Kind: "foreman", Rank: Manager, State: Ended}}}
 	if got := st.Restore(lost, nil); len(got) != 2 {

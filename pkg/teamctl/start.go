@@ -90,6 +90,9 @@ func bringBack(a teamrun.Agent) (string, error) {
 	if err := chat.CommandSystem(ctx, c, "resume", a.Conversation); err != nil {
 		return "", fmt.Errorf("it runs, but its conversation could not be loaded: %w", err)
 	}
+	if err := teamrun.KeepConversation(c.ID, c.PID, a.Conversation); err != nil {
+		return "", fmt.Errorf("it runs, but its conversation could not be recorded: %w", err)
+	}
 	if _, err := chat.SteerSystem(c.ID, "bashy", welcome(a)); err != nil {
 		return "", fmt.Errorf("it runs, but could not be told to go on: %w", err)
 	}

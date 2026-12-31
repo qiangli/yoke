@@ -114,6 +114,25 @@ func NoteConversation(getenv func(string) string) {
 	_ = os.WriteFile(path, []byte(id), 0o600)
 }
 
+// KeepConversation records what a start loaded into a session, which can be
+// cut off again before its agent runs any command.
+func KeepConversation(id string, pid int, conversation string) error {
+	all, err := Tracked()
+	if err != nil {
+		return err
+	}
+	dir, err := ledgerDir()
+	if err != nil {
+		return err
+	}
+	for _, a := range all {
+		if a.ID == id && a.PID == pid {
+			return writeWhole(filepath.Join(dir, ledgerKey(a)+".conversation"), []byte(conversation))
+		}
+	}
+	return nil
+}
+
 // Tracked lists the recorded sessions, running or not.
 func Tracked() ([]Agent, error) {
 	dir, err := ledgerDir()
