@@ -17,32 +17,32 @@ import (
 // and the session it works in now. State is leased, warm or live with a
 // session, and idle without one.
 type Member struct {
-	LeaseSprint int64          `json:"-"`
-	Todo        string         `json:"todo,omitempty"`
-	Joined      time.Time      `json:"-"`
-	Activity    string         `json:"activity"`
-	LastOutput  time.Time      `json:"last_output,omitzero"`
+	LeaseSprint  int64          `json:"-"`
+	Todo         string         `json:"todo,omitempty"`
+	Joined       time.Time      `json:"-"`
+	Activity     string         `json:"activity"`
+	LastOutput   time.Time      `json:"last_output,omitzero"`
 	Starter      string         `json:"starter,omitempty"`
 	ReportsTo    string         `json:"reports_to,omitempty"`
 	AssignedBoss string         `json:"assigned_boss,omitempty"`
 	OneShot      bool           `json:"one_shot,omitempty"`
-	WindowKey   string         `json:"-"`
-	Level       int            `json:"level,omitempty"`
-	Label       string         `json:"label,omitempty"`
-	ID          string         `json:"id,omitempty"`
-	Name        string         `json:"name"`
-	Nick        string         `json:"nick,omitempty"`
-	Tool        string         `json:"tool,omitempty"`
-	Model       string         `json:"model,omitempty"`
-	Bench       bool           `json:"bench"` // the person enabled it for leases
-	Seats       []string       `json:"seats"`
-	State       string         `json:"state"`
-	Role        string         `json:"role,omitempty"` // the role it is leased in
-	Session     string         `json:"session,omitempty"`
-	Sprint      int64          `json:"sprint,omitempty"`
-	Task        string         `json:"task,omitempty"`
-	Since       time.Time      `json:"since,omitzero"`
-	Turn        *room.TurnStop `json:"turn,omitempty"`
+	WindowKey    string         `json:"-"`
+	Level        int            `json:"level,omitempty"`
+	Label        string         `json:"label,omitempty"`
+	ID           string         `json:"id,omitempty"`
+	Name         string         `json:"name"`
+	Nick         string         `json:"nick,omitempty"`
+	Tool         string         `json:"tool,omitempty"`
+	Model        string         `json:"model,omitempty"`
+	Bench        bool           `json:"bench"` // the person enabled it for leases
+	Seats        []string       `json:"seats"`
+	State        string         `json:"state"`
+	Role         string         `json:"role,omitempty"` // the role it is leased in
+	Session      string         `json:"session,omitempty"`
+	Sprint       int64          `json:"sprint,omitempty"`
+	Task         string         `json:"task,omitempty"`
+	Since        time.Time      `json:"since,omitzero"`
+	Turn         *room.TurnStop `json:"turn,omitempty"`
 }
 
 // PeekMembers returns the pool and session inventory without loading the
