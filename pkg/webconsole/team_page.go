@@ -46,6 +46,7 @@ type teamMemberView struct {
 	Name         string    `json:"name"`
 	Nick         string    `json:"nick"`
 	App          string    `json:"app"`
+	Band         int       `json:"band,omitempty"`
 	Sprint       int64     `json:"sprint,omitempty"`
 	Working      bool      `json:"working"`
 	Task         string    `json:"task,omitempty"`
@@ -152,6 +153,7 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			Name:       m.Name,
 			Nick:       nick,
 			App:        team.FriendlyToolName(m.Tool),
+			Band:       m.Level,
 			Working:    m.Working(),
 			Leased:     work.Leased,
 			StopSprint: work.StopSprint,

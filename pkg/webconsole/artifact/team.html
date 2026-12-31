@@ -216,6 +216,11 @@
   #team-page h2 small { font-size:.82rem; font-weight:400; color:var(--muted-foreground); margin-left:.35rem }
   #team-views:not([hidden]) { display:flex; margin-bottom:1rem; gap:.25rem }
   #team-views .tm-btn { padding:.6rem clamp(.35rem,2vw,1rem); font-size:.85rem }
+  #team-views:not([hidden]) { flex-wrap:wrap }
+  #team-sort { margin-left:auto; display:flex; align-items:center; gap:.4rem; font-size:.85rem; color:var(--muted-foreground) }
+  #team-sort select { font:inherit; padding:.5rem .4rem; color:var(--foreground); background:var(--card); border:1px solid var(--border); border-radius:8px }
+  .tm-group { grid-column:1/-1; margin:1.1rem 0 .1rem; font-size:.95rem; overflow-wrap:anywhere }
+  .tm-group small { font-weight:400; color:var(--muted-foreground); margin-left:.35rem }
   #team-views [aria-pressed=true] { background:var(--foreground); color:var(--background) }
   .tm-chat { display:grid; place-items:center; width:40px; height:40px; color:inherit; border:1px solid var(--border); border-radius:50% }
   .tm-chat:hover { background:var(--muted) }
@@ -303,6 +308,13 @@
     <button class="tm-btn" data-view="chain">Organization</button>
     <button class="tm-btn" data-view="work">Assignments</button>
     <button class="tm-btn" data-view="members">Members</button>
+    <label id="team-sort" hidden>Sort by <select id="team-sort-by">
+      <option value="">State</option>
+      <option value="vendor">Vendor</option>
+      <option value="band">Band</option>
+      <option value="time">Time worked</option>
+      <option value="sprint">Sprint and story</option>
+    </select></label>
   </nav>
   <p id="team-count" hidden></p>
 
