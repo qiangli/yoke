@@ -137,6 +137,11 @@ func RouteRequest(from string, scope RequestScope, now time.Time) (RequestRoute,
 		if err != nil {
 			return RequestRoute{}, "", err
 		}
+		if !hasRole && normalizeLabel(from) == "" {
+			if bossPath := g.unseatedBossPath(scope.Sprint, now); len(bossPath) > 0 {
+				path = bossPath
+			}
+		}
 	}
 	r := RequestRoute{}
 	for _, entry := range path {
@@ -315,8 +320,8 @@ func (entry Link) covers(scope RequestScope, now time.Time) bool {
 	if strings.HasPrefix(entry.Scope, "sprint:") && entry.Scope != conductorRoleScope(scope.Sprint) {
 		return false
 	}
-	if d == nil && (strings.HasPrefix(entry.Label, "conductor:") || strings.HasPrefix(entry.Label, "deputy:")) {
-		return len(scope.Risk) == 0 && (scope.Kind == "info" || scope.Kind == "decision" || scope.Kind == "action")
+	if d == nil && (strings.HasPrefix(entry.Label, "conductor:") || strings.HasPrefix(entry.Label, "deputy:") || strings.HasPrefix(entry.Label, "member:")) {
+		return len(scope.Risk) == 0 && len(scope.FinalTags) == 0 && (scope.Kind == "info" || scope.Kind == "decision" || scope.Kind == "action")
 	}
 	if d == nil || (!d.Expires.IsZero() && now.After(d.Expires)) || !slices.Contains(d.Kinds, scope.Kind) ||
 		(len(d.Sprints) > 0 && !slices.Contains(d.Sprints, scope.Sprint)) {
@@ -357,6 +362,7 @@ func RequestHolder(label string, scope RequestScope, now time.Time) (string, boo
 	if err != nil {
 		return "", false
 	}
+	g.ensureMemberLink(label, now)
 	entry, ok := g[label]
 	return entry.address(), ok && entry.skipReason(scope, now) == ""
 }
@@ -372,6 +378,7 @@ func HoldsSeat(label string, scope RequestScope, now time.Time) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	g.ensureMemberLink(label, now)
 	actor, _ := currentCaller(false)
 	entry, ok := g[label]
 	return ok && entry.heldBy(actor) && entry.seatSkip() == "", nil
@@ -390,6 +397,7 @@ func RequestDecider(r RequestRoute, scope RequestScope, now time.Time) (Link, er
 		return Link{}, nil
 	}
 	for _, label := range r.Chain[current:] {
+		g.ensureMemberLink(label, now)
 		entry := g[label]
 		if label == "owner" || !entry.heldBy(actor) || entry.seatSkip() != "" {
 			continue
@@ -400,4 +408,107 @@ func RequestDecider(r RequestRoute, scope RequestScope, now time.Time) (Link, er
 		return entry, nil
 	}
 	return Link{}, nil
+}
+
+// unseatedBossPath uses the single BossOf resolver to pick the starting link
+// for an unseated agent caller: sprint manager -> assigned boss -> running
+// starter (its role or a synthetic member link) -> steward -> assistant -> owner.
+func (g graph) unseatedBossPath(sprint string, now time.Time) []Link {
+	actor, _ := currentCaller(false)
+	if actor.person || (actor.name == "" && actor.instance == "") {
+		return nil
+	}
+	rows, err := members(g)
+	if err != nil || len(rows) == 0 {
+		return nil
+	}
+	var callerMember Member
+	found := false
+	for _, row := range rows {
+		if sameAgent(row.Name, actor.name) || (row.Session != "" && sameAgent(row.Session, actor.name)) ||
+			(actor.instance != "" && sameAgent(row.Session, actor.instance)) {
+			if !found || !callerMember.Working() && row.Working() {
+				callerMember, found = row, true
+			}
+		}
+	}
+	if !found {
+		return nil
+	}
+	if n, err := strconv.ParseInt(strings.TrimPrefix(strings.TrimSpace(sprint), "#"), 10, 64); err == nil && n > 0 {
+		callerMember.Sprint = n
+	}
+	bossCtx := buildBossContext(g, rows, now)
+	boss := BossOf(callerMember, bossCtx)
+	switch boss.Kind {
+	case "manager":
+		if _, exists := g[boss.Role]; !exists {
+			g[boss.Role] = Link{Role: Role{Label: boss.Role, ReportsTo: "steward", Scope: "sprint:" + strings.TrimPrefix(boss.Role, "conductor:")}, Liveness: role.LivenessVacant}
+		}
+		if path, err := g.walk(boss.Role, "owner"); err == nil {
+			return path
+		}
+	case "starter", "assigned":
+		if _, exists := g[boss.Role]; exists {
+			if path, err := g.walk(boss.Role, "owner"); err == nil {
+				return path
+			}
+		}
+		if strings.HasPrefix(boss.Role, "member:") && boss.Member != "" {
+			g.addMemberChain(boss.Member, bossCtx, map[string]bool{})
+			if path, err := g.walk(boss.Role, "owner"); err == nil {
+				return path
+			}
+		}
+	}
+	return nil
+}
+
+func (g graph) addMemberChain(memberName string, ctx BossContext, seen map[string]bool) string {
+	k := normAgent(memberName)
+	if k == "" || seen[k] {
+		return "steward"
+	}
+	seen[k] = true
+	label := "member:" + memberName
+	parent := "steward"
+	if m, ok := ctx.Members[memberName]; ok {
+		upper := BossOf(m, ctx)
+		switch {
+		case upper.Kind == "starter" && strings.HasPrefix(upper.Role, "member:") && upper.Member != "":
+			parent = g.addMemberChain(upper.Member, ctx, seen)
+		case upper.Role != "" && upper.Role != "owner":
+			if _, exists := g[upper.Role]; exists {
+				parent = upper.Role
+			}
+		}
+	}
+	g[label] = Link{
+		Role:     Role{Label: label, ReportsTo: parent, Scope: "host", Holder: memberName},
+		Liveness: role.LivenessLive,
+	}
+	return label
+}
+
+func (g graph) ensureMemberLink(label string, now time.Time) {
+	name, ok := strings.CutPrefix(label, "member:")
+	if !ok || name == "" {
+		return
+	}
+	if _, exists := g[label]; exists {
+		return
+	}
+	rows, err := members(g)
+	if err != nil {
+		return
+	}
+	for _, row := range rows {
+		if sameAgent(row.Name, name) && row.Working() {
+			g[label] = Link{
+				Role:     Role{Label: label, ReportsTo: "steward", Scope: "host", Holder: row.Name},
+				Liveness: role.LivenessLive,
+			}
+			return
+		}
+	}
 }

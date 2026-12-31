@@ -96,6 +96,8 @@ func Reporting() ([]ReportLine, error) {
 			roles[l.Member] = l.Role
 		}
 	}
+	bossCtx := buildBossContext(g, all, now)
+	bossCtx.RoleOf = roles
 	seen := map[string]bool{}
 	for _, m := range all {
 		key := fmt.Sprintf("%s/%d", m.Name, m.Sprint)
@@ -103,28 +105,15 @@ func Reporting() ([]ReportLine, error) {
 			continue
 		}
 		seen[key] = true
-		parent := m.ReportsTo
-		if m.Sprint == 0 {
-			if roles[m.Name] != "" {
-				continue
-			}
-			parent = roles[m.Starter]
-			if parent == "" && m.Starter != "" && m.Starter != m.Name {
-				for _, starter := range all {
-					if starter.Name == m.Starter && starter.Working() && starter.Sprint == 0 {
-						parent = "member:" + starter.Name
-						break
-					}
-				}
-			}
-			if parent == "" {
-				parent = "owner"
-			}
-		} else {
-			parent = fmt.Sprintf("conductor:%d", m.Sprint)
-			if slices.Contains(m.Seats, parent) {
-				continue
-			}
+		if m.Sprint == 0 && roles[m.Name] != "" {
+			continue
+		}
+		if m.Sprint > 0 && slices.Contains(m.Seats, fmt.Sprintf("conductor:%d", m.Sprint)) {
+			continue
+		}
+		boss := BossOf(m, bossCtx)
+		parent := boss.Role
+		if m.Sprint > 0 && strings.HasPrefix(parent, "conductor:") {
 			if !slices.ContainsFunc(out, func(l ReportLine) bool { return l.Role == parent }) {
 				out = append(out, ReportLine{Role: parent, Kind: "manager", Sprint: m.Sprint, ReportsTo: "steward"})
 			}

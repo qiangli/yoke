@@ -245,13 +245,19 @@ func members(g graph) ([]Member, error) {
 		if m.Starter == m.Name {
 			m.Starter = ""
 		}
-		m.ReportsTo = m.Starter
+	}
+	bossCtx := buildBossContext(g, rows, now)
+	for i := range rows {
+		m := &rows[i]
 		if m.Sprint > 0 {
 			manager := fmt.Sprintf("conductor:%d", m.Sprint)
-			m.ReportsTo = manager
-			if slices.Contains(m.Seats, manager) {
+			if slices.Contains(m.Seats, manager) && g != nil {
 				m.ReportsTo = g[manager].ReportsTo
+				continue
 			}
+		}
+		if m.Working() || m.Sprint > 0 || m.AssignedBoss != "" || m.Starter != "" {
+			m.ReportsTo = BossOf(*m, bossCtx).Role
 		}
 	}
 	slices.SortStableFunc(rows, func(a, b Member) int {
