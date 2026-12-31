@@ -391,6 +391,7 @@ func TestGatewayRunEffectGate(t *testing.T) {
 		// Owner decision 2026-12-09: the never group is refused, not approved.
 		{"destroy", "rm", false, "failed", "gateway-refused", false},
 		{"write", "cp", false, "needs-approval", "", true},
+		{"missing-effects", "cp", false, "needs-approval", "", true},
 		{"unknown", "not-an-atlas-verb", false, "failed", "gateway-refused", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -398,6 +399,13 @@ func TestGatewayRunEffectGate(t *testing.T) {
 			gatewayApprovalWait = 5 * time.Second
 			c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
 			g := newOwnerGatewayTestConductor(c, t.TempDir())
+			if tc.name == "missing-effects" {
+				g.plan = func(ctx context.Context, d gatewayDirective) (gatewayPlanInfo, string, int) {
+					info, text, exit := fakeGatewayPlan(ctx, d)
+					info.Effects = nil
+					return info, text, exit
+				}
+			}
 			runs := 0
 			g.execute = func(context.Context, gatewayDirective) (string, int, bool) {
 				runs++
@@ -450,7 +458,7 @@ func TestGatewayRunEffectGate(t *testing.T) {
 					if err := json.Unmarshal(emitted.Detail, &approval); err != nil {
 						t.Fatal(err)
 					}
-					if approval.ApprovalID == "" || approval.Digest == "" || approval.Summary == "" || len(approval.Effects) == 0 {
+					if approval.ApprovalID == "" || approval.Digest == "" || approval.Summary == "" || (len(approval.Effects) == 0) != (tc.name == "missing-effects") {
 						t.Fatalf("approval event = %+v", approval)
 					}
 					found = true

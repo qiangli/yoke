@@ -675,6 +675,7 @@ func (g *gatewayConductor) run(ctx context.Context, d gatewayDirective) {
 	defer g.wg.Done()
 	defer stopGatewayRun(gatewayRecordPath(g.dir, d.IdempotencyKey))
 	var effects, gated []string
+	var needsApproval bool
 	var gateErr error
 	var refusal string
 	refusalExit := 0
@@ -685,9 +686,8 @@ func (g *gatewayConductor) run(ctx context.Context, d gatewayDirective) {
 			refusal, refusalExit = text, exit
 		case info.Group == "approve":
 			effects, gated = info.Effects, info.Effects
-			if len(gated) == 0 {
-				gated = []string{atlas.EffWrite}
-			}
+			// A plan can require approval even when its effects are unknown.
+			needsApproval = true
 			d.planText, d.planDigest = info.Plan, info.Digest
 		default:
 			effects = info.Effects
@@ -719,7 +719,7 @@ func (g *gatewayConductor) run(ctx context.Context, d gatewayDirective) {
 	// A destroy/spend/cred/priv effect never executes on a stored candidate:
 	// it raises a digest-bound approval first and runs only after the owning
 	// host settles it through ask.ApplyRemote.
-	if len(gated) > 0 {
+	if needsApproval || len(gated) > 0 {
 		if !g.awaitApproval(ctx, d, gated) {
 			return
 		}
