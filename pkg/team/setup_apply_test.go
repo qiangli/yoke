@@ -1,9 +1,12 @@
 package team
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -416,5 +419,116 @@ func TestSetupRejectsIncompatibleFlags(t *testing.T) {
 				t.Fatalf("%v: %v", a, err)
 			}
 		}
+	}
+}
+
+func TestSetupFreshUnchangedAndEmptyDoNotWrite(t *testing.T) {
+	t.Run("fresh", func(t *testing.T) {
+		path, _ := applyFullFleet(t)
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		preview, err := PreviewSetup()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := ApplySetup(caller{name: "test-owner", person: true}, preview.PlanID)
+		if err != nil || rec.Status != StatusUnchanged || rec.UndoID != "" {
+			t.Fatalf("fresh apply: %+v %v", rec, err)
+		}
+		if !sameOrAbsent(t, path, before) {
+			t.Fatal("unchanged apply wrote roster")
+		}
+	})
+	t.Run("empty", func(t *testing.T) {
+		path := fixture(t)
+		setupFleetFixture(t, nil)
+		before, _ := os.ReadFile(path)
+		preview, err := PreviewSetup()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := ApplySetup(caller{name: "test-owner", person: true}, preview.PlanID)
+		if err != nil || rec.Status != StatusUnchanged || rec.UndoID != "" {
+			t.Fatalf("empty apply: %+v %v", rec, err)
+		}
+		if !sameOrAbsent(t, path, before) {
+			t.Fatal("empty apply wrote roster")
+		}
+	})
+}
+
+func TestSetupReplacementWarningsAndSubset(t *testing.T) {
+	path, _ := applyFullFleet(t)
+	r, err := load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := r.Roles["builder"]
+	budget := int32(17)
+	role.Budget = &budget
+	role.Holder = "former"
+	role.Scope = "other"
+	role.ReportsTo = "supervisor"
+	r.Roles["builder"] = role
+	r.Assistant = "former-assistant"
+	if err := save(path, r); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := PreviewSetup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnings := strings.Join(preview.Warnings, " ")
+	for _, want := range []string{"builder", "former", "scope", "parent", "assistant", "former-assistant"} {
+		if !strings.Contains(warnings, want) {
+			t.Errorf("warning missing %q: %s", want, warnings)
+		}
+	}
+	var text bytes.Buffer
+	renderSetup(&text, preview)
+	encoded, err := json.Marshal(preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"former", "former-assistant", "scope", "parent"} {
+		if !strings.Contains(text.String(), want) || !strings.Contains(string(encoded), want) {
+			t.Errorf("missing %q in text or JSON", want)
+		}
+	}
+	beforeSupervisor := r.Roles["supervisor"]
+	applied, err := ApplySetup(caller{name: "test-owner", person: true}, preview.PlanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after.Roles["supervisor"], beforeSupervisor) {
+		t.Fatal("changed correct supervisor")
+	}
+	if after.Roles["builder"].Budget == nil || *after.Roles["builder"].Budget != budget {
+		t.Fatal("lost unrelated role property")
+	}
+	u := after.SetupUndo[len(after.SetupUndo)-1]
+	for _, label := range u.Touched {
+		if label == "supervisor" || label == "manager" {
+			t.Fatalf("touched correct role %s", label)
+		}
+	}
+	if _, err := ApplySetup(caller{name: "test-owner", person: true}, preview.PlanID); err != nil {
+		t.Fatalf("repeat: %v", err)
+	}
+	if _, err := UndoSetup(caller{name: "test-owner", person: true}, applied.UndoID); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(restored.Roles["builder"], role) {
+		t.Fatal("undo did not restore role")
 	}
 }

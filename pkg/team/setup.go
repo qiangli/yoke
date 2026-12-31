@@ -418,7 +418,35 @@ func setupPlanID(value any) string {
 	return "plan-" + fmt.Sprintf("%x", sum[:16])
 }
 
+func setupChangeWarnings(rec *SetupRecord, r roster) {
+	for _, seat := range rec.Seats {
+		if seat.Action != ActionApply {
+			continue
+		}
+		if seat.Role == "assistant" {
+			if r.Assistant != "" && r.Assistant != seat.Member {
+				rec.Warnings = append(rec.Warnings, fmt.Sprintf("setup change: assistant holder %q will change to %q", r.Assistant, seat.Member))
+			}
+			continue
+		}
+		role, ok := r.Roles[seat.Role]
+		if !ok || !isSetupManagedLabel(seat.Role) {
+			continue
+		}
+		if role.Holder != "" && role.Holder != seat.Member {
+			rec.Warnings = append(rec.Warnings, fmt.Sprintf("setup change: %s holder %q will change to %q", seat.Role, role.Holder, seat.Member))
+		}
+		if role.Scope != "host" {
+			rec.Warnings = append(rec.Warnings, fmt.Sprintf("setup change: %s scope %q will change to host", seat.Role, role.Scope))
+		}
+		if role.ReportsTo != setupParent[seat.Role] {
+			rec.Warnings = append(rec.Warnings, fmt.Sprintf("setup change: %s parent %q will change to %q", seat.Role, role.ReportsTo, setupParent[seat.Role]))
+		}
+	}
+}
+
 func bindSetupPlan(rec *SetupRecord, r roster) {
+	setupChangeWarnings(rec, r)
 	roles := map[string]Role{}
 	for _, label := range setupRoleOrder {
 		if role, ok := r.Roles[label]; ok {

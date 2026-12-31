@@ -55,6 +55,13 @@ func completedSetupMatches(r roster, u SetupUndoRecord, rec SetupRecord) bool {
 	}
 	original := *u.Result
 	original.PlanID, original.Status, original.UndoID = "", StatusPreview, ""
+	warnings := original.Warnings[:0:0]
+	for _, warning := range original.Warnings {
+		if !strings.HasPrefix(warning, "setup change: ") {
+			warnings = append(warnings, warning)
+		}
+	}
+	original.Warnings = warnings
 	rec.PlanID = ""
 	return reflect.DeepEqual(original, rec)
 }
@@ -148,7 +155,7 @@ func ApplySetup(actor caller, planID string, boardPaths ...string) (SetupRecord,
 		return SetupRecord{}, refuse("bashy team setup", "plan %s is stale (current proposal is %s); re-run `bashy team setup` and approve the new preview", planID, rec.PlanID)
 	}
 	for _, seat := range rec.Seats {
-		if seat.Role == "assistant" && seat.Action == ActionApply && len(r.Holds) != 0 {
+		if seat.Role == "assistant" && seat.Action == ActionApply && seat.Member != r.Assistant && len(r.Holds) != 0 {
 			return SetupRecord{}, refuse("bashy team show", "assistant has an active hold")
 		}
 	}
@@ -177,6 +184,9 @@ func ApplySetup(actor caller, planID string, boardPaths ...string) (SetupRecord,
 			continue
 		}
 		before, exists := r.Roles[s.Role]
+		if exists && before.Holder == s.Member && before.Scope == "host" && before.ReportsTo == setupParent[s.Role] {
+			continue
+		}
 		undo.Touched = append(undo.Touched, s.Role)
 		undo.Existed[s.Role] = exists
 		if exists {
@@ -195,6 +205,10 @@ func ApplySetup(actor caller, planID string, boardPaths ...string) (SetupRecord,
 			return SetupRecord{}, err
 		}
 		undo.After[s.Role] = r.Roles[s.Role]
+	}
+	if len(undo.Touched) == 0 && !undo.AssistantTouched {
+		rec.Status = StatusUnchanged
+		return rec, nil
 	}
 	for _, label := range setupRoleOrder {
 		if role, ok := r.Roles[label]; ok {
