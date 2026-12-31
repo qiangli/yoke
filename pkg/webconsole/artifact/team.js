@@ -121,7 +121,7 @@
 
   // One mark for a member and for a role: a shape and a word, never colour alone.
   const MARKS = { waiting_owner: ['?', 'Waits for you'], quiet: ['!', 'Quiet too long'],
-    waiting_member: ['◷', 'Waits for another member'], unknown: ['–', 'Unknown'], working: ['●', 'Working'], free: ['○', 'Free'], stopped: ['▲', 'Stopped'], limit: ['■', 'Limit reached'] };
+    waiting_member: ['◷', 'Waits for another member'], unknown: ['–', 'Unknown'], working: ['●', 'Working'], idle: ['○', 'Idle'], free: ['○', 'Free'], stopped: ['▲', 'Stopped'], limit: ['■', 'Limit reached'] };
   function mark(state, count, word) {
     const badge = node('span', 'tm-badge');
     const shape = node('span', 'tm-mark', MARKS[state][0]);
@@ -137,7 +137,7 @@
   function stateOf(m, running) {
     if (m?.state && m.state !== 'stopped' && Object.hasOwn(MARKS, m.state)) return m.state;
     if (m && m.stop_state) return m.stop_state === 'limit' ? 'limit' : 'stopped';
-    return (m && m.working) || running ? 'working' : 'free';
+    return m?.working ? 'working' : running ? 'idle' : 'free';
   }
 
   function taskText(m, chain) {
@@ -156,7 +156,8 @@
       case 'assistant': return 'Personal assistant';
       case 'steward': return 'Steward, looks after this computer';
       case 'deputy': return 'Stands in for the steward';
-      case 'manager': return 'Manager of Sprint ' + r.sprint + (r.sprint_title ? ': ' + r.sprint_title : '');
+      case 'manager': return 'Manager of Sprint ' + r.sprint + (r.sprint_title ? ': ' + r.sprint_title : '') +
+        (r.column ? ' · ' + r.column : '') + (r.manager_status ? ' · manager ' + r.manager_status : '');
       case 'worker': return (r.sprint ? 'Worker on Sprint ' + r.sprint : 'Team member') + (r.task ? ': ' + taskText(r, []) : '');
       default: return r.role;
     }
@@ -204,7 +205,7 @@
     return link;
   }
 
-  const STATES = ['waiting_owner', 'quiet', 'working', 'waiting_member', 'stopped', 'limit', 'free', 'unknown'];
+  const STATES = ['waiting_owner', 'quiet', 'working', 'waiting_member', 'stopped', 'limit', 'idle', 'free', 'unknown'];
   const sortEl = document.getElementById('team-sort-by');
   try { if (sortEl) sortEl.value = localStorage.getItem('team.sort') || ''; } catch {}
   if (sortEl && sortEl.selectedIndex < 0) sortEl.value = '';
@@ -676,6 +677,7 @@
         setStatus('Phone codes, app passes, shaping and terminal access stay on your computer.');
       }
       lastAddable = Array.isArray(data.addable) ? data.addable : [];
+      window.bashyBoard?.showCounts(data.page_counts);
       lastMembers = data.members || [];
       renderChain(data.chain || [], lastMembers);
       const members = data.members || [];

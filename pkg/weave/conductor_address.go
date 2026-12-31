@@ -44,6 +44,7 @@ func sprintSeats(now time.Time) ([]role.SprintSeat, error) {
 		}
 		seat := s.seatAt(now)
 		entry := role.SprintSeat{
+			Column:   s.Column,
 			Transfer: s.transferStatus(now),
 			Open:     sprintColumnOpen(s.Column) || s.Column == "backlog" && s.Reviewer != "", Title: s.Title, Reviewer: s.Reviewer,
 			ReviewerSession: s.ReviewerSession, ReviewerStart: s.ReviewerStart, Assigned: s.AssignedManager,

@@ -19,6 +19,7 @@ import (
 	"github.com/qiangli/yoke/pkg/dag"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/policy/coord"
+	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/src/home"
 	"github.com/qiangli/yoke/pkg/team"
@@ -336,11 +337,15 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 			// ageing it on its own clock reports a conductor the verbs still
 			// consider live. That constant is exported for exactly this reason.
 			beat := weave.SprintLeaseEffectiveHeartbeat(x.Lease.Holder, x.Lease.At, x.Lease.AttachedPID, o.Now)
-			s.LeaseStale = beat.IsZero() || o.Now.Sub(beat) > weave.SprintLeaseTTL
+			live := (role.Seat{Holder: s.LeaseHolder, HeartbeatAt: beat, TTL: weave.SprintLeaseTTL}).Live(o.Now)
+			s.ManagerStatus = team.ManagerStatus(s.Column, s.LeaseHolder, live)
+			s.LeaseStale = s.ManagerStatus != "live"
+		} else {
+			s.ManagerStatus = team.ManagerStatus(s.Column, "", role.LivenessVacant)
 		}
-		manager := s.Manager
-		if manager == "" {
-			manager = s.Conductor
+		manager := s.LeaseHolder
+		if s.Column == "done" {
+			manager = s.Manager
 		}
 		if manager != "" {
 			label, instance := labels(manager), ""
@@ -807,7 +812,7 @@ func foldSeats(b *Board) {
 	}
 	for _, s := range b.Sprints {
 		holder := s.LeaseHolder
-		if holder == "" || s.LeaseStale {
+		if holder == "" || s.LeaseStale || s.Column == "done" {
 			continue
 		}
 		i, ok := find(holder)

@@ -109,6 +109,11 @@
       for (const row of rows) {
         if (!row.sprint || row.sprint === "0") continue;
         if (row.id === "#" + row.sprint) {
+          const sp = board.sprints?.find(s => String(s.id) === row.sprint);
+          if (sp?.manager_status) {
+            row.manager = sp.manager_status === 'live' ? (window.bashyBoard.agentName(sp.manager_badge, sp.manager_label || sp.lease_holder)) : sp.manager_status;
+            if (row.stage === 'working' || row.stage === 'planned') row.stage = sp.column;
+          }
           sprints.push(row);
         } else {
           if (!stories.has(row.sprint)) stories.set(row.sprint, []);

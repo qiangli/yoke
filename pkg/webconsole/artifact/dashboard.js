@@ -731,6 +731,16 @@
   window.bashyBoard = {
     el, dur, agentBadge, badgeLegend, agentName, conversationLink, meetHref, renderNeeds,
     publish,
+    showCounts(counts) {
+      const line = document.getElementById('page-counts');
+      if (!line || !counts) return;
+      const n = (value, word) => value + ' ' + word + (value === 1 ? '' : 's');
+      line.textContent = [n(counts.agents, 'agent') + ' live', n(counts.sessions, 'session'),
+        n(counts.doing, 'sprint') + ' in Doing', n(counts.managers, 'live manager seat')].join(' · ');
+      line.hidden = false;
+      const pulse = document.getElementById('top-stats');
+      if (pulse) pulse.pageCounts = counts;
+    },
     rows(board, id) {
       const panel = board.panels?.find(p => p.id === id);
       return (panel?.rows || []).map((row, n) => Object.assign(Object.fromEntries(

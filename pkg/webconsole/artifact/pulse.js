@@ -117,12 +117,22 @@
       this.#links = links || {};
       this.#draw();
     }
+    set pageCounts(counts) {
+      this.counts = counts;
+      this.#draw();
+    }
     #draw() {
       const focused = this.contains(document.activeElement) ? document.activeElement.dataset.word : '';
       const draw = (text, links) => text.split(' · ').filter(Boolean).map(part => tile(part, links));
       const usual = draw(this.getAttribute('placeholder') || '', this.#waiting ? {} : this.#links);
       this.classList.toggle('pulse-waiting', this.#waiting);
-      const tiles = this.#waiting ? usual : draw(this.#text, this.#links);
+      let text = this.#text;
+      if (this.counts) {
+        const {agents, doing} = this.counts;
+        text = text.replace(/\d+ agents? live/, agents + (agents === 1 ? ' agent live' : ' agents live'))
+          .replace(/\d+ sprints? running/, doing + (doing === 1 ? ' sprint in Doing' : ' sprints in Doing'));
+      }
+      const tiles = this.#waiting ? usual : draw(text, this.#links);
       // A usual reading that is not known yet keeps its place, as a dash. A
       // click on the page below lands where it was aimed.
       if (!this.#waiting && tiles.length) usual.forEach((t, i) => {

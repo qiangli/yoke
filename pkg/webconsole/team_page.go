@@ -220,6 +220,16 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 	}
 	// Keep the single Team member row. Today needs a separate address for
 	// each background launch, including siblings of an interactive session.
+	var counts *team.StatusCounts
+	if cards, e := room.PeekMembers(); e == nil && err == nil {
+		snapshot := team.CountCards(team.PageCards(cards, now))
+		for _, r := range chain {
+			if r.Kind == "manager" {
+				snapshot.AddSprint(r.Column, r.ManagerStatus)
+			}
+		}
+		counts = &snapshot
+	}
 	var background []map[string]any
 	if s.localViewer(r, false) {
 		for _, m := range current {
@@ -232,11 +242,12 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"background": background,
-		"ok":         true,
-		"members":    members,
-		"chain":      chain,
-		"addable":    addable,
+		"background":  background,
+		"page_counts": counts,
+		"ok":          true,
+		"members":     members,
+		"chain":       chain,
+		"addable":     addable,
 	})
 }
 
