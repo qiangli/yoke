@@ -203,6 +203,13 @@ type Hit struct {
 	Status     string `json:"status,omitempty"`
 	Confidence string `json:"confidence,omitempty"`
 
+	// Origin and Confirmed are the kb-page provenance pair (story
+	// 6cda7aa26efd): where the text came from (person|agent|tool|outside|
+	// unknown) and whether the person confirmed it. Empty/nil on every other
+	// ring's records; omitempty keeps those envelopes unchanged.
+	Origin    string `json:"origin,omitempty"`
+	Confirmed *bool  `json:"confirmed,omitempty"`
+
 	ObservedAt string `json:"observed_at,omitempty"`
 	ValidFrom  string `json:"valid_from,omitempty"`
 	ValidTo    string `json:"valid_to,omitempty"`

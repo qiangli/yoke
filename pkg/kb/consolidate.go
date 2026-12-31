@@ -647,7 +647,7 @@ func (s *Store) applyConsolidate(rep *ConsolidateReport, ring string) ([]string,
 			Description: "kb consolidate proposal (" + pr.Rule + ") — candidate only; validate or ignore",
 			Tags:        []string{"consolidate", "rule:" + pr.Rule},
 			Status:      StatusCandidate,
-			Source:      &Source{Tool: ToolID(), Host: HostID(), Episode: EpisodeID(), ParentEpisode: ParentEpisodeID()},
+			Source:      &Source{Tool: ToolID(), Host: HostID(), Episode: EpisodeID(), ParentEpisode: ParentEpisodeID(), Origin: OriginTool},
 			Body:        it.Body,
 			Proposal:    &pr,
 		}

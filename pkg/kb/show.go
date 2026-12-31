@@ -63,21 +63,27 @@ func (o Outcome) ExitCode() int {
 // five is omitempty, so error envelopes carry no content and a v1 reader
 // sees a v1 envelope.
 type ShowEnvelope struct {
-	SchemaVersion string   `json:"schema_version"`
-	Ref           string   `json:"ref"`
-	Kind          string   `json:"kind"`
-	ID            string   `json:"id"`
-	Outcome       string   `json:"outcome"`
-	Title         string   `json:"title,omitempty"`
-	Status        string   `json:"status,omitempty"`
-	Where         string   `json:"where,omitempty"`
-	Open          string   `json:"open,omitempty"`
-	Content       string   `json:"content,omitempty"`
-	Redacted      []string `json:"redacted,omitempty"`
-	ObservedAt    string   `json:"observed_at,omitempty"`
-	Freshness     string   `json:"freshness,omitempty"`
-	Snapshot      string   `json:"snapshot,omitempty"`
-	Error         string   `json:"error,omitempty"`
+	SchemaVersion string `json:"schema_version"`
+	Ref           string `json:"ref"`
+	Kind          string `json:"kind"`
+	ID            string `json:"id"`
+	Outcome       string `json:"outcome"`
+	Title         string `json:"title,omitempty"`
+	Status        string `json:"status,omitempty"`
+	// Origin and Confirmed are the kb-page provenance pair (story
+	// 6cda7aa26efd): where the text came from, and whether the person
+	// confirmed it. Set only for kb pages — omitempty keeps every other kind's
+	// envelope, and every error envelope, byte-unchanged.
+	Origin     string   `json:"origin,omitempty"`
+	Confirmed  *bool    `json:"confirmed,omitempty"`
+	Where      string   `json:"where,omitempty"`
+	Open       string   `json:"open,omitempty"`
+	Content    string   `json:"content,omitempty"`
+	Redacted   []string `json:"redacted,omitempty"`
+	ObservedAt string   `json:"observed_at,omitempty"`
+	Freshness  string   `json:"freshness,omitempty"`
+	Snapshot   string   `json:"snapshot,omitempty"`
+	Error      string   `json:"error,omitempty"`
 	// Lifecycle is set only when the page's resolved state is not valid
 	// (superseded, expired, forgotten, not-yet-valid): the outcome stays
 	// "found" — the page is still on disk — and this says why recall hides it.
@@ -224,6 +230,8 @@ type showResult struct {
 	ID         string
 	Title      string
 	Status     string
+	Origin     string
+	Confirmed  *bool
 	Where      string
 	Open       string
 	Content    string
@@ -245,6 +253,8 @@ func (r showResult) envelope() ShowEnvelope {
 		Outcome:       string(r.Outcome),
 		Title:         r.Title,
 		Status:        r.Status,
+		Origin:        r.Origin,
+		Confirmed:     r.Confirmed,
 		Where:         r.Where,
 		Open:          r.Open,
 		Content:       r.Content,
@@ -366,15 +376,31 @@ func runShowSlug(c *cobra.Command, slug, dir, ring, form string, jsonOut bool) e
 	if !readOnly {
 		store.RecordOpen(p.Slug)
 	}
+	// Where the text came from (story 6cda7aa26efd). The text form keeps
+	// stdout a PAGE: the raw bytes as today, the one origin label on stderr —
+	// a line before the frontmatter would break `kb show x > x.md` and the
+	// readers that take a page on stdin. An outside page is the exception:
+	// the fixed line first, every line quoted, on stdout. The file itself is never touched.
+	confirmed := Confirmed(p)
+	content := string(b)
+	if IsOutside(p) {
+		content = OutsideDisplay(p)
+	}
 	life := pageLifecycle(c, store, p)
 	prop := pageProposal(c, store, p)
 	if jsonOut {
 		return showSuccess(c, true, showResult{
 			Outcome: OutcomeFound, Ref: "kb:" + p.Slug, Kind: "kb", ID: p.Slug,
-			Title: p.Title, Status: p.Status, Content: string(b), Lifecycle: life, Proposal: prop,
+			Title: p.Title, Status: p.Status, Origin: OriginOf(p), Confirmed: &confirmed,
+			Content: content, Lifecycle: life, Proposal: prop,
 		})
 	}
-	_, err = c.OutOrStdout().Write(b)
+	if !IsOutside(p) {
+		fmt.Fprintln(c.ErrOrStderr(), OriginTag(p))
+		_, err = c.OutOrStdout().Write(b)
+		return err
+	}
+	_, err = fmt.Fprint(c.OutOrStdout(), content)
 	return err
 }
 
@@ -494,11 +520,28 @@ func runShowKBNode(c *cobra.Command, n ref.Node, dir, ring, form string, jsonOut
 		return fail(OutcomeError, p.Slug, err.Error())
 	}
 	store.RecordOpen(p.Slug)
-	return showSuccess(c, jsonOut, showResult{
+	// The same provenance pair and outside-data rendering as the slug path
+	// (story 6cda7aa26efd): raw bytes on stdout for a page that is not
+	// outside, the origin label on stderr.
+	confirmed := Confirmed(p)
+	content := string(b)
+	if IsOutside(p) {
+		content = OutsideDisplay(p)
+	}
+	res := showResult{
 		Outcome: OutcomeFound, Ref: n.Ref, Kind: string(n.Kind), ID: n.ID,
-		Title: n.Title, Status: n.Status, Where: n.Where, Open: n.Open,
-		Content: string(b), Lifecycle: pageLifecycle(c, store, p), Proposal: pageProposal(c, store, p),
-	})
+		Title: n.Title, Status: n.Status, Origin: OriginOf(p), Confirmed: &confirmed,
+		Where: n.Where, Open: n.Open,
+		Content: content, Lifecycle: pageLifecycle(c, store, p), Proposal: pageProposal(c, store, p),
+	}
+	if jsonOut {
+		return showSuccess(c, jsonOut, res)
+	}
+	if !IsOutside(p) {
+		fmt.Fprintln(c.ErrOrStderr(), OriginTag(p))
+		res.Content = string(b)
+	}
+	return showSuccess(c, jsonOut, res)
 }
 
 // pageProposal reports a consolidate candidate's audit status; nil on any

@@ -66,7 +66,10 @@ func CueRenderer() Renderer { return Renderer{Resolution: ResCue, Sep: "  "} }
 // LineRenderer is the default rendering: the routing surface.
 func LineRenderer() Renderer { return Renderer{Resolution: ResLine, Sep: "  "} }
 
-// Page renders one page, newline-terminated.
+// Page renders one page, newline-terminated. Every line names where the text
+// came from — the one origin label after the status/type tag — and an outside
+// page is rendered as data: the fixed line first, then every line quoted, so
+// no line of it can pass for an instruction (story 6cda7aa26efd).
 func (rd Renderer) Page(p *Page) string {
 	sep := rd.Sep
 	if sep == "" {
@@ -81,8 +84,8 @@ func (rd Renderer) Page(p *Page) string {
 		if p.Default {
 			status = "default " + status
 		}
-		fmt.Fprintf(&b, "%s%s%s[%s/%s] %s — %s\n",
-			rd.Bullet, rd.addr(p), sep, status, p.Type, p.Title, p.Description)
+		fmt.Fprintf(&b, "%s%s%s[%s/%s] %s %s — %s\n",
+			rd.Bullet, rd.addr(p), sep, status, p.Type, OriginTag(p), p.Title, p.Description)
 		if rd.Resolution == ResFull {
 			if body := strings.TrimSpace(p.Body); body != "" {
 				cap := rd.BodyCap
@@ -92,6 +95,9 @@ func (rd Renderer) Page(p *Page) string {
 				fmt.Fprintf(&b, "  %s\n", truncateRunes(strings.ReplaceAll(body, "\n", " "), cap))
 			}
 		}
+	}
+	if IsOutside(p) {
+		return OriginNotice(Confirmed(p)) + "\n" + QuoteLines(b.String())
 	}
 	return b.String()
 }

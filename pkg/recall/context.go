@@ -66,6 +66,11 @@ type ContextBlock struct {
 	Tokens     int    `json:"tokens"`
 	Resolution string `json:"resolution,omitempty"`
 	Status     string `json:"status,omitempty"`
+	// Origin and Confirmed are the kb-page provenance pair (story
+	// 6cda7aa26efd). omitempty keeps the frozen envelope byte-unchanged for
+	// records that carry neither (memory blocks, relations, folds).
+	Origin    string `json:"origin,omitempty"`
+	Confirmed *bool  `json:"confirmed,omitempty"`
 	// ValidTo is the RFC3339 end of validity, written by M6 supersede and
 	// read through here: M1 emits it only when the source record carries one.
 	ValidTo string `json:"valid_to,omitempty"`
@@ -316,9 +321,16 @@ func blockAt(h Hit, resolution string) ContextBlock {
 		}
 		text += "\n" + string(body)
 	}
+	confirmed := h.Confirmed != nil && *h.Confirmed
+	// Outside text stands behind its fixed line (story 6cda7aa26efd); the
+	// cue, gist and body arrive quoted from the ring's pageHit.
+	if h.Origin == kb.OriginOutside {
+		text = kb.OriginNotice(confirmed) + "\n" + text
+	}
 	b := ContextBlock{
 		Ring: h.Ring, Form: h.Form, Ref: h.ID, Memory: h.Memory,
 		Resolution: resolution, Status: h.Status, Text: text,
+		Origin: h.Origin, Confirmed: h.Confirmed,
 		ValidTo:    h.ValidTo,
 		ObservedAt: h.ObservedAt, working: h.Working,
 		Path: append([]string(nil), h.Path...),
@@ -348,13 +360,24 @@ func renderContext(w io.Writer, res ContextResult) {
 		return
 	}
 	for _, b := range res.Blocks {
-		text := strings.ReplaceAll(b.Text, "\n", " ")
+		// The one origin label (story 6cda7aa26efd). An outside block first
+		// stands behind its fixed line, then the whole line is quoted — no
+		// line of it can pass for an instruction.
+		confirmed := b.Confirmed != nil && *b.Confirmed
+		tag := kb.OriginTagFor(b.Origin, confirmed)
+		notice := ""
+		text := b.Text
+		if b.Origin == kb.OriginOutside {
+			notice, text, _ = strings.Cut(text, "\n")
+			fmt.Fprintln(w, notice)
+		}
+		text = strings.ReplaceAll(text, "\n", " ")
 		if b.Retrieval != nil {
 			// New-path blocks label their token count as an estimate
 			// right in the prompt-ready text; legacy lines are untouched.
-			fmt.Fprintf(w, "- [%s/%s] %s  (%s, ~%d tokens estimate)\n", b.Ring, b.Form, text, b.Ref, b.Tokens)
+			fmt.Fprintf(w, "%s- [%s/%s] %s %s  (%s, ~%d tokens estimate)\n", "> ", b.Ring, b.Form, tag, text, b.Ref, b.Tokens)
 			continue
 		}
-		fmt.Fprintf(w, "- [%s/%s] %s  (%s)\n", b.Ring, b.Form, text, b.Ref)
+		fmt.Fprintf(w, "%s- [%s/%s] %s %s  (%s)\n", "> ", b.Ring, b.Form, tag, text, b.Ref)
 	}
 }

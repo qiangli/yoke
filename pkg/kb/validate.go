@@ -20,6 +20,10 @@ func newValidateCmd(dir, ring *string) *cobra.Command {
 			if strings.TrimSpace(evidence) == "" && strings.TrimSpace(fromGate) == "" {
 				return fmt.Errorf("kb: validate requires --evidence or --from-gate")
 			}
+			// The person's confirmation is claimed by kb confirm, never by flag.
+			if err := RefusePersonEvidence(evidence); err != nil {
+				return err
+			}
 			store := openRing(*dir, *ring)
 			lock, err := workflowLock(store)
 			if err != nil {

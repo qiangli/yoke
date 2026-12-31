@@ -7,7 +7,16 @@ import (
 	"testing"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/kb"
 )
+
+// The one person check, wired to the one place that needs it from outside:
+// pkg/kb stamps the origin a page is written with and takes kb confirm only
+// under a proven person (story 6cda7aa26efd). kb cannot import ask (the
+// TestKBIsALeaf cycle), so the check travels the other way.
+func init() {
+	kb.PersonCheck = provePerson
+}
 
 // PersonProofEnv is for tests only: a `go test` binary or a build with
 // -tags bashy_ask_fake takes a caller without agent marks for the person,

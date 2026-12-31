@@ -90,6 +90,13 @@ type Source struct {
 	// ParentEpisode is the episode that spawned Episode (design §4 lineage).
 	// It is the ancestry edge the agent ring's working-memory gate walks.
 	ParentEpisode string `yaml:"parent_episode,omitempty"`
+	// Origin is where the TEXT came from (story 6cda7aa26efd): person, agent,
+	// tool or outside — person highest, outside lowest, nothing ever raises
+	// it. Absent on every page written before the field existed; it reads as
+	// unknown and stays that way until a lower write touches it. Whether the
+	// person confirmed the text is a second fact, carried by status +
+	// evidence (kb.Confirmed), never by this field.
+	Origin string `yaml:"origin,omitempty"`
 }
 
 // Page types (OKF `type`) and the validation ladder statuses.

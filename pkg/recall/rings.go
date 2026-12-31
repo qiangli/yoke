@@ -192,11 +192,19 @@ func pageHit(ring string, store *kb.Store, q Query, relation map[string]string, 
 	}
 	working := ring == RingAgent && episode != "" &&
 		(rel == relSelf || rel == relAncestor || episode == q.Episode)
+	// Outside text stays data (story 6cda7aa26efd): every line of it quoted,
+	// wherever the cue, gist or body surfaces. Every other page passes as-is.
+	cue, gist, full := p.Title, p.Description, p.Body
+	if kb.IsOutside(p) {
+		cue, gist, full = kb.QuoteLines(cue), kb.QuoteLines(gist), kb.QuoteLines(full)
+	}
+	confirmed := kb.Confirmed(p)
 	return Hit{
 		Ring: ring, Kind: p.Type, ID: "kb:" + p.Slug, Form: p.EffForm(),
-		Cue: p.Title, Gist: p.Description, Full: p.Body,
+		Cue: cue, Gist: gist, Full: full,
 		Source: []SourceRef{{URI: "file://" + store.PagePath(p.Slug)}},
 		Status: p.Status, Confidence: "ASSERTED",
+		Origin: kb.OriginOf(p), Confirmed: &confirmed,
 		ObservedAt: p.Updated, ValidFrom: validFrom(p), ValidTo: p.ValidTo,
 		Score:   score,
 		Why:     []string{"kb", "matched " + itoa(matched) + " terms"},

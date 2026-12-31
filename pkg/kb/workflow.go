@@ -256,7 +256,7 @@ func proposeWorkflow(dir, ring string, w WorkflowLearning, apply bool, verify Wo
 		}
 		p = &Page{Slug: slug, Form: FormNote, Type: typ, Status: StatusCandidate,
 			Title: w.Kind + ": " + w.Finding, Description: w.Applicability,
-			Source: &Source{Tool: sourceTool},
+			Source: &Source{Tool: sourceTool, Origin: OriginTool},
 			Tags:   []string{"group-workflow", "todo:cdae01f261b1"}}
 	}
 	if !duplicate {

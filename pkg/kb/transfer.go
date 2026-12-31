@@ -176,7 +176,7 @@ func runMemexTransfer(c *cobra.Command, dir, ring string, srcDirs []string) erro
 			Description: m.Description,
 			Tags:        withXferTag(m.Tags, memexSource),
 			Status:      StatusCandidate,
-			Source:      &Source{Tool: memexSource, Host: HostID(), Episode: EpisodeID()},
+			Source:      &Source{Tool: memexSource, Host: HostID(), Episode: EpisodeID(), Origin: OriginOutside},
 			Body:        m.Content,
 		}
 		if m.SupersededBy != "" {

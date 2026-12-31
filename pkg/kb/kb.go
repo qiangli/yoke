@@ -190,6 +190,7 @@ phrase it as "what + WHEN this applies" with trigger keywords.`,
 	cmd.AddCommand(newSupersedeCmd(&dir, resolved))
 	cmd.AddCommand(newForgetCmd(&dir, resolved))
 	cmd.AddCommand(newValidateCmd(&dir, resolved))
+	cmd.AddCommand(newConfirmCmd(&dir, resolved))
 	cmd.AddCommand(newRetroCmd(&dir, resolved))
 	cmd.AddCommand(newConsolidateCmd(&dir, resolved))
 	cmd.AddCommand(newSourcesCmd(&dir))
@@ -358,7 +359,14 @@ campaign memory (~/.bashy/weave/...). No terms lists everything (use
 				fmt.Fprint(out, rd.Page(h.Page))
 				if full {
 					if body := strings.TrimSpace(h.Page.Body); body != "" {
-						fmt.Fprintln(out, indent(body, "    "))
+						text := indent(body, "    ")
+						// Outside text stays data in the body too (story
+						// 6cda7aa26efd); the rendered line above is already
+						// quoted by the renderer.
+						if IsOutside(h.Page) {
+							text = QuoteLines(text)
+						}
+						fmt.Fprintln(out, text)
 					}
 				}
 			}
@@ -436,6 +444,8 @@ type searchHitJSON struct {
 	Tags        []string `json:"tags,omitempty"`
 	Evidence    string   `json:"evidence,omitempty"`
 	Body        string   `json:"body,omitempty"`
+	Origin      string   `json:"origin"` // person|agent|tool|outside|unknown (story 6cda7aa26efd)
+	Confirmed   bool     `json:"confirmed"`
 	Score       float64  `json:"score"`
 	// Why explains the match: the fields that carried a query term, strongest
 	// first, then coverage. Always present — a ranking a third party cannot
@@ -556,6 +566,20 @@ func writeSearchJSONMeta(w io.Writer, hits []Hit, rel []Relation, fed []FedHit, 
 				hit.Body = truncateRunes(strings.ReplaceAll(body, "\n", " "), DefaultBodyCap)
 			}
 		}
+		// Where the text came from, and whether the person confirmed it — at
+		// every resolution (story 6cda7aa26efd). Outside text stays data:
+		// behind the fixed line, every line quoted, here and in the text path
+		// (render.go).
+		hit.Origin, hit.Confirmed = OriginOf(p), Confirmed(p)
+		if IsOutside(p) {
+			hit.Title = OriginNotice(hit.Confirmed) + "\n" + QuoteLines(p.Title)
+			if res >= ResLine {
+				hit.Description = QuoteLines(p.Description)
+			}
+			if hit.Body != "" {
+				hit.Body = QuoteLines(hit.Body)
+			}
+		}
 		payload.Pages = append(payload.Pages, hit)
 	}
 	for _, r := range rel {
@@ -582,7 +606,7 @@ type pageFlags struct {
 	tags, repos          []string
 	goos, evidence, slug string
 	body, bodyFile       string
-	form                 string
+	form, origin         string
 }
 
 func (f *pageFlags) register(cmd *cobra.Command, requireTitle bool) {
@@ -597,6 +621,7 @@ func (f *pageFlags) register(cmd *cobra.Command, requireTitle bool) {
 	cmd.Flags().StringVar(&f.slug, "slug", "", "override the auto slug")
 	cmd.Flags().StringVar(&f.body, "body", "", "page body text")
 	cmd.Flags().StringVarP(&f.bodyFile, "file", "f", "", "read the body from FILE ('-' = stdin)")
+	cmd.Flags().StringVar(&f.origin, "origin", "", "where the text came from: agent (default; the person check decides) | tool | outside; person is refused")
 	if requireTitle {
 		_ = cmd.MarkFlagRequired("title")
 		// --description is required for a PAGE and optional for a NOTE (the
@@ -660,6 +685,14 @@ func (f *pageFlags) buildPage(c *cobra.Command) (*Page, error) {
 	if len(f.repos) > 0 || f.goos != "" {
 		p.Scope = &Scope{Repos: f.repos, OS: f.goos}
 	}
+	// The person's evidence is claimed by kb confirm, never by flag, and the
+	// origin is decided by the person check (story 6cda7aa26efd).
+	if err := RefusePersonEvidence(f.evidence); err != nil {
+		return nil, err
+	}
+	if err := StampOrigin(p, f.origin); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
@@ -715,12 +748,19 @@ func newUpdateCmd(dir, ring *string) *cobra.Command {
 		Short: "Refresh an existing page (the entry was right — extend or correct in place)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			if err := RefusePersonEvidence(evidence); err != nil {
+				return err
+			}
 			store := openRing(*dir, *ring)
 			p, err := store.Load(args[0])
 			if err != nil {
 				return err
 			}
+			// Confirmed is judged on the text BEFORE this update: a text
+			// change ends the confirmation (story 6cda7aa26efd).
+			wasConfirmed := Confirmed(p)
 			changed := false
+			textChanged := false
 			set := func(dst *string, v string) {
 				if v != "" {
 					*dst = v
@@ -729,6 +769,9 @@ func newUpdateCmd(dir, ring *string) *cobra.Command {
 			}
 			set(&p.Title, title)
 			set(&p.Description, strings.TrimSpace(desc))
+			if title != "" || strings.TrimSpace(desc) != "" {
+				textChanged = true
+			}
 			set(&p.Evidence, evidence)
 			// supersededHere records a status flip INTO superseded, so the
 			// announcement fires from this route too — `update --status
@@ -765,9 +808,27 @@ func newUpdateCmd(dir, ring *string) *cobra.Command {
 			if body != "" {
 				p.Body = strings.TrimSpace(body)
 				changed = true
+				textChanged = true
 			}
 			if !changed {
 				return fmt.Errorf("kb: nothing to update — pass at least one of --title/--description/--status/--evidence/--tags/--body/-f")
+			}
+			// An update that changes title, description or body gives the page
+			// the lower of its origin and the writer's — nothing ever raises
+			// it, unknown stays unknown — and a text change ends the
+			// person's confirmation: back to candidate, evidence cleared.
+			if textChanged {
+				writer, oerr := OriginFor("")
+				if oerr != nil {
+					return oerr
+				}
+				if p.Source != nil {
+					p.Source.Origin = LowerOrigin(p.Source.Origin, writer)
+				}
+				if wasConfirmed {
+					p.Status = StatusCandidate
+					p.Evidence = ""
+				}
 			}
 			if err := store.Write(p, "update"); err != nil {
 				return err

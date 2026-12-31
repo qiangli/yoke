@@ -34,6 +34,7 @@ func newNoteAddCmd(dir, ring *string) *cobra.Command {
 		jsonOut        bool
 		transcript     string
 		export         bool
+		origin         string
 	)
 	cmd := &cobra.Command{
 		Use:   "add",
@@ -108,6 +109,12 @@ func newNoteAddCmd(dir, ring *string) *cobra.Command {
 				Body:        strings.TrimSpace(text),
 				Export:      export,
 			}
+			// Where the text came from: the person check decides by default;
+			// --origin tool|outside names tool output or outside text (story
+			// 6cda7aa26efd).
+			if err := StampOrigin(p, origin); err != nil {
+				return err
+			}
 			if p.Source.Episode == "" {
 				p.Source.Episode = EpisodeID()
 			}
@@ -148,6 +155,7 @@ func newNoteAddCmd(dir, ring *string) *cobra.Command {
 	cmd.Flags().StringVar(&transcript, "transcript", "", "distill the note from a turn-transcript JSON object in FILE ('-' = stdin)")
 	cmd.Flags().BoolVar(&export, "export", false, "agent ring: make the note visible to descendant episodes")
 	cmd.Flags().BoolVar(&force, "force", false, "skip the duplicate check")
+	cmd.Flags().StringVar(&origin, "origin", "", "where the text came from: agent (default; the person check decides) | tool | outside; person is refused")
 	return cmd
 }
 

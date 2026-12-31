@@ -362,7 +362,7 @@ func ImportOKF(store *Store, dir string) (OKFImportResult, error) {
 		p.Timestamp = ""
 		p.Export = false
 		p.Tags = withXferTag(p.Tags, "okf")
-		p.Source = &Source{Tool: ToolID(), Host: HostID(), Episode: EpisodeID(), ParentEpisode: ParentEpisodeID()}
+		p.Source = &Source{Tool: ToolID(), Host: HostID(), Episode: EpisodeID(), ParentEpisode: ParentEpisodeID(), Origin: OriginOutside}
 		if err := store.Write(p, "import"); err != nil {
 			return res, err
 		}
