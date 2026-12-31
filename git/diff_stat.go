@@ -355,6 +355,9 @@ func worktreeTree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainState
 			return nil, ErrUnsupported
 		}
 		path := filepath.Join(wt.Filesystem.Root(), filepath.FromSlash(e.Name))
+		if !confinedWorkFile(path) {
+			continue // behind a link that leaves the workspace: missing
+		}
 		info, err := os.Lstat(path)
 		if err != nil {
 			return nil, ErrUnsupported
@@ -647,8 +650,10 @@ func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainS
 					return "", ErrUnsupported
 				}
 			}
-			if info, e := os.Lstat(filepath.Join(root, filepath.FromSlash(path))); e == nil {
-				to = info.Size()
+			if full := filepath.Join(root, filepath.FromSlash(path)); ps.tracked[path][1] != 'D' && confinedWorkFile(full) {
+				if info, e := os.Lstat(full); e == nil {
+					to = info.Size()
+				}
 			}
 			if from > confinedReadLimit || to > confinedReadLimit {
 				entries = append(entries, diffStatEntry{path: path, isBinary: true, oldSize: from, newSize: to})
@@ -663,9 +668,14 @@ func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainS
 			}
 			fromStr = b
 		}
-		// Worktree side: read the file (missing means deleted).
+		// Worktree side: read the file (missing means deleted). A file the
+		// status holds for deleted is not read: it may lie behind a folder
+		// that became a link. A link is read as its own text.
 		full := filepath.Join(root, filepath.FromSlash(path))
-		raw, rerr := os.ReadFile(full)
+		raw, isLink, rerr := []byte(nil), false, error(os.ErrNotExist)
+		if ps.tracked[path][1] != 'D' && confinedWorkFile(full) {
+			raw, isLink, rerr = readWorkFile(full)
+		}
 		toStr := ""
 		toExists := true
 		if rerr != nil {
@@ -674,7 +684,7 @@ func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainS
 			}
 			toExists = false
 		} else {
-			if inIdx {
+			if inIdx && !isLink {
 				raw, err = filter.convert(path, raw, fromHash)
 				if err != nil {
 					return "", err
@@ -718,6 +728,21 @@ func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainS
 		})
 	}
 	return renderStat(entries)
+}
+
+// readWorkFile reads a work tree file as the index would hold it: a link
+// gives the text of the link, never the file it names.
+func readWorkFile(full string) (data []byte, isLink bool, err error) {
+	info, err := os.Lstat(full)
+	if err != nil {
+		return nil, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(full)
+		return []byte(filepath.ToSlash(target)), true, err
+	}
+	data, err = os.ReadFile(full)
+	return data, false, err
 }
 
 func blobString(repo *gogit.Repository, h plumbing.Hash) (string, error) {

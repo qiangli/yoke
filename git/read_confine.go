@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	raw "github.com/go-git/go-git/v5/plumbing/format/config"
+	"github.com/go-git/go-git/v5/plumbing/format/packfile"
 	"github.com/qiangli/yoke/pkg/atlas"
 )
 
@@ -32,8 +34,12 @@ func confineReadGuard(dir, verb string) *ExecResult {
 	}
 	root := strings.TrimSpace(os.Getenv(gitConfinedEnv))
 	if root == "" {
+		packfile.LoadLimit.Store(0)
 		return nil
 	}
+	// A size asked of a pack now also answers for the bases an object is
+	// built on, so the size guard holds for a delta on a huge base.
+	packfile.LoadLimit.Store(confinedReadLimit)
 	confine, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return confinedReadRefusal(verb, "the workspace", root)
@@ -245,6 +251,28 @@ func insideConfine(confine, path string) bool {
 	}
 	return rel == "." || filepath.IsLocal(rel)
 }
+
+// confinedWorkFile reports whether a confined read may open the work tree
+// file at path: the folder that holds it, followed through every link, lies
+// inside the workspace. A file behind a link that leads elsewhere counts as
+// missing. An unconfined call may open every file.
+func confinedWorkFile(path string) bool {
+	root := strings.TrimSpace(os.Getenv(gitConfinedEnv))
+	if root == "" {
+		return true
+	}
+	dir := filepath.Dir(path)
+	if inside, ok := confinedFolders.Load(root + "\x00" + dir); ok {
+		return inside.(bool)
+	}
+	confine, err := filepath.EvalSymlinks(root)
+	inside := err == nil && insideConfine(confine, dir)
+	confinedFolders.Store(root+"\x00"+dir, inside)
+	return inside
+}
+
+// confinedFolders remembers the answer for a folder during one read.
+var confinedFolders sync.Map
 
 func confinedReadRefusal(verb, what, confine string) *ExecResult {
 	message := fmt.Sprintf("fatal: %s reads through %s that reaches outside the workspace %s. Read this repository at the machine",

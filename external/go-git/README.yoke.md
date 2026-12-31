@@ -33,6 +33,13 @@ Upstream: `github.com/go-git/go-git/v5` at `v5.19.3` (Apache-2.0, see
 - New files (Sprint 980): `storage/filesystem/internal/lockcleanup/signal_other.go`,
   `storage/filesystem/internal/lockcleanup/signal_unix.go`,
   `storage/filesystem/lockfile.go`.
+- Changed for reads through the gateway (Sprint 1010): the size of a packed
+  delta is read from the sizes that open it, a size is found in a shared
+  object store, a tree gives the size an entry names, a pack entry is
+  unpacked no further than the length its header states, and a size lookup
+  under `packfile.LoadLimit` answers for the bases an object is built on:
+  `plumbing/format/packfile/packfile.go`, `plumbing/object/tree.go`,
+  `storage/filesystem/object.go`.
 - Not vendored: `*_test.go`, `_examples/`, `.github/`, `oss-fuzz.sh`,
   `testdata/` dirs, and the test-helper packages `internal/test`,
   `storage/test`, `plumbing/transport/test` (they only exercise upstream
