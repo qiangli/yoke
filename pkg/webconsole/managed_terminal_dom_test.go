@@ -47,6 +47,7 @@ func TestManagedTerminalBrowser(t *testing.T) {
 	}
 	defer os.RemoveAll(home)
 	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FLEET_DIR", filepath.Join(home, "fleet"))
 	t.Setenv("BASHY_ROOM_DIR", filepath.Join(home, "room"))
 	t.Setenv("BASHY_MEET_DIR", filepath.Join(home, "meet"))
 	t.Setenv("BASHY_FORCE_AGENT_SHELL", "0")
@@ -57,12 +58,12 @@ func TestManagedTerminalBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = cat.SaveTool(fleet.Tool{Name: "fern", Kind: fleet.ToolKindCLI, CLI: fleet.ToolCLI{Binary: self, Launch: fleet.ToolLaunch{Exec: "fern {prompt}", SteerExec: "fern -test.run=^TestManagedTerminalProcess$"}}}); err != nil {
+	if err = cat.SaveTool(fleet.Tool{Name: "managed-screen-fixture", Kind: fleet.ToolKindCLI, CLI: fleet.ToolCLI{Binary: self, Launch: fleet.ToolLaunch{Exec: "managed-screen-fixture {prompt}", SteerExec: "managed-screen-fixture -test.run=^TestManagedTerminalProcess$"}}}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	s, err := chat.Start(ctx, "fern", chat.SessionOptions{Mode: "foreman", Cwd: home, Catalog: cat})
+	s, err := chat.Start(ctx, "managed-screen-fixture", chat.SessionOptions{Mode: "foreman", Cwd: home, Catalog: cat})
 	if err != nil {
 		t.Fatal(err)
 	}
