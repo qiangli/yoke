@@ -137,3 +137,20 @@ func envValue(env []string, name string) string {
 	}
 	return ""
 }
+
+func TestStandingSessionSpeaksUnderItsOwnName(t *testing.T) {
+	pinChildEnvIsolation(t)
+	for _, name := range []string{"BASHY_AGENT", "WEAVE_AGENT", "BASHY_INSTANCE", "BASHY_INSTANCE_UUID", "BASHY_INSTANCE_FAMILY", "BASHY_INSTANCE_LABEL", "BASHY_SESSION_CLAIM"} {
+		t.Setenv(name, "launcher")
+	}
+	l := ownerLaunch("claude")
+	env := ownSeatEnv(agentChildEnv(withLaunch(context.Background(), l)), l)
+	for _, kv := range env {
+		if strings.HasSuffix(kv, "=launcher") {
+			t.Errorf("the session got the launcher's identity: %s", kv)
+		}
+	}
+	if envCount(env, "BASHY_AGENT") != 1 || envValue(env, "BASHY_AGENT") != l.Nick {
+		t.Errorf("BASHY_AGENT = %q, want %q", envValue(env, "BASHY_AGENT"), l.Nick)
+	}
+}

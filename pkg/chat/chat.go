@@ -876,6 +876,24 @@ func sprintOwnerSeatEnv(env, parent []string, l Launch) []string {
 	return env
 }
 
+// ownSeatEnv: a session that stands by itself speaks under its own name. The
+// agent that launched it has a name, a conversation and a claim of its own; with
+// those in its shell, the new one's mail, claims and commits went out as the
+// launcher's.
+func ownSeatEnv(env []string, l Launch) []string {
+	env = slices.DeleteFunc(slices.Clone(env), func(pair string) bool {
+		switch name, _, _ := strings.Cut(pair, "="); name {
+		case "BASHY_AGENT", "WEAVE_AGENT", agentlaunch.InstanceEnv, agentlaunch.InstanceUUIDEnv, agentlaunch.InstanceFamilyEnv, agentlaunch.InstanceLabelEnv, agentlaunch.SessionClaimEnv:
+			return true
+		}
+		return false
+	})
+	if toAgentLaunch(l).Named() {
+		env = append(env, "BASHY_AGENT="+l.Nick)
+	}
+	return env
+}
+
 // ManagedSprintOwnerEnv identifies the sole binding allowed to receive the
 // lease from the foreman process. The managed session uses unattended mode.
 func ManagedSprintOwnerEnv(base []string, overrides map[string]string, owner string) []string {

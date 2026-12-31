@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/room"
 )
 
 // Resolve the whole handoff chain against one board snapshot before
@@ -60,6 +61,16 @@ func sprintForward(target string) (string, string, error) {
 			}
 			for _, i := range instances {
 				if i.Active() && (strings.EqualFold(name, i.Label) || strings.EqualFold(name, i.Handle)) {
+					return next, notice, nil
+				}
+			}
+			// A member at work reads its own mail, whatever sprints it once led.
+			cards, err := room.PeekMembers()
+			if err != nil {
+				return "", "", fmt.Errorf("mb send: cannot look for a live %s: %w; check bashy chat sessions", name, err)
+			}
+			for _, c := range cards {
+				if c.CtlSock != "" && (strings.EqualFold(name, c.Nick) || strings.EqualFold(name, c.ID)) {
 					return next, notice, nil
 				}
 			}

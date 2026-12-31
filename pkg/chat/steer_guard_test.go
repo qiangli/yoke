@@ -417,6 +417,7 @@ func TestSystemSteerCallers(t *testing.T) {
 	allowed := map[string]string{
 		"pkg/weave/sprint_review_loop.go:SteerSystem":     "a seat this handoff has just leased",
 		"pkg/meet/today.go:SteerAsPerson":                 "Today owner, write-granted paired phone or proven terminal person, fixed team seats only",
+		"pkg/meet/assistant_handover.go:SteerSystem":      "the old assistant is asked for its note after the owner changed the seat",
 		"pkg/teamctl/sessions.go:SteerSystem":             "team stop and pause: the right to order was checked (A-195)",
 		"pkg/teamctl/sessions.go:CommandSystem":           "team stop: exit, after the same check",
 		"pkg/teamctl/start.go:SteerSystem":                "team start: a session it has just started",
