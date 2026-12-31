@@ -105,7 +105,7 @@ func TestTeamSprintStatusBrowser(t *testing.T) {
 			n = 2
 			liveID, emptyID = emptyID, liveID
 		}
-		want := fmt.Sprintf("2 agents live · %d sessions · 3 sprints in Doing · 2 live manager seats", n)
+		want := fmt.Sprintf("2 agents live · %d sessions · 3 sprints in Doing · 2 sprints with a live manager", n)
 		var got map[string]string
 		const snapshot = `(()=>{
 			const q=s=>document.querySelector(s), text=e=>e?.textContent||'';

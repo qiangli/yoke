@@ -737,7 +737,7 @@
       if (!line || !counts) return;
       const n = (value, word) => value + ' ' + word + (value === 1 ? '' : 's');
       line.textContent = [n(counts.agents, 'agent') + ' live', n(counts.sessions, 'session'),
-        n(counts.doing, 'sprint') + ' in Doing', n(counts.managers, 'live manager seat')].join(' · ');
+        n(counts.doing, 'sprint') + ' in Doing', n(counts.managers, 'sprint') + ' with a live manager'].join(' · ');
       line.hidden = false;
       const pulse = document.getElementById('top-stats');
       if (pulse) pulse.pageCounts = counts;
