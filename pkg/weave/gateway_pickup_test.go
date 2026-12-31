@@ -66,11 +66,11 @@ func TestGatewayCancelWithItsOwnKeyStopsTheRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancel := gatewayEvent(t, "ev-cancel", "task", "cancel-key", "cancel")
-	if _, err := pickUp(t, c, dir, &runs, outpostGatewayRequest{TaskID: "task", Event: cancel}); err != nil {
+	if _, err := pickUp(t, c, dir, &runs, outpostGatewayRequest{TaskID: "task", Event: stampedEvent(t, cancel, "owner@example.test")}); err != nil {
 		t.Fatal(err)
 	}
 	approve := gatewayApproveEvent(t, "ev-yes", "task", "yes-key", sessionHostName(), r.ApprovalID, r.Digest, "approve", "approver")
-	if _, err := pickUp(t, c, dir, &runs, outpostGatewayRequest{TaskID: "task", Event: approve}); err != nil {
+	if _, err := pickUp(t, c, dir, &runs, outpostGatewayRequest{TaskID: "task", Event: stampedEvent(t, approve, "approver")}); err != nil {
 		t.Fatal(err)
 	}
 	g.wg.Wait()
@@ -99,7 +99,7 @@ func TestGatewayCancelFromALaterDrainStopsTheRunningCommand(t *testing.T) {
 	<-started
 	var runs atomic.Int32
 	cancel := gatewayEvent(t, "ev-cancel", "task", "cancel-key", "cancel")
-	if _, err := pickUp(t, c, dir, &runs, outpostGatewayRequest{TaskID: "task", Event: cancel}); err != nil {
+	if _, err := pickUp(t, c, dir, &runs, outpostGatewayRequest{TaskID: "task", Event: stampedEvent(t, cancel, "owner@example.test")}); err != nil {
 		t.Fatal(err)
 	}
 	g.wg.Wait()
@@ -257,7 +257,7 @@ func TestGatewayApprovalSeenTwiceIsOneApproval(t *testing.T) {
 		return n
 	}
 	for range 2 {
-		if _, err := pickUp(t, c, dir, &runs, outpostGatewayRequest{TaskID: "task", Event: yes}); err != nil {
+		if _, err := pickUp(t, c, dir, &runs, outpostGatewayRequest{TaskID: "task", Event: stampedEvent(t, yes, "approver")}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -266,7 +266,7 @@ func TestGatewayApprovalSeenTwiceIsOneApproval(t *testing.T) {
 		t.Errorf("runs = %d, rejections told to the sender = %d; want 1 and 0", runs.Load(), refusals())
 	}
 	// A different answer after the decision is still refused.
-	if _, err := pickUp(t, c, dir, &runs, outpostGatewayRequest{TaskID: "task", Event: no}); err != nil {
+	if _, err := pickUp(t, c, dir, &runs, outpostGatewayRequest{TaskID: "task", Event: stampedEvent(t, no, "approver")}); err != nil {
 		t.Fatal(err)
 	}
 	if refusals() != 1 {

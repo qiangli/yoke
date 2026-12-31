@@ -169,6 +169,13 @@ func drainGatewayRequests(ctx context.Context, opts DrainOptions, g *gatewayCond
 				report.Skipped++
 				continue
 			}
+			// The hub sends only its own directives here. Check that too, and
+			// before the key counts as seen: a request without the gateway's
+			// stamp must not stand in for the genuine one.
+			if !gatewayStamped(req.Event) {
+				report.Skipped++
+				continue
+			}
 			key := d.IdempotencyKey
 			if seen[key] {
 				report.Skipped++

@@ -208,6 +208,13 @@ func TestRemoteApprovalDistinctPrincipalNeedsAllowlistAndOwnSeat(t *testing.T) {
 
 // A repo session answers a session's approvals, never a gateway request.
 func TestRemoteApprovalSessionCannotAnswerGateway(t *testing.T) {
+	for _, session := range []string{"gateway-task", ""} {
+		t.Run("session "+session, func(t *testing.T) { sessionCannotAnswerGateway(t, session) })
+	}
+}
+
+func sessionCannotAnswerGateway(t *testing.T, session string) {
+	t.Helper()
 	fake := &fakeSessionClient{
 		tasks:        []TaskSummary{{ID: "task-1", Owner: "owner@example.test", TargetRepo: "github.com/qiangli/bashy", Status: "active"}},
 		rosterEvents: []Event{{Kind: "join", Author: "owner@example.test", Detail: json.RawMessage(`{"participant":"person:x@hostB"}`)}},
@@ -217,7 +224,7 @@ func TestRemoteApprovalSessionCannotAnswerGateway(t *testing.T) {
 	t.Setenv(ask.DirEnv, t.TempDir())
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
 	t.Setenv(RemoteApproversEnv, "")
-	r, err := ask.Raise(ask.ApprovalSpec{Source: ask.SourceGateway, Session: "gateway-task", Argv: []string{"sprint", "start", "7"}, Effects: []string{"exec", "spend"}})
+	r, err := ask.Raise(ask.ApprovalSpec{Source: ask.SourceGateway, Session: session, Argv: []string{"sprint", "start", "7"}, Effects: []string{"exec", "spend"}})
 	if err != nil {
 		t.Fatal(err)
 	}
