@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/role"
 )
@@ -89,5 +90,48 @@ func TestShowMembers(t *testing.T) {
 	}
 	if out := run(t, "show"); !strings.Contains(out, "steward") || !strings.Contains(out, "members unavailable") {
 		t.Fatalf("unreadable pool, plain: %s", out)
+	}
+}
+
+// A manager started from another member's session records that session with the
+// seat. The seat belongs to the member it names, not to whoever started it.
+func TestSeatBelongsToTheNamedManager(t *testing.T) {
+	fixture(t)
+	cat := fleet.New()
+	for _, a := range []fleet.Agent{
+		{Name: "tm-manager", Nick: "Mia", Tool: "codex", Model: "one"},
+		{Name: "tm-supervisor", Nick: "Sue", Tool: "claude", Model: "two"},
+	} {
+		if err := cat.SaveAgent(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := fleet.NewInstanceStore(t.TempDir())
+	old := bus.InstanceStoreFn
+	bus.InstanceStoreFn = func() *fleet.InstanceStore { return store }
+	t.Cleanup(func() { bus.InstanceStoreFn = old })
+	inst, err := store.Open(fleet.Family{Name: "tm-supervisor", Display: "tm-supervisor", Policy: fleet.PolicySingle, Bindings: []string{"claude:two"}}, fleet.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
+		return []role.SprintSeat{
+			{Number: 7, Holder: "tm-manager", HolderInstance: inst.UUID, Liveness: role.LivenessLive},
+			{Number: 8, Holder: "tm-supervisor", HolderInstance: inst.UUID, Liveness: role.LivenessLive},
+			{Number: 9, Holder: inst.UUID, HolderInstance: inst.UUID, Liveness: role.LivenessLive},
+		}, nil
+	}
+	var r struct {
+		Members []Member `json:"members"`
+	}
+	if err := json.Unmarshal([]byte(run(t, "show", "--json")), &r); err != nil {
+		t.Fatal(err)
+	}
+	seats := map[string][]string{}
+	for _, m := range r.Members {
+		seats[m.Name] = m.Seats
+	}
+	if !slices.Equal(seats["tm-manager"], []string{"conductor:7"}) || !slices.Equal(seats["tm-supervisor"], []string{"conductor:8", "conductor:9"}) {
+		t.Fatalf("seats: %v", seats)
 	}
 }

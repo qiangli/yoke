@@ -145,6 +145,13 @@ func members(g graph) ([]Member, error) {
 				if _, known := cat.Agent(holder); !known {
 					holder = inst.Family
 				}
+				// A manager started from another member's session holds the seat
+				// by its own name; the session says only where it was started.
+				if at, known := cat.Agent(holder); known {
+					if a, named := cat.Agent(entry.Holder); named && a.Name != at.Name {
+						holder = a.Name
+					}
+				}
 			}
 		}
 		i := slices.IndexFunc(rows, func(r Member) bool { return r.Session != "" && r.Session == holder })
