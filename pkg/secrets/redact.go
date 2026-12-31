@@ -465,12 +465,12 @@ func (cfg redactorConfig) transformPrefix(b []byte, boundary int, inKey, final b
 			seen := make(map[int]matchCandidate)
 			cfg.matcher.addCandidates(r.plain, seen)
 			for start, candidate := range seen {
-				start, candidate.end = r.place(start, candidate.end)
+				start, candidate.end = wholeLineUnlessPlaced(b, r, start, candidate.end)
 				setCandidate(best, start, candidate)
 			}
 		}
 		if cfg.shape == ShapeMask || cfg.reporter != nil {
-			shapes = addShapes(shapes, r.shapes(cfg.blocks))
+			shapes = addShapes(shapes, r.shapes(b, cfg.blocks))
 		}
 	}
 	// blockEnd holds where key material ends; a writer reads it to know that
@@ -691,23 +691,47 @@ func (m *valueMatcher) addCandidates(b []byte, best map[int]matchCandidate) {
 func detectCredentialShapes(b []byte, blocks bool) []ShapeMatch {
 	var shapes []ShapeMatch
 	for _, r := range readings(b) {
-		shapes = addShapes(shapes, r.shapes(blocks))
+		shapes = addShapes(shapes, r.shapes(b, blocks))
 	}
 	return shapes
 }
 
 // shapes returns the shapes of the plain form, placed in the text.
-func (r reading) shapes(blocks bool) []ShapeMatch {
+func (r reading) shapes(text []byte, blocks bool) []ShapeMatch {
 	shapes := plainCredentialShapes(r.plain, blocks)
-	if len(r.cuts) == 0 {
+	if len(r.cuts) == 0 && r.from == nil {
 		return shapes
 	}
 	for i, m := range shapes {
-		start, end := r.place(m.Offset, m.Offset+m.Length)
+		start, end := wholeLineUnlessPlaced(text, r, m.Offset, m.Offset+m.Length)
 		shapes[i].Offset, shapes[i].Length = start, end-start
-		shapes[i].contextStart, _ = r.place(m.contextStart, m.contextStart)
+		if shapes[i].contextStart, _ = r.place(m.contextStart, m.contextStart); shapes[i].contextStart > start {
+			shapes[i].contextStart = start
+		}
 	}
 	return shapes
+}
+
+// wholeLineUnlessPlaced places a span of a plain form in the text. A span
+// that does not come out as a span of the text is not guessed at: the
+// lines it would lie in are taken whole.
+func wholeLineUnlessPlaced(text []byte, r reading, start, end int) (int, int) {
+	from, to := r.place(start, end)
+	if 0 <= from && from < to && to <= len(text) {
+		return from, to
+	}
+	from, to = max(0, min(from, to, len(text))), min(len(text), max(from, to, 0))
+	if i := bytes.LastIndexByte(text[:from], '\n'); i >= 0 {
+		from = i + 1
+	} else {
+		from = 0
+	}
+	if i := bytes.IndexByte(text[to:], '\n'); i >= 0 {
+		to += i
+	} else {
+		to = len(text)
+	}
+	return from, to
 }
 
 // addShapes adds what another reading found, without what is known already.
@@ -879,6 +903,50 @@ func asciiAlphaNum(c byte) bool {
 // when a separator or "key" follows; a word such as secretary is no name.
 var credentialContext = regexp.MustCompile(`(?i)(?:\bbearer[ \t]+|[a-z0-9_.-]*(?:token|secret(?:[_.-][a-z0-9_.-]*|(?:access)?key)?|password|api[_-]?key|credential)["']?[ \t]*[:=][ \t]*["']?)((?:[a-z0-9_~+/=.-]|%(?:2[5bdef]|3[0-9d]|[46][1-9a-f]|[57][0-9a]|5f|7e)){16,})`)
 
+// credentialName is the name of credentialContext at the end of its line,
+// with the mark of a folded or a literal block when there is one.
+var credentialName = regexp.MustCompile(`(?i)(?:\bbearer|[a-z0-9_.-]*(?:token|secret(?:[_.-][a-z0-9_.-]*|(?:access)?key)?|password|api[_-]?key|credential)["']?[ \t]*[:=][ \t]*(?:[>|][+-]?)?)[ \t\r]*$`)
+
+// nameEnd reports a line that ends as credentialName ends: in a separator,
+// the mark of a block, or the word bearer.
+func nameEnd(line []byte) bool {
+	line = bytes.TrimRight(line, " \t\r\n\"'")
+	if len(line) == 0 {
+		return false
+	}
+	return bytes.IndexByte([]byte(":=>|+-"), line[len(line)-1]) >= 0 || len(line) >= 6 && bytes.EqualFold(line[len(line)-6:], []byte("bearer"))
+}
+
+// valueLine reads an indented line that holds one value of credentialContext
+// and nothing else, quoted or not. It returns the value, or an empty span.
+func valueLine(b []byte, pos int) (start, end int) {
+	if pos >= len(b) {
+		return 0, 0
+	}
+	start = pos
+	for start < len(b) && (b[start] == ' ' || b[start] == '\t') {
+		start++
+	}
+	if start == pos {
+		return 0, 0
+	}
+	if start < len(b) && (b[start] == '"' || b[start] == '\'') {
+		start++
+	}
+	end = valueEnd(b, start, contextualValueByte)
+	rest := end
+	if rest < len(b) && (b[rest] == '"' || b[rest] == '\'') {
+		rest++
+	}
+	for rest < len(b) && (b[rest] == ' ' || b[rest] == '\t' || b[rest] == '\r') {
+		rest++
+	}
+	if end-start < 16 || rest < len(b) && b[rest] != '\n' {
+		return 0, 0
+	}
+	return start, end
+}
+
 // contextualValueByte is a byte of the value in credentialContext.
 func contextualValueByte(c byte) bool {
 	return credentialTokenByte(c) || bytes.IndexByte([]byte("~+/=."), c) >= 0
@@ -898,6 +966,13 @@ func contextualCredentialShapes(b []byte) []ShapeMatch {
 				start, end := line+match[2], line+match[3]
 				if credentialEntropy(b[start:end]) {
 					found = append(found, ShapeMatch{Kind: "credential", Offset: start, Length: end - start, contextStart: line + match[0], contextual: true})
+				}
+			}
+			// The name at the end of its line, the value alone on the next.
+			// The expression is asked last: few lines get that far.
+			if start, stop := valueLine(b, end+1); stop > start && nameEnd(b[line:end]) && credentialEntropy(b[start:stop]) {
+				if name := credentialName.FindIndex(b[line:end]); name != nil {
+					found = append(found, ShapeMatch{Kind: "credential", Offset: start, Length: stop - start, contextStart: line + name[0], contextual: true})
 				}
 			}
 		}

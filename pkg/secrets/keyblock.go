@@ -1,6 +1,9 @@
 package secrets
 
-import "bytes"
+import (
+	"bytes"
+	"unicode/utf8"
+)
 
 // Key material and terminal control text, for the credential shapes.
 //
@@ -403,30 +406,176 @@ func seenThrough(cuts []controlCut, start, end int) (int, int) {
 type reading struct {
 	plain []byte
 	cuts  []controlCut
+	// units are the escapes of the text the plain form was made from, in
+	// order: each stands for one character, and a span that touches one
+	// takes it whole.
+	units [][2]int
+	// from is the reading whose plain form this one was made from; nil
+	// when it was made from the text itself.
+	from *reading
 }
 
 // place returns the span of the text for a span of the plain form.
 func (r reading) place(start, end int) (int, int) {
-	if len(r.cuts) == 0 {
-		return start, end
+	empty := end <= start
+	if len(r.cuts) > 0 {
+		start, end = seenThrough(r.cuts, start, end)
 	}
-	return seenThrough(r.cuts, start, end)
+	if n := len(r.units); n > 0 {
+		// the last escape that begins at or before the position
+		at := func(p int) (int, int) {
+			lo, hi := 0, n
+			for lo < hi {
+				if mid := (lo + hi) / 2; r.units[mid][0] <= p {
+					lo = mid + 1
+				} else {
+					hi = mid
+				}
+			}
+			if lo == 0 {
+				return p, p
+			}
+			return r.units[lo-1][0], r.units[lo-1][1]
+		}
+		if from, to := at(start); start < to {
+			start = from
+		}
+		if _, to := at(end - 1); !empty && end < to {
+			end = to
+		}
+		if empty {
+			end = start
+		}
+	}
+	if r.from != nil {
+		return r.from.place(start, end)
+	}
+	return start, end
 }
 
 // readings returns the ways b is read. The first is the reading of a
 // terminal, or b itself when it holds no control text; the others exist
-// only where a reader could see something else.
+// only where a reader could see something else: control text that readers
+// take differently, and escapes of JSON or of an address.
 func readings(b []byte) []reading {
-	if firstControl(b) < 0 {
-		return []reading{{plain: b}}
-	}
-	plain, cuts, other := stripControlAs(b, readSequences)
-	all := []reading{{plain: plain, cuts: cuts}}
-	if other {
-		for _, how := range []controlReading{readOpeners, readBytes} {
-			plain, cuts, _ := stripControlAs(b, how)
-			all = append(all, reading{plain: plain, cuts: cuts})
+	all := []reading{{plain: b}}
+	if firstControl(b) >= 0 {
+		plain, cuts, other := stripControlAs(b, readSequences)
+		all[0] = reading{plain: plain, cuts: cuts}
+		if other {
+			for _, how := range []controlReading{readOpeners, readBytes} {
+				plain, cuts, _ := stripControlAs(b, how)
+				all = append(all, reading{plain: plain, cuts: cuts})
+			}
 		}
 	}
+	if plain, cuts, units := unescape(all[0].plain); units != nil {
+		first := all[0]
+		all = append(all, reading{plain: plain, cuts: cuts, units: units, from: &first})
+	}
 	return all
+}
+
+// unescape writes out the escapes of JSON (\u002d, \n, \") and of an
+// address (%3D, and %253D for one escaped twice), so that a name, a
+// separator or a prefix written with them is read as what it stands for.
+// An escape of a line feed becomes a line feed; one of another control
+// character, or of a carriage return, is left out. units is nil when the
+// text holds no escape.
+func unescape(b []byte) (plain []byte, cuts []controlCut, units [][2]int) {
+	removed := 0
+	last := 0 // b[:last] is written out
+	for i := 0; i < len(b); {
+		j := bytes.IndexAny(b[i:], "\\%")
+		if j < 0 {
+			break
+		}
+		i += j
+		var out [4]byte
+		n, size := escapeAt(b, i, out[:0])
+		if size == 0 {
+			i++
+			continue
+		}
+		if plain == nil {
+			plain = make([]byte, 0, len(b))
+		}
+		plain = append(plain, b[last:i]...)
+		plain = append(plain, out[:n]...)
+		removed += size - n
+		cuts = append(cuts, controlCut{len(plain), removed})
+		units = append(units, [2]int{i, i + size})
+		i += size
+		last = i
+	}
+	if units == nil {
+		return b, nil, nil
+	}
+	return append(plain, b[last:]...), cuts, units
+}
+
+// escapeAt reads the escape at b[i]. It returns the bytes it stands for,
+// appended to out, and its size in b; size 0 when there is no escape.
+func escapeAt(b []byte, i int, out []byte) (n, size int) {
+	var r rune
+	switch {
+	case b[i] == '%' && i+3 <= len(b) && hexDigits(b[i+1:i+3]):
+		r, size = rune(unhex(b[i+1:i+3])), 3
+		if r == '%' && i+5 <= len(b) && hexDigits(b[i+3:i+5]) {
+			r, size = rune(unhex(b[i+3:i+5])), 5
+		}
+		if r >= 0x80 {
+			return 0, 0 // a part of a character, not one
+		}
+	case b[i] != '\\' || i+1 >= len(b):
+		return 0, 0
+	case b[i+1] == 'u' && i+6 <= len(b) && hexDigits(b[i+2:i+6]):
+		r, size = rune(unhex(b[i+2:i+6])), 6
+		if r >= 0xd800 && r <= 0xdfff {
+			return 0, 0 // half of a pair
+		}
+	case b[i+1] == 'n':
+		r, size = '\n', 2
+	case b[i+1] == 't':
+		r, size = '\t', 2
+	case b[i+1] == 'r':
+		r, size = '\r', 2
+	case b[i+1] == '"' || b[i+1] == '/' || b[i+1] == '\\':
+		r, size = rune(b[i+1]), 2
+	default:
+		return 0, 0
+	}
+	if r != '\n' && r != '\t' && (r < 0x20 || r >= 0x7f && r <= 0x9f) {
+		return 0, size
+	}
+	return utf8.EncodeRune(out[:4], r), size
+}
+
+func unhex(digits []byte) (v int) {
+	for _, c := range digits {
+		v <<= 4
+		switch {
+		case c >= 'a':
+			v |= int(c-'a') + 10
+		case c >= 'A':
+			v |= int(c-'A') + 10
+		default:
+			v |= int(c - '0')
+		}
+	}
+	return v
+}
+
+// text returns the length-giving text a reading places its spans in: the
+// plain form of the reading it was made from, down to the text itself.
+// Only its length and its line ends are read, and only for a span that
+// could not be placed.
+func (r reading) text() []byte {
+	if r.from != nil {
+		return r.from.text()
+	}
+	if len(r.cuts) == 0 {
+		return r.plain
+	}
+	return nil
 }
