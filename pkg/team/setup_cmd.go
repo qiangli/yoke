@@ -9,11 +9,11 @@ import (
 )
 
 // newSetupCmd builds `bashy team setup`: a read-only preview by default,
-// `--apply --plan-id ID` to apply it after approval, and `--undo ID --apply`
-// to reverse an apply.
+// `--apply --plan-id ID` to apply it after approval, `--undo ID --apply` to
+// reverse an apply, and the benchmark/leaderboard evidence previews.
 func newSetupCmd(jsonOut *bool) *cobra.Command {
 	var apply bool
-	var planID, undoID string
+	var planID, undoID, benchmarkAgent, leaderboardFile string
 	cmd := &cobra.Command{
 		Use:   "setup",
 		Short: "Preview or apply a proposed chain of command for this computer",
@@ -31,6 +31,17 @@ func newSetupCmd(jsonOut *bool) *cobra.Command {
 					return err
 				}
 				rec, err = UndoSetup(actor, undoID)
+			case benchmarkAgent != "":
+				if apply {
+					if _, err = teamWriter(); err != nil {
+						return err
+					}
+					rec, err = ApplySetupBenchmark(benchmarkAgent, planID)
+				} else {
+					rec, err = PreviewSetupBenchmark(benchmarkAgent)
+				}
+			case leaderboardFile != "":
+				rec, err = PreviewSetupLeaderboard(leaderboardFile)
 			case apply:
 				var actor caller
 				if actor, err = teamWriter(); err != nil {
@@ -50,9 +61,11 @@ func newSetupCmd(jsonOut *bool) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&apply, "apply", false, "apply the previewed plan, or confirm --undo")
+	cmd.Flags().BoolVar(&apply, "apply", false, "apply the previewed plan, or confirm --undo / --benchmark")
 	cmd.Flags().StringVar(&planID, "plan-id", "", "the plan_id from a current preview; required with --apply")
 	cmd.Flags().StringVar(&undoID, "undo", "", "undo_id from a previous apply; use with --apply to confirm")
+	cmd.Flags().StringVar(&benchmarkAgent, "benchmark", "", "preview, or with --apply run, calibrated local benchmark packs for an agent")
+	cmd.Flags().StringVar(&leaderboardFile, "leaderboard", "", "offline attributed public leaderboard scores file for an estimate")
 	return cmd
 }
 
