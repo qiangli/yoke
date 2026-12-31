@@ -8,15 +8,38 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// newSetupCmd builds `bashy team setup`: a read-only preview of the proposed
-// chain of command for this computer.
+// newSetupCmd builds `bashy team setup`: a read-only preview by default,
+// `--apply --plan-id ID` to apply it after approval, and `--undo ID --apply`
+// to reverse an apply.
 func newSetupCmd(jsonOut *bool) *cobra.Command {
+	var apply bool
+	var planID, undoID string
 	cmd := &cobra.Command{
 		Use:   "setup",
-		Short: "Preview a proposed chain of command for this computer",
+		Short: "Preview or apply a proposed chain of command for this computer",
 		Args:  argsExactly(0),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			rec, err := PreviewSetup()
+			var rec SetupRecord
+			var err error
+			switch {
+			case undoID != "":
+				if !apply {
+					return refuse("bashy team setup --undo ID --apply", "undo requires --apply to confirm")
+				}
+				var actor caller
+				if actor, err = teamWriter(); err != nil {
+					return err
+				}
+				rec, err = UndoSetup(actor, undoID)
+			case apply:
+				var actor caller
+				if actor, err = teamWriter(); err != nil {
+					return err
+				}
+				rec, err = ApplySetup(actor, planID)
+			default:
+				rec, err = PreviewSetup()
+			}
 			if err != nil {
 				return err
 			}
@@ -27,6 +50,9 @@ func newSetupCmd(jsonOut *bool) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&apply, "apply", false, "apply the previewed plan, or confirm --undo")
+	cmd.Flags().StringVar(&planID, "plan-id", "", "the plan_id from a current preview; required with --apply")
+	cmd.Flags().StringVar(&undoID, "undo", "", "undo_id from a previous apply; use with --apply to confirm")
 	return cmd
 }
 

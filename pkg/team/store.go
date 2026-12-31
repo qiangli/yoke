@@ -48,12 +48,13 @@ type teamChange struct {
 }
 
 type roster struct {
-	LastChange *teamChange     `json:"last_change,omitempty"`
-	Holds      []assistantHold `json:"assistant_holds,omitempty"`
-	History    []string        `json:"assistant_history,omitempty"`
-	Roles      map[string]Role `json:"roles"`
-	Assistant  string          `json:"assistant,omitempty"`
-	Owner      string          `json:"owner,omitempty"`
+	LastChange *teamChange       `json:"last_change,omitempty"`
+	Holds      []assistantHold   `json:"assistant_holds,omitempty"`
+	History    []string          `json:"assistant_history,omitempty"`
+	Roles      map[string]Role   `json:"roles"`
+	Assistant  string            `json:"assistant,omitempty"`
+	Owner      string            `json:"owner,omitempty"`
+	SetupUndo  []SetupUndoRecord `json:"setup_undo,omitempty"`
 }
 
 func storePath() (string, error) {
