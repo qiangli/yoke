@@ -303,3 +303,29 @@ func TestTodayChatAlertDesktopWidth(t *testing.T) {
 	}
 	assertNoJSErrors(t, "chat alert desktop", errs())
 }
+
+// A-183: a question that was already open when the page loads shows above the
+// chat input too, without a sound. An owner opens the phone after the question
+// was asked, and can keep the Needs you list turned off.
+func TestTodayChatAlertOpenAtLoad(t *testing.T) {
+	fx := &alertFixture{}
+	fx.phase.Store(2)
+	base, ctx, errs := todayDOMEnv(t, `<!doctype html><html><body><p>feed</p></body></html>`, fx.wrap)
+	var sounds int
+	if err := chromedp.Run(ctx,
+		chromedp.EmulateViewport(390, 844),
+		chromedp.Navigate(base+"/today/"),
+		chromedp.Evaluate(`localStorage.setItem('bashy.apps.config', JSON.stringify({showNeeds: false})); sessionStorage.setItem('bashy.look', JSON.stringify({showNeeds: false})); true`, nil),
+		chromedp.Reload(),
+		alertPoll(`document.body.classList.contains('no-needs')`),
+		alertPoll(`!!document.querySelector('#today-chat-input')`),
+		alertPoll(`(() => { const a = document.querySelector('#today-chat-alert'); return !!a && !a.hidden && a.innerText.includes('Ship the fix?') && !!a.querySelector('.acts button'); })()`),
+		chromedp.Evaluate(`Number(document.querySelector('#today-chat-alert').dataset.sounds || 0)`, &sounds),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if sounds != 0 {
+		t.Errorf("sounds = %d, want none for a question open at load", sounds)
+	}
+	assertNoJSErrors(t, "chat alert at load", errs())
+}

@@ -298,10 +298,7 @@
         alertSeen.add(id);
         drawn = true;
       }
-      if (!alertPrimed) {
-        alertPrimed = true;
-        if (!mine?.wait_kind) return;
-      }
+      alertPrimed = true; // what was open at load shows too, only without a sound
       if (!mine) {
         if (alertShownID) { alertHost.hidden = true; alertHost.replaceChildren(); alertShownID = ''; }
         return;
