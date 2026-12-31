@@ -253,13 +253,7 @@ func missing() ([]teamrun.Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	back := st.Restore(lost, running)
-	for _, l := range lost {
-		if slices.ContainsFunc(running, l.Runs) {
-			teamrun.Forget(l) // someone opened it again
-		}
-	}
-	return back, nil
+	return st.Restore(lost, running), nil
 }
 
 // restore brings the missing agents back, each one once.

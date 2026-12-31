@@ -223,7 +223,7 @@ func (l live) Exit(a teamrun.Agent) (string, error) {
 	for end := time.Now().Add(exitWait); l.Alive(a) && time.Now().Before(end); {
 		time.Sleep(200 * time.Millisecond)
 	}
-	if err != nil {
+	if err != nil || l.Alive(a) {
 		return "", err // it may not have left, so nothing it printed is its farewell
 	}
 	return conversationIn(a.Tool, a.Log, before), nil

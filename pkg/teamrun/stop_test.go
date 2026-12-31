@@ -297,6 +297,21 @@ func TestStopThatCannotListKeepsWhoWaits(t *testing.T) {
 	}
 }
 
+func TestLateArrivalComesBackOnce(t *testing.T) {
+	c := newComputer(t)
+	if _, err := Update(func(s *State) error {
+		s.State, s.Agents = Running, []Agent{{ID: "x", Name: "x", Kind: "foreman", Rank: Manager, PID: 5, State: Ended}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.late = []Agent{{ID: "x2", Name: "x", Kind: "foreman", Rank: Manager, PID: 7}}
+	st, err := c.run(t, Options{})
+	if back := st.Back(); err != nil || len(back) != 1 || back[0].PID != 7 {
+		t.Fatalf("%+v %v", back, err)
+	}
+}
+
 func TestStopKeepsWhoStillWaits(t *testing.T) {
 	c := newComputer(t)
 	if _, err := Update(func(s *State) error {

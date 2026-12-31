@@ -102,6 +102,11 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 			}
 			first = len(s.Agents)
 			for _, a := range agents {
+				for i := range s.Agents {
+					if w := &s.Agents[i]; w.Done() && w.Back == "" && w.Runs(a) {
+						w.Back = "started again during the stop" // one entry of it comes back, not two
+					}
+				}
 				a.State, a.Until = Asked, o.Clock().Add(o.Limit)
 				if a.Rank == Steward || a.Until.After(s.Max) {
 					a.Until = s.Max // it is asked by its own stop, when its turn comes
