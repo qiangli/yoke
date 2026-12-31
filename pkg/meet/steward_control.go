@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/steward"
 )
 
 // StewardAgentOption is one agent the steward can run on, as the Steward
@@ -59,6 +60,9 @@ type StewardStatus struct {
 	// model, so it cannot answer that for a named member. An agent too weak
 	// for the seat is absent. Nil means the host does not say.
 	Members map[string]string `json:"members,omitempty"`
+	// Authority and Bindings are host-only comparison data, stripped from browser responses.
+	Authority *steward.Authority `json:"authority,omitempty"`
+	Bindings  map[string]string  `json:"bindings,omitempty"`
 }
 
 // The answers in StewardStatus.Members.
@@ -150,6 +154,8 @@ func handleStewardStatus(w http.ResponseWriter, r *http.Request) {
 	if st.Agents == nil {
 		st.Agents = []StewardAgentOption{}
 	}
+	st.Authority = nil
+	st.Bindings = nil
 	writeJSON(w, http.StatusOK, st)
 }
 
