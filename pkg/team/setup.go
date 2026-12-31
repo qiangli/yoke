@@ -97,15 +97,16 @@ type EvidenceRef struct {
 // SetupRecord is the `team setup` preview/apply/undo envelope. Text and JSON
 // output share this one record.
 type SetupRecord struct {
-	Version   string        `json:"version"`
-	PlanID    string        `json:"plan_id"`
-	Status    string        `json:"status"`
-	Seats     []SetupSeat   `json:"seats"`
-	Warnings  []string      `json:"warnings"`
-	NextSteps []string      `json:"next_steps"`
-	Evidence  []EvidenceRef `json:"evidence"`
-	Cost      *SetupCost    `json:"cost,omitempty"`
-	UndoID    string        `json:"undo_id,omitempty"`
+	Version   string               `json:"version"`
+	PlanID    string               `json:"plan_id"`
+	Status    string               `json:"status"`
+	Seats     []SetupSeat          `json:"seats"`
+	Warnings  []string             `json:"warnings"`
+	NextSteps []string             `json:"next_steps"`
+	Evidence  []EvidenceRef        `json:"evidence"`
+	Brackets  []LeaderboardBracket `json:"brackets,omitempty"`
+	Cost      *SetupCost           `json:"cost,omitempty"`
+	UndoID    string               `json:"undo_id,omitempty"`
 }
 
 // setupCandidate is one active fleet member considered for a seat.
@@ -251,6 +252,7 @@ func buildSetupProposal(g graph, cat *fleet.Catalog, boardPaths ...string) (Setu
 			return rec, err
 		}
 		rec.Evidence = append(rec.Evidence, board.Evidence...)
+		rec.Brackets = append(rec.Brackets, board.Brackets...)
 		rec.Warnings = append(rec.Warnings, board.Warnings...)
 		rec.NextSteps = append(rec.NextSteps, board.NextSteps...)
 		rec.NextSteps = append(rec.NextSteps, "To apply this preview, a person can run `bashy team setup --leaderboard FILE --apply --plan-id ID` with the same file and this plan ID.")

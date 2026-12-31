@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -28,6 +29,9 @@ func boardFor(sourceURL string) (leaderboardBoard, error) {
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.RawQuery != "" || u.Fragment != "" {
 		return leaderboardBoard{}, fmt.Errorf("source_url is not a cleared board link")
 	}
+	if strings.Contains(u.EscapedPath(), "%") || strings.Contains(u.Path, "\\") || path.Clean(u.Path) != u.Path {
+		return leaderboardBoard{}, fmt.Errorf("source_url contains an ambiguous path")
+	}
 	host := strings.ToLower(u.Hostname())
 	switch {
 	case host == "livebench.ai" && u.Path != "" && u.Path != "/":
@@ -47,9 +51,24 @@ func parseLeaderboardScore(metric, score string) (float64, bool) {
 
 type scoreGroup struct{ area, benchmark, release, variant, metric, harness, effort string }
 
-type reference struct {
-	level int
-	score float64
+type LeaderboardReference struct {
+	Model string  `json:"model"`
+	Score float64 `json:"score"`
+	Level int     `json:"level"`
+}
+type LeaderboardBracket struct {
+	Target    string                `json:"target"`
+	Board     string                `json:"board"`
+	Area      string                `json:"area"`
+	Benchmark string                `json:"benchmark"`
+	Release   string                `json:"release"`
+	Variant   string                `json:"variant"`
+	Metric    string                `json:"metric"`
+	Harness   string                `json:"harness"`
+	Effort    string                `json:"effort"`
+	Score     float64               `json:"score"`
+	Lower     *LeaderboardReference `json:"lower"`
+	Upper     *LeaderboardReference `json:"upper"`
 }
 
 // PreviewSetupLeaderboard computes an offline, attributed level estimate for
@@ -81,8 +100,20 @@ func previewSetupLeaderboard(path string, includeKnown bool) (SetupRecord, error
 	models, _ := cat.Models()
 	known := map[string]int{}
 	for _, m := range models {
-		if m.Band > 0 && (m.BandSource == fleet.BandDeclared || m.BandSource == fleet.BandMeasured || m.BandSource == fleet.BandDerived) {
+		if m.Band > 0 && m.BandSource == fleet.BandDeclared {
 			known[m.Name] = m.Band
+		}
+	}
+
+	candidates, err := setupCandidates(cat)
+	if err != nil {
+		return SetupRecord{}, err
+	}
+	for _, c := range candidates {
+		if c.model != "" && c.source == SourceMeasuredHere && c.band > 0 {
+			if old, ok := known[c.model]; !ok || c.band < old {
+				known[c.model] = c.band
+			}
 		}
 	}
 
@@ -151,7 +182,8 @@ func previewSetupLeaderboard(path string, includeKnown bool) (SetupRecord, error
 	}
 	sort.Strings(names)
 	for _, target := range names {
-		level, warn := estimateAcrossBoards(boards, target, known)
+		level, warn, brackets := estimateAcrossBoardsDetailed(boards, target, known)
+		rec.Brackets = append(rec.Brackets, brackets...)
 		seat := SetupSeat{Role: "leaderboard-estimate", Member: target, Action: ActionAdvise}
 		if level != nil {
 			lvl := *level
@@ -166,8 +198,8 @@ func previewSetupLeaderboard(path string, includeKnown bool) (SetupRecord, error
 			rec.Warnings = append(rec.Warnings, fmt.Sprintf("%s: %s", target, warn))
 		}
 	}
-	rec.NextSteps = append(rec.NextSteps, "an estimate is never a certificate; run `bashy team setup --benchmark AGENT --apply` for measured evidence on this host")
-	rec.PlanID = setupPlanID(rec.Seats)
+	rec.NextSteps = append(rec.NextSteps, "an estimate is never a certificate; preview `bashy team setup --benchmark AGENT`, then use its plan ID with `bashy team setup --benchmark AGENT --apply --plan-id ID` for measured evidence on this host")
+	rec.PlanID = setupPlanID(rec)
 	return rec, nil
 }
 
@@ -177,6 +209,11 @@ func previewSetupLeaderboard(path string, includeKnown bool) (SetupRecord, error
 // between boards — the conservative-floor rule confirmed for this story
 // (RILKE-ON-1 point 2: "Lower level on doubt: right").
 func estimateAcrossBoards(boards map[string][]seedfit.Row, target string, known map[string]int) (*int, string) {
+	level, warning, _ := estimateAcrossBoardsDetailed(boards, target, known)
+	return level, warning
+}
+
+func estimateAcrossBoardsDetailed(boards map[string][]seedfit.Row, target string, known map[string]int) (*int, string, []LeaderboardBracket) {
 	names := make([]string, 0, len(boards))
 	for name := range boards {
 		names = append(names, name)
@@ -184,8 +221,10 @@ func estimateAcrossBoards(boards map[string][]seedfit.Row, target string, known 
 	sort.Strings(names)
 	var levels []int
 	var warnings []string
+	var brackets []LeaderboardBracket
 	for _, name := range names {
-		level, warn := estimateOnBoard(boards[name], target, known)
+		level, warn, details := estimateBoardDetailed(boards[name], name, target, known)
+		brackets = append(brackets, details...)
 		if warn != "" {
 			warnings = append(warnings, name+": "+warn)
 		}
@@ -194,83 +233,98 @@ func estimateAcrossBoards(boards map[string][]seedfit.Row, target string, known 
 		}
 	}
 	if len(levels) == 0 {
-		return nil, strings.Join(warnings, "; ")
+		return nil, strings.Join(warnings, "; "), brackets
 	}
 	sort.Ints(levels)
 	lvl := levels[0]
-	switch {
-	case len(names) == 1:
+	if len(levels) == 1 {
 		warnings = append([]string{"single board"}, warnings...)
-	case levels[0] != levels[len(levels)-1]:
+	} else if levels[0] != levels[len(levels)-1] {
 		warnings = append([]string{"boards disagree, took the lower"}, warnings...)
 	}
-	return &lvl, strings.Join(warnings, "; ")
+	return &lvl, strings.Join(warnings, "; "), brackets
 }
 
-// estimateOnBoard brackets target's score within each comparable
-// (benchmark, variant, metric) group on one board, taking the lowest level
-// across groups so a model that looks strong on one sub-metric and weak on
-// another is not credited with its best result.
 func estimateOnBoard(rows []seedfit.Row, target string, known map[string]int) (*int, string) {
+	level, warning, _ := estimateBoardDetailed(rows, "", target, known)
+	return level, warning
+}
+
+func estimateBoardDetailed(rows []seedfit.Row, board, target string, known map[string]int) (*int, string, []LeaderboardBracket) {
 	groups := map[scoreGroup][]seedfit.Row{}
 	for _, r := range rows {
 		g := scoreGroup{r.Area, r.Benchmark, r.Release, r.Variant, r.Metric, r.Harness, r.Effort}
 		groups[g] = append(groups[g], r)
 	}
-	var groupLevels []int
-	incomplete := false
-	belowAll := false
-	for _, rowsInGroup := range groups {
-		var targetScore *float64
-		var refs []reference
-		for _, r := range rowsInGroup {
+	keys := make([]scoreGroup, 0, len(groups))
+	for g := range groups {
+		keys = append(keys, g)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		return strings.Join([]string{a.area, a.benchmark, a.release, a.variant, a.metric, a.harness, a.effort}, "\x00") < strings.Join([]string{b.area, b.benchmark, b.release, b.variant, b.metric, b.harness, b.effort}, "\x00")
+	})
+	var levels []int
+	var details []LeaderboardBracket
+	incomplete, belowAll := false, false
+	for _, g := range keys {
+		var score *float64
+		var refs []LeaderboardReference
+		for _, r := range groups[g] {
 			v, ok := parseLeaderboardScore(r.Metric, r.Score)
 			if !ok {
 				continue
 			}
 			if r.Model == target {
-				score := v
-				targetScore = &score
-			} else if lvl, isKnown := known[r.Model]; isKnown {
-				refs = append(refs, reference{level: lvl, score: v})
+				x := v
+				score = &x
+			} else if l, ok := known[r.Model]; ok {
+				refs = append(refs, LeaderboardReference{r.Model, v, l})
 			}
 		}
-		if targetScore == nil || len(refs) == 0 {
+		if score == nil {
 			continue
 		}
-		var below, above *reference
+		var lower, upper *LeaderboardReference
 		for i := range refs {
-			r := refs[i]
-			if r.score <= *targetScore {
-				if below == nil || r.level < below.level {
-					below = &refs[i]
+			r := &refs[i]
+			if r.Score <= *score {
+				if lower == nil || r.Score > lower.Score || (r.Score == lower.Score && (r.Level < lower.Level || (r.Level == lower.Level && r.Model < lower.Model))) {
+					lower = r
 				}
-			} else if above == nil || r.score < above.score {
-				above = &refs[i]
+			}
+			if r.Score >= *score {
+				if upper == nil || r.Score < upper.Score || (r.Score == upper.Score && (r.Level < upper.Level || (r.Level == upper.Level && r.Model < upper.Model))) {
+					upper = r
+				}
 			}
 		}
-		switch {
-		case below != nil && above != nil:
-			groupLevels = append(groupLevels, below.level)
-		case below != nil:
-			groupLevels = append(groupLevels, below.level)
-			incomplete = true // above every known reference in this group
-		case above != nil:
-			groupLevels = append(groupLevels, 1) // below every known reference: L1
+		details = append(details, LeaderboardBracket{target, board, g.area, g.benchmark, g.release, g.variant, g.metric, g.harness, g.effort, *score, lower, upper})
+		if lower != nil {
+			l := lower.Level
+			if upper != nil && upper.Level < l {
+				l = upper.Level
+			}
+			levels = append(levels, l)
+			if upper == nil {
+				incomplete = true
+			}
+		} else if upper != nil {
+			levels = append(levels, 1)
 			belowAll = true
 		}
 	}
-	if len(groupLevels) == 0 {
-		return nil, "no comparable same-board reference"
+	if len(levels) == 0 {
+		return nil, "no comparable same-board reference", details
 	}
-	sort.Ints(groupLevels)
-	lvl := groupLevels[0]
-	warn := ""
+	sort.Ints(levels)
+	l := levels[0]
+	var warnings []string
 	if belowAll {
-		warn = "below all known references; L1 is a floor warning"
+		warnings = append(warnings, "below all known references; L1 is a floor warning")
 	}
 	if incomplete {
-		warn += "incomplete bracket (above all known references in at least one comparable run)"
+		warnings = append(warnings, "incomplete bracket (above all known references in at least one comparable run)")
 	}
-	return &lvl, warn
+	return &l, strings.Join(warnings, "; "), details
 }

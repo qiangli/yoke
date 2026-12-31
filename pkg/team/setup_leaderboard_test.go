@@ -372,3 +372,108 @@ func TestSetupLeaderboardCLISeatPreview(t *testing.T) {
 		t.Fatal("stale CLI plan accepted")
 	}
 }
+
+func TestLeaderboardNearestBracketsAndStablePlans(t *testing.T) {
+	fixture(t)
+	setupModelsOnlyFixture(t, map[string]struct {
+		Band   int
+		Source string
+	}{"a": {1, fleet.BandDeclared}, "b": {4, fleet.BandDeclared}, "c": {2, fleet.BandDeclared}, "fake": {5, fleet.BandMeasured}})
+	mk := func(model, score, url string) string {
+		return row("v", model, "coding", "bench", "main", "pass_rate", score, "cli", "public", url, "2026-11-01")
+	}
+	live := "https://livebench.ai/results"
+	path := writeLeaderboardFile(t, []string{mk("a", "10", live), mk("b", "40", live), mk("c", "80", live), mk("fake", "50", live), mk("target", "60", live), mk("target", "60", "https://epoch.ai/benchmarks/results")})
+	first, err := PreviewSetupLeaderboard(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := PreviewSetupLeaderboard(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.PlanID != second.PlanID {
+		t.Fatalf("unstable plans %s %s", first.PlanID, second.PlanID)
+	}
+	var found bool
+	for _, b := range first.Brackets {
+		if b.Target == "target" && b.Board == "LiveBench" {
+			found = true
+			if b.Lower == nil || b.Lower.Model != "b" || b.Upper == nil || b.Upper.Model != "c" {
+				t.Fatalf("bracket: %+v", b)
+			}
+		}
+	}
+	if !found || !warningContains(first, "single board") {
+		t.Fatalf("missing bracket or warning: %+v", first)
+	}
+	for _, s := range first.Seats {
+		if s.Member == "target" && (s.Level == nil || *s.Level != 2) {
+			t.Fatalf("inverted levels: %+v", s)
+		}
+	}
+	var buf bytes.Buffer
+	renderSetup(&buf, first)
+	if !strings.Contains(buf.String(), "lower: b score") || !strings.Contains(buf.String(), "upper: c score") {
+		t.Fatal(buf.String())
+	}
+	encoded, _ := json.Marshal(first)
+	if !bytes.Contains(encoded, []byte(`"lower":{"model":"b"`)) {
+		t.Fatal(string(encoded))
+	}
+}
+
+func TestLeaderboardTiesAndUnsafePaths(t *testing.T) {
+	for _, u := range []string{"https://github.com/LiveBench/LiveBench/../other", "https://github.com/LiveBench/LiveBench/%2e%2e/other", "https://livebench.ai/%252e%252e/x", "https://epoch.ai/benchmarks/../other"} {
+		if _, err := boardFor(u); err == nil {
+			t.Fatalf("accepted %s", u)
+		}
+	}
+	mk := func(model, score string) string {
+		return row("v", model, "coding", "bench", "main", "pass_rate", score, "cli", "public", "https://livebench.ai/results", "2026-11-01")
+	}
+	fixture(t)
+	setupModelsOnlyFixture(t, map[string]struct {
+		Band   int
+		Source string
+	}{"a": {4, fleet.BandDeclared}, "b": {2, fleet.BandDeclared}})
+	rec, err := PreviewSetupLeaderboard(writeLeaderboardFile(t, []string{mk("a", "50"), mk("b", "50"), mk("target", "50")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range rec.Seats {
+		if s.Member == "target" && (s.Level == nil || *s.Level != 2) {
+			t.Fatalf("tie: %+v", s)
+		}
+	}
+}
+
+func TestLeaderboardReferencesRequireBoundEvidence(t *testing.T) {
+	fixture(t)
+	setupFleetFixture(t, []setupFleetAgent{{name: "measured", active: true}, {name: "changed", active: true}, {name: "unverified", band: 5, bandSource: fleet.BandMeasured, active: true}})
+	root := setupFleetCatalog().Root()
+	for _, name := range []string{"measured", "changed"} {
+		model := name + "-model"
+		cert := model
+		if name == "changed" {
+			cert = "old-model"
+		}
+		writeFile(t, filepath.Join(root, "agents", name+".yaml"), "agents:\n  - name: "+name+"\n    tool: fakecli\n    model: "+model+"\n    certificates:\n      - name: l1\n        model: "+cert+"\n")
+	}
+	mk := func(model, score string) string {
+		return row("v", model, "coding", "bench", "main", "pass_rate", score, "cli", "public", "https://livebench.ai/results", "2026-11-01")
+	}
+	rec, err := PreviewSetupLeaderboard(writeLeaderboardFile(t, []string{mk("measured-model", "30"), mk("changed-model", "40"), mk("unverified-model", "50"), mk("target", "60")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range rec.Brackets {
+		if b.Target == "target" {
+			if b.Lower == nil || b.Lower.Model != "measured-model" || b.Lower.Level != 1 {
+				t.Fatalf("reference: %+v", b)
+			}
+			return
+		}
+	}
+	t.Fatal("target bracket missing")
+}

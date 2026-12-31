@@ -183,7 +183,7 @@ func previewSetupBenchmark(agent string) (SetupRecord, []string, error) {
 		}
 	}
 	if len(calibrated) == 0 {
-		rec.Warnings = append(rec.Warnings, "no calibrated pack is available; `--benchmark --apply` would certify nothing")
+		rec.Warnings = append(rec.Warnings, "no calibrated pack is available; a benchmark apply with a plan ID would certify nothing")
 	}
 	rec.NextSteps = append(rec.NextSteps, fmt.Sprintf(
 		"confirm with `bashy team setup --benchmark %s --apply --plan-id <this plan>` — separate consent; runs only the calibrated packs listed above", agent))

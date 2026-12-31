@@ -103,6 +103,15 @@ func renderSetup(w io.Writer, rec SetupRecord) {
 			fmt.Fprintf(w, "evidence: %s %s\n", e.Agent, e.Detail)
 		}
 	}
+	for _, b := range rec.Brackets {
+		ref := func(r *LeaderboardReference) string {
+			if r == nil {
+				return "none"
+			}
+			return fmt.Sprintf("%s score %g L%d", r.Model, r.Score, r.Level)
+		}
+		fmt.Fprintf(w, "bracket: %s on %s %s/%s release %s variant %s metric %s harness %s effort %s score %g; lower: %s; upper: %s\n", b.Target, b.Board, b.Area, b.Benchmark, b.Release, b.Variant, b.Metric, b.Harness, b.Effort, b.Score, ref(b.Lower), ref(b.Upper))
+	}
 	for _, wmsg := range rec.Warnings {
 		fmt.Fprintln(w, "warning: "+wmsg)
 	}
