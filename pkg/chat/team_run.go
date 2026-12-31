@@ -24,10 +24,10 @@ func mayStart() error {
 
 // trackSession records a session a person or a manager works with, so that
 // team start can bring it back. A failure is told and never stops the agent.
-func trackSession(c room.Card, unsafe bool, sandbox string, roots []string, status io.Writer) string {
+func trackSession(c room.Card, unsafe, gated bool, sandbox string, roots []string, status io.Writer) string {
 	key, err := teamrun.Track(teamrun.Agent{
 		ID: c.ID, Name: cmp.Or(c.Nick, c.ID), Kind: c.Mode, Tool: c.Tool, Binding: c.Binding, Task: c.Task, Cwd: c.Cwd,
-		Log: c.LogPath, PID: c.PID, Unsafe: unsafe, Sandbox: sandbox, Roots: roots, Began: time.Now(), Attended: c.Mode == "interactive" && c.LaunchedBy == "",
+		Log: c.LogPath, PID: c.PID, Unsafe: unsafe, Gated: gated, Sandbox: sandbox, Roots: roots, Began: time.Now(), Attended: c.Mode == "interactive" && c.LaunchedBy == "",
 	})
 	if err != nil {
 		fmt.Fprintf(status, "chat: this session cannot be brought back after a crash: %v\n", err)

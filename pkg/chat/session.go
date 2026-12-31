@@ -465,7 +465,7 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 	s.budgetWorks = append(s.budgetWorks, budgetWork)
 	tracked := ""
 	if opt.RoomID == "" && (mode == "foreman" || mode == "steward") {
-		tracked = trackSession(card, opt.AllowUnsafe, opt.Sandbox, opt.WritableRoots, os.Stderr)
+		tracked = trackSession(card, opt.AllowUnsafe, opt.ReadOnly, opt.Sandbox, opt.WritableRoots, os.Stderr)
 	}
 	cmd.Env = withChildEnvKV(cmd.Env, teamrun.SessionEnv, tracked)
 	started := make(chan error, 1)

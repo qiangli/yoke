@@ -41,6 +41,7 @@ import (
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/secrets"
+	"github.com/qiangli/yoke/pkg/teamrun"
 	"github.com/qiangli/yoke/pkg/telemetry"
 	"github.com/qiangli/yoke/pkg/weave/memory"
 
@@ -3613,6 +3614,9 @@ func weaveResultTurns(s string) int64 {
 func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs []string, opts weaveStartOptions, flags *weaveOutputFlags) error {
 	var launcher bus.ProvenCaller // the session that started this run
 	mode := flags.mode()
+	if err := teamrun.MayStart(); err != nil {
+		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave start", weavecli.ExitPrecondFail, err))
+	}
 	retainOwner, retainReason, rerr := validateRetainFlags(opts.retain, opts.retainReason, "")
 	if rerr != nil {
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave start", weavecli.ExitInvalidArg, rerr))

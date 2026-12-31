@@ -41,10 +41,12 @@ func TestWhoMayOrder(t *testing.T) {
 	private(t)
 	join(t, room.Card{ID: "attended", Mode: "interactive"})
 	join(t, room.Card{ID: "launched", Mode: "interactive", LaunchedBy: "manager"})
+	join(t, room.Card{ID: "unproven", Mode: "interactive"}) // its launcher was not known
 	join(t, room.Card{ID: "manager", Mode: "foreman"})
 	join(t, room.Card{ID: "worker", Mode: "oneshot"})
-	oldP, oldS, oldY := proveCaller, holdsSeat, ownerYes
-	t.Cleanup(func() { proveCaller, holdsSeat, ownerYes = oldP, oldS, oldY })
+	oldP, oldS, oldY, oldO := proveCaller, holdsSeat, ownerYes, openedByPerson
+	t.Cleanup(func() { proveCaller, holdsSeat, ownerYes, openedByPerson = oldP, oldS, oldY, oldO })
+	openedByPerson = func(c room.Card) bool { return c.ID == "attended" }
 	for _, tc := range []struct {
 		name   string
 		caller bus.ProvenCaller
@@ -61,6 +63,7 @@ func TestWhoMayOrder(t *testing.T) {
 		{"vendor window of the person", bus.ProvenCaller{Tool: "claude", Names: []string{"claude"}}, "", nil, true, true},
 		{"remote channel", bus.ProvenCaller{Tool: "mcp"}, "", nil, false, false},
 		{"session another agent opened", bus.ProvenCaller{Session: "launched"}, "", nil, false, false},
+		{"session of an unknown launcher", bus.ProvenCaller{Session: "unproven"}, "", nil, false, false},
 		{"manager", bus.ProvenCaller{Session: "manager"}, "", nil, false, false},
 		{"worker", bus.ProvenCaller{Session: "worker"}, "", nil, false, false},
 		{"unknown", bus.ProvenCaller{}, "", nil, false, false},
@@ -69,7 +72,7 @@ func TestWhoMayOrder(t *testing.T) {
 			asked := false
 			proveCaller = func() (bus.ProvenCaller, error) { return tc.caller, nil }
 			holdsSeat = func(label string) (bool, error) { return label == tc.seat, nil }
-			ownerYes = func(context.Context, string, string, string, func(ask.Request)) (string, error) {
+			ownerYes = func(context.Context, string, string, func(ask.Request)) (string, error) {
 				asked = true
 				return "yes-" + tc.name, tc.yes
 			}
@@ -80,11 +83,6 @@ func TestWhoMayOrder(t *testing.T) {
 			err := o.allow(cmd, "stop", "Stop?")
 			if (err == nil) != tc.ok || asked != tc.asked {
 				t.Fatalf("err %v, asked %v", err, asked)
-			}
-			if tc.ok && tc.asked {
-				if err := o.allow(cmd, "stop", "Stop?"); err == nil {
-					t.Error("one yes was used twice")
-				}
 			}
 		})
 	}
@@ -157,22 +155,88 @@ func TestOneShotIsNeverItsLauncher(t *testing.T) {
 	}
 }
 
+func TestSessionHostIsNeverTheAgent(t *testing.T) {
+	private(t)
+	// A page or a meeting holds such a session in its own process.
+	join(t, room.Card{ID: "held", Nick: "held", Mode: "session", Events: true})
+	got, err := sessions(bus.ProvenCaller{}, time.Now())
+	if err != nil || len(got) != 1 || got[0].PID != 0 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if err := (live{}).Kill(got[0]); err == nil {
+		t.Fatal("the service that holds the session would have been killed")
+	}
+}
+
+func TestNameOfAnotherSession(t *testing.T) {
+	private(t)
+	join(t, room.Card{ID: "a", Mode: "foreman", CtlSock: "none"})
+	if _, err := card(teamrun.Agent{ID: "a", PID: os.Getpid(), Start: "an earlier process"}); err == nil {
+		t.Fatal("a new session got what was meant for the old one")
+	}
+}
+
+func TestDamagedRecordIsRepairedByStart(t *testing.T) {
+	home := private(t)
+	dir := filepath.Join(home, ".bashy", "team")
+	if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := teamrun.Track(teamrun.Agent{ID: "a", Name: "a", Kind: "foreman", Tool: "codex", PID: 1 << 30, Start: "gone", Began: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"run.json", "sessions/0123456789abcdef.json"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("{half"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := teamrun.MayStart(); !errors.Is(err, teamrun.ErrDamaged) || !strings.Contains(err.Error(), "bashy team start") {
+		t.Fatalf("%v", err)
+	}
+	oldS, oldT, oldC := self, tell, newCard
+	t.Cleanup(func() { self, tell, newCard = oldS, oldT, oldC })
+	starts := 0
+	self = func(string, ...string) (string, error) { starts++; return "20261231-111136.957585000", nil }
+	tell = func(string, string) error { return nil }
+	newCard = func(teamrun.Agent, string) (room.Card, error) { return room.Card{ID: "a"}, nil }
+	cmd := &cobra.Command{}
+	cmd.SetOut(new(strings.Builder))
+	if err := start(cmd); err != nil || starts != 1 {
+		t.Fatalf("%d %v", starts, err)
+	}
+	if err := teamrun.MayStart(); err != nil {
+		t.Error(err)
+	}
+	if err := start(cmd); err != nil || starts != 1 {
+		t.Errorf("started twice: %d %v", starts, err)
+	}
+}
+
 func TestConversationInLog(t *testing.T) {
 	const id = "01a2cb99-8fe5-7f21-9e1c-9e38d12a11aa"
 	for _, text := range []string{"Resume this session with:\nclaude --resume " + id + "\n", "To continue this session, run codex resume " + id} {
 		log := filepath.Join(t.TempDir(), "log")
-		if err := os.WriteFile(log, []byte(strings.Repeat("x\n", 50)+text), 0o600); err != nil {
+		tool := "claude"
+		if strings.Contains(text, "codex") {
+			tool = "codex"
+		}
+		talk := "the other one: " + tool + " resume 00000000-8fe5-7f21-9e1c-9e38d12a11aa\n"
+		if err := os.WriteFile(log, []byte(talk+text), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := conversationIn(log); got != id {
+		if got := conversationIn(tool, log, int64(len(talk))); got != id {
 			t.Errorf("%q: %q", text, got)
+		}
+		if got := conversationIn(tool, log, int64(len(talk+text))); got != "" {
+			t.Errorf("talk about a session was taken for the exit: %q", got)
 		}
 	}
 }
 
 func TestStartGivesBackNoMoreRights(t *testing.T) {
-	old, oldTell := self, tell
-	t.Cleanup(func() { self, tell = old, oldTell })
+	old, oldTell, oldCard := self, tell, newCard
+	t.Cleanup(func() { self, tell, newCard = old, oldTell, oldCard })
+	newCard = func(teamrun.Agent, string) (room.Card, error) { return room.Card{ID: "a"}, nil }
 	var got, told string
 	tell = func(_, text string) error { told = text; return nil }
 	self = func(_ string, args ...string) (string, error) {
@@ -187,5 +251,9 @@ func TestStartGivesBackNoMoreRights(t *testing.T) {
 	a.Unsafe = true
 	if _, err := bringBack(a); err != nil || !strings.Contains(got, "--yolo") {
 		t.Errorf("%v / %s", err, got)
+	}
+	got, a.Unsafe, a.Gated = "", false, true
+	if how, err := bringBack(a); err != nil || got != "" || !strings.Contains(how, "left to the owner") {
+		t.Errorf("an agent with limits came back without them: %s / %v / %s", how, err, got)
 	}
 }

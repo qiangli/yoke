@@ -65,6 +65,7 @@ type Agent struct {
 	Began    time.Time `json:"began,omitzero"`
 	Attended bool      `json:"attended,omitempty"` // the person opened it
 	Unsafe   bool      `json:"unsafe,omitempty"`
+	Gated    bool      `json:"gated,omitempty"`       // it asked before each action, or could only read
 	Limit    string    `json:"max_runtime,omitempty"` // of a foreman session; empty: none
 	Sandbox  string    `json:"sandbox,omitempty"`
 	Roots    []string  `json:"writable_roots,omitempty"`
@@ -74,6 +75,8 @@ type Agent struct {
 	Until    time.Time `json:"until,omitzero"`
 	Idle     bool      `json:"idle,omitempty"`
 	Empty    bool      `json:"empty,omitempty"` // a session service whose agent had already left
+
+	seen time.Time // last sign of life in the ledger
 }
 
 func (a Agent) Done() bool { return a.State == Ended || a.State == Killed || a.State == Failed }
@@ -89,7 +92,6 @@ type State struct {
 	Finished    time.Time `json:"finished,omitzero"`
 	Driver      int       `json:"driver,omitempty"` // the process that counts down
 	DriverStart string    `json:"driver_start,omitempty"`
-	Approval    string    `json:"approval,omitempty"` // the owner's yes that was spent last
 	Agents      []Agent   `json:"agents,omitempty"`
 }
 
@@ -122,9 +124,41 @@ func Load() (State, error) {
 	}
 	var st State
 	if err := json.Unmarshal(b, &st); err != nil {
-		return State{}, fmt.Errorf("read %s: %w", path, err)
+		return State{}, fmt.Errorf("%w: %s: %w; repair it with: bashy team start", ErrDamaged, path, err)
 	}
 	return st, nil
+}
+
+// ErrDamaged: the record cannot be read, so nobody knows whether to start.
+var ErrDamaged = errors.New("the team record is damaged")
+
+// SetAside puts a damaged record away, so an ordered start is possible again.
+// The running sessions are recorded apart from it.
+func SetAside() error {
+	if _, err := Load(); !errors.Is(err, ErrDamaged) {
+		return err
+	}
+	path, err := Path()
+	if err != nil {
+		return err
+	}
+	return os.Rename(path, path+".damaged-"+time.Now().UTC().Format("20060102T150405Z"))
+}
+
+// Restoring lets one start at a time bring agents back.
+func Restoring() (release func(), err error) {
+	path, err := Path()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	l, err := lockfile.AcquireWithin(filepath.Join(filepath.Dir(path), "start.lock"), 5*time.Second, lockfile.Holder{Intent: "team start"})
+	if err != nil {
+		return nil, fmt.Errorf("another start is bringing the agents back; look with: bashy team status: %w", err)
+	}
+	return func() { _ = l.Release() }, nil
 }
 
 // Update changes the record under a lock, so an answer and the countdown
@@ -153,16 +187,21 @@ func Update(change func(*State) error) (State, error) {
 	if err != nil {
 		return st, err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".run-*") // mode 0600
+	return st, writeWhole(path, b)
+}
+
+// writeWhole leaves the old file or the new one, never a part.
+func writeWhole(path string, b []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".new-*") // mode 0600
 	if err != nil {
-		return st, err
+		return err
 	}
 	defer os.Remove(tmp.Name())
 	_, err = tmp.Write(b)
 	if err = errors.Join(err, tmp.Close()); err != nil {
-		return st, err
+		return err
 	}
-	return st, os.Rename(tmp.Name(), path)
+	return os.Rename(tmp.Name(), path)
 }
 
 // ErrDown refuses a new agent while the agents are stopped.

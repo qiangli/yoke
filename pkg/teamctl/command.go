@@ -26,6 +26,8 @@ var (
 	proveCaller = bus.ProveCaller
 	holdsSeat   = func(label string) (bool, error) { return team.HoldsSeat(label, team.RequestScope{}, time.Now()) }
 	ownerYes    = ask.OwnerYes
+
+	openedByPerson = bus.OpenedByPerson
 )
 
 // order says on whose word the whole team is stopped or started.
@@ -59,24 +61,10 @@ func (o *order) allow(cmd *cobra.Command, verb, question string) error {
 		o.by = "the owner through " + who
 		return nil
 	}
-	st, err := teamrun.Load()
-	if err != nil {
-		return err
-	}
-	id, err := ownerYes(cmd.Context(), "team:"+verb, question, st.Approval, func(r ask.Request) {
+	if _, err := ownerYes(cmd.Context(), "team:"+verb, question, func(r ask.Request) {
 		fmt.Fprintf(cmd.ErrOrStderr(), "waiting for the owner's yes in Needs you (request %s)\n", r.ID)
-	})
-	if err != nil {
-		return fmt.Errorf("bashy team %s: %w", verb, err)
-	}
-	if _, err := teamrun.Update(func(s *teamrun.State) error {
-		if s.Approval == id {
-			return fmt.Errorf("the yes to request %s was already used\n  fix: bashy team %s", id, verb)
-		}
-		s.Approval = id
-		return nil
 	}); err != nil {
-		return err
+		return fmt.Errorf("bashy team %s: %w", verb, err)
 	}
 	o.by = "the owner through " + who
 	return nil
@@ -95,9 +83,9 @@ func mayOrder(caller bus.ProvenCaller) (string, bool) {
 		// a tool but no name.
 		return caller.Tool, caller.Tool != "" && len(caller.Names) > 0
 	}
-	c, err := card(caller.Session)
-	// The person opened this session: no other session launched it.
-	return c.ID, err == nil && c.Mode == "interactive" && c.LaunchedBy == ""
+	c, err := cardOf(caller.Session)
+	// An empty LaunchedBy proves nothing: the launcher may have been unknown.
+	return c.ID, err == nil && c.Mode == "interactive" && c.LaunchedBy == "" && openedByPerson(c)
 }
 
 // approvalNeeded is true unless the owner turned the question off for this
@@ -228,6 +216,9 @@ func startCmd() *cobra.Command {
 }
 
 func start(cmd *cobra.Command) error {
+	if err := teamrun.SetAside(); err != nil {
+		return err
+	}
 	if _, err := teamrun.Open(); err != nil {
 		return err
 	}
@@ -267,6 +258,11 @@ func missing() ([]teamrun.Agent, error) {
 
 // restore brings the missing agents back, each one once.
 func restore(cmd *cobra.Command) error {
+	release, err := teamrun.Restoring()
+	if err != nil {
+		return err
+	}
+	defer release()
 	agents, err := missing()
 	if err != nil {
 		return err

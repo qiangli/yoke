@@ -14,6 +14,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/secrets"
+	"github.com/qiangli/yoke/pkg/teamrun"
 )
 
 // Launching an agent by name.
@@ -277,7 +278,7 @@ func weaveChildEnv(environ []string, workspace, branch, base, queueDir string, i
 	for _, kv := range environ {
 		// BASHY_AGENT is the launcher's identity (often the sprint manager);
 		// inherited, it would attribute the worker's commits to the manager.
-		if strings.HasPrefix(kv, "PWD=") || strings.HasPrefix(kv, "OLDPWD=") || strings.HasPrefix(kv, "BASHY_AGENT=") {
+		if strings.HasPrefix(kv, "PWD=") || strings.HasPrefix(kv, "OLDPWD=") || strings.HasPrefix(kv, "BASHY_AGENT=") || strings.HasPrefix(kv, teamrun.SessionEnv+"=") {
 			continue
 		}
 		env = append(env, kv)

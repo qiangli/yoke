@@ -2,9 +2,11 @@ package teamrun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +24,9 @@ type computer struct {
 	onTick func(elapsed time.Duration)
 	stuck  map[string]bool // does not leave when told
 	began  time.Time
+	onExit func(Agent)
+	onKill func(Agent)
+	late   []Agent // starting when the door closed
 }
 
 func newComputer(t *testing.T) *computer {
@@ -37,6 +42,9 @@ func (c *computer) Ask(a Agent, _ string) error {
 }
 func (c *computer) Alive(a Agent) bool { return c.gone[a.ID] == "" }
 func (c *computer) Exit(a Agent) (string, error) {
+	if c.onExit != nil {
+		c.onExit(a)
+	}
 	if c.stuck[a.ID] {
 		return "", errors.New("did not exit")
 	}
@@ -44,6 +52,9 @@ func (c *computer) Exit(a Agent) (string, error) {
 	return "conv-from-exit-" + a.ID, nil
 }
 func (c *computer) Kill(a Agent) error {
+	if c.onKill != nil {
+		c.onKill(a)
+	}
 	c.gone[a.ID], c.order = "kill", append(c.order, a.ID)
 	return nil
 }
@@ -59,9 +70,13 @@ func (c *computer) run(t *testing.T, o Options, agents ...Agent) (State, error) 
 			t.Fatal("the stop never ends")
 		}
 	}
+	listed := 0
 	return Stop(context.Background(), c, func() ([]Agent, error) {
 		if err := MayStart(); err != ErrDown {
 			t.Errorf("the door is open while the agents are listed: %v", err)
+		}
+		if listed++; listed > 1 {
+			return append(slices.Clone(agents), c.late...), nil
 		}
 		return agents, nil
 	}, o)
@@ -203,6 +218,81 @@ func TestStopCancel(t *testing.T) {
 	}
 }
 
+func TestStopLooksAgainBeforeEachEnd(t *testing.T) {
+	c := newComputer(t)
+	c.onTick = func(d time.Duration) {
+		if d == DefaultLimit-time.Second {
+			c.answer(t, "slow", "n", 0)
+		}
+	}
+	// Leaving takes a minute, and meanwhile the next one asks for more time.
+	c.onExit = func(a Agent) {
+		if a.ID == "slow" {
+			c.answer(t, "busy", "tests run", 10*time.Minute)
+			c.now = c.now.Add(time.Minute)
+		}
+	}
+	st, err := c.run(t, Options{}, Agent{ID: "slow"}, Agent{ID: "busy"})
+	if took := c.now.Sub(c.began); err != nil || find(st, "busy").State != Killed || took < DefaultLimit+9*time.Minute {
+		t.Fatalf("the extension was not seen: %s %+v %v", took, st, err)
+	}
+
+	c = newComputer(t)
+	c.onKill = func(a Agent) {
+		if a.ID == "a" {
+			if _, err := Cancel(c.now); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	st, err = c.run(t, Options{}, Agent{ID: "a"}, Agent{ID: "b"})
+	if err != ErrCancelled || c.gone["b"] != "" || MayStart() != nil {
+		t.Fatalf("a stop that was called off went on: %+v %v", st, err)
+	}
+	if st, _ = Load(); find(st, "a").State != Killed {
+		t.Errorf("who has left is not on record: %+v", st)
+	}
+}
+
+func TestStopKillsTheLowestRankFirst(t *testing.T) {
+	c := newComputer(t)
+	c.onKill = func(a Agent) {
+		if st, err := Load(); err != nil || find(st, a.ID).Note == "" {
+			t.Errorf("%s would be killed without a record: %v", a.ID, err)
+		}
+	}
+	if _, err := c.run(t, Options{}, Agent{ID: "assistant", Rank: Assistant}, Agent{ID: "manager", Rank: Manager}, Agent{ID: "worker"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.order, " "); got != "worker manager assistant" {
+		t.Fatal(got)
+	}
+}
+
+func TestStopFindsWhoWasJustStarting(t *testing.T) {
+	c := newComputer(t)
+	c.late = []Agent{{ID: "late", PID: 7}}
+	st, err := c.run(t, Options{}, Agent{ID: "a"})
+	if err != nil || c.gone["late"] != "kill" || !slices.Contains(c.asked, "late") {
+		t.Fatalf("%+v %v", st, err)
+	}
+}
+
+func TestStopKeepsWhoStillWaits(t *testing.T) {
+	c := newComputer(t)
+	if _, err := Update(func(s *State) error {
+		*s = State{State: Stopping, Driver: 1 << 30, DriverStart: "gone", Agents: []Agent{
+			{ID: "left", Name: "left", Kind: "foreman", State: Ended, Note: "n", Conversation: "c"}, {ID: "a", Name: "a", Kind: "foreman", State: Asked}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := c.run(t, Options{}, Agent{ID: "a", Name: "a", Kind: "foreman"})
+	if err != nil || len(st.Agents) != 2 || find(st, "left").Conversation != "c" || c.gone["left"] != "" {
+		t.Fatalf("%+v %v", st, err)
+	}
+}
+
 func TestStopListFails(t *testing.T) {
 	c := newComputer(t)
 	_, err := Stop(context.Background(), c, func() ([]Agent, error) { return nil, fmt.Errorf("no list") }, Options{})
@@ -271,7 +361,22 @@ func TestCutOffSessionsComeBack(t *testing.T) {
 	if again, err := Lost(now); err != nil || len(again) != 0 {
 		t.Errorf("%+v %v", again, err)
 	}
-	track("old", 1<<30)
+	old, _, _ := strings.Cut(track("old", 1<<30), ":")
+	dir, _ := ledgerDir()
+	month := now.Add(-30 * 24 * time.Hour)
+	raw, _ := os.ReadFile(filepath.Join(dir, old+".json"))
+	var a Agent
+	if err := json.Unmarshal(raw, &a); err != nil {
+		t.Fatal(err)
+	}
+	a.Began = month // it ran for a month and was cut off today
+	raw, _ = json.Marshal(a)
+	if err := os.WriteFile(filepath.Join(dir, old+".json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Lost(now); err != nil || len(got) != 1 {
+		t.Errorf("a long session was forgotten: %+v %v", got, err)
+	}
 	if got, err := Lost(now.Add(lostFor + time.Hour)); err != nil || len(got) != 0 {
 		t.Errorf("a session of last week came back: %+v %v", got, err)
 	}

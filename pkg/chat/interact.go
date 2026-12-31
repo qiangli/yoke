@@ -356,7 +356,7 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 		cmd.Env = withChildEnvKV(cmd.Env, "BASHY_AGENT", card.ID)
 	}
 	dialogs := interactiveTrust(cmd, l.ToolName, opt, status)
-	tracked := trackSession(card, opt.Unattended, "", nil, status)
+	tracked := trackSession(card, opt.Unattended, !opt.Unattended || opt.ReadOnly || opt.DenyUnsafe, "", nil, status)
 	cmd.Env = withChildEnvKV(cmd.Env, teamrun.SessionEnv, tracked)
 
 	card.LogPath = logPath

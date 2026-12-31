@@ -56,7 +56,7 @@ func Track(a Agent) (string, error) {
 	}
 	key := ledgerKey(a)
 	_ = os.Remove(filepath.Join(dir, key+".conversation"))
-	return key + ":" + a.Tool, os.WriteFile(filepath.Join(dir, key+".json"), b, 0o600)
+	return key + ":" + a.Tool, writeWhole(filepath.Join(dir, key+".json"), b)
 }
 
 // Untrack forgets a session that left in order.
@@ -99,8 +99,13 @@ func NoteConversation(getenv func(string) string) {
 	if err != nil {
 		return
 	}
-	if _, err := os.Stat(filepath.Join(dir, key+".json")); err != nil {
+	file := filepath.Join(dir, key+".json")
+	st, err := os.Stat(file)
+	if err != nil {
 		return // not a session of this computer's ledger
+	}
+	if time.Since(st.ModTime()) > time.Hour {
+		_ = os.Chtimes(file, time.Now(), time.Now()) // a sign of life
 	}
 	path := filepath.Join(dir, key+".conversation")
 	if old, err := os.ReadFile(path); err == nil && string(old) == id {
@@ -127,12 +132,16 @@ func Tracked() ([]Agent, error) {
 			continue // it just left
 		}
 		var a Agent
-		if err == nil {
-			err = json.Unmarshal(b, &a)
-		}
 		if err != nil {
 			bad = errors.Join(bad, err)
 			continue
+		}
+		if json.Unmarshal(b, &a) != nil {
+			_ = os.Rename(f, f+".damaged") // one bad file must not hide the others
+			continue
+		}
+		if st, err := os.Stat(f); err == nil {
+			a.seen = st.ModTime()
 		}
 		if c, err := os.ReadFile(strings.TrimSuffix(f, ".json") + ".conversation"); err == nil {
 			a.Conversation = string(c)
@@ -153,7 +162,7 @@ func Lost(now time.Time) ([]Agent, error) {
 		if start, ok := room.PIDStart(a.PID); room.PidAlive(a.PID) && ok && start == a.Start {
 			continue
 		}
-		if now.Sub(a.Began) > lostFor {
+		if now.Sub(a.seen) > lostFor {
 			Forget(a)
 			continue
 		}

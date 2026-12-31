@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -87,8 +88,8 @@ func sessions(self bus.ProvenCaller, now time.Time) ([]teamrun.Agent, error) {
 		if a.Foreman == "" {
 			if c.HarnessPID > 0 { // a one-shot's PID is its launcher, which can be the page server
 				a.PID, a.Start = c.HarnessPID, c.HarnessStart
-			} else if c.Mode == "oneshot" {
-				a.PID, a.Start = 0, "" // no agent program recorded: nothing here may be killed
+			} else if c.Mode != "interactive" && c.Mode != "steward" || c.Events {
+				a.PID, a.Start = 0, "" // only the host of the session is known, which can be a service: nothing here may be killed
 			}
 		}
 		for _, t := range tracked {
@@ -139,7 +140,7 @@ func silent(log string, now time.Time) bool {
 
 type live struct{ self bus.ProvenCaller }
 
-func card(id string) (room.Card, error) {
+func cardOf(id string) (room.Card, error) {
 	cards, err := room.PeekMembers()
 	if err != nil {
 		return room.Card{}, err
@@ -150,11 +151,24 @@ func card(id string) (room.Card, error) {
 	return room.Card{}, fmt.Errorf("%s has left", id)
 }
 
+// card is the live session of exactly this agent. Its name can belong to a
+// new session by now, which must get neither its messages nor its end.
+func card(a teamrun.Agent) (room.Card, error) {
+	c, err := cardOf(a.ID)
+	if err != nil || a.PID <= 0 {
+		return c, err
+	}
+	if c.PID == a.PID && c.HolderStart == a.Start || c.HarnessPID == a.PID && c.HarnessStart == a.Start {
+		return c, nil
+	}
+	return room.Card{}, fmt.Errorf("%s has left; another session has its name now", a.ID)
+}
+
 func (live) Ask(a teamrun.Agent, text string) error {
 	if a.Empty {
 		return errors.New("its agent had already left")
 	}
-	c, err := card(a.ID)
+	c, err := card(a)
 	if err != nil {
 		return err
 	}
@@ -167,7 +181,7 @@ func (live) Ask(a teamrun.Agent, text string) error {
 
 func (live) Alive(a teamrun.Agent) bool {
 	if a.PID <= 0 {
-		_, err := card(a.ID)
+		_, err := card(a)
 		return err == nil
 	}
 	return sameProcess(a)
@@ -184,9 +198,14 @@ func sameProcess(a teamrun.Agent) bool {
 
 func (l live) Exit(a teamrun.Agent) (string, error) {
 	var err error
+	before := int64(0)
+	if st, err := os.Stat(a.Log); err == nil {
+		before = st.Size()
+	}
 	switch {
 	case a.Kind == "steward" && a.Foreman == "":
-		out, e := self(a.Cwd, "steward", "stop", "--timeout", stewardWait.String())
+		wait := max(20*time.Second, min(stewardWait, time.Until(a.Until))) // never past the limit of the stop
+		out, e := self(a.Cwd, "steward", "stop", "--timeout", wait.Round(time.Second).String())
 		if e != nil {
 			err = fmt.Errorf("%w: %s", e, strings.TrimSpace(out))
 		}
@@ -194,7 +213,7 @@ func (l live) Exit(a teamrun.Agent) (string, error) {
 		_, err = foreman.SendCommand("", a.Foreman, foreman.Command{Verb: foreman.CommandStop})
 	default:
 		var c room.Card
-		if c, err = card(a.ID); err == nil {
+		if c, err = card(a); err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 			err = chat.CommandSystem(ctx, c, "exit")
 			cancel()
@@ -203,21 +222,31 @@ func (l live) Exit(a teamrun.Agent) (string, error) {
 	for end := time.Now().Add(exitWait); l.Alive(a) && time.Now().Before(end); {
 		time.Sleep(200 * time.Millisecond)
 	}
-	return conversationIn(a.Log), err
+	return conversationIn(a.Tool, a.Log, before), err
 }
 
 // Tools name the conversation when they leave: "claude --resume ID", "codex resume ID".
-var resumeHint = regexp.MustCompile(`(?:--resume|resume|--conversation)[ =]([0-9a-fA-F]{8}-[0-9a-fA-F-]{27})`)
+var resumeHint = regexp.MustCompile(`(?:([a-z]+)[ ]+)?(?:--resume|resume|--conversation)[ =]([0-9a-fA-F]{8}-[0-9a-fA-F-]{27})`)
 
-func conversationIn(log string) string {
-	tail, err := agentpty.ReadWaitTail(log)
+// conversationIn reads what the tool printed after it was told to leave.
+// Anything before that can be talk about another session.
+func conversationIn(tool, log string, from int64) string {
+	f, err := os.Open(log)
 	if err != nil {
 		return ""
 	}
-	if all := resumeHint.FindAllStringSubmatch(tail, -1); len(all) > 0 {
-		return all[len(all)-1][1]
+	defer f.Close()
+	b, err := io.ReadAll(io.NewSectionReader(f, from, 1<<20))
+	if err != nil {
+		return ""
 	}
-	return ""
+	id := ""
+	for _, m := range resumeHint.FindAllStringSubmatch(agentpty.ScreenText(string(b)), -1) {
+		if m[1] == tool {
+			id = m[2]
+		}
+	}
+	return id
 }
 
 func (live) Kill(a teamrun.Agent) error {

@@ -25,18 +25,46 @@ func TestOwnerYes(t *testing.T) {
 		}
 	}
 	owner := needHuman()
-	id, err := OwnerYes(context.Background(), "k", "Stop?", "", answer(Decision{Verdict: VerdictAllow, By: owner, Via: ViaBoard}))
+	id, err := OwnerYes(context.Background(), "k", "Stop?", answer(Decision{Verdict: VerdictAllow, By: owner, Via: ViaBoard}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Cut off before use: the same yes is found. Once used, it is not.
-	if again, err := OwnerYes(context.Background(), "k", "Stop?", "", nil); err != nil || again != id {
-		t.Errorf("%s %v", again, err)
+	if spendYes(id) == nil {
+		t.Error("the yes was not spent")
 	}
 	short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if again, err := OwnerYes(short, "k", "Stop?", id, nil); err == nil {
+	// Another order in between does not make the first yes good again.
+	if _, err := OwnerYes(context.Background(), "k", "Go on?", answer(Decision{Verdict: VerdictAllow, By: owner, Via: ViaBoard})); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := OwnerYes(short, "k", "Stop?", nil); err == nil {
 		t.Errorf("a used yes opened it again: %s", again)
+	}
+	// The stop is still waiting for its answer; a cancel gets its own question.
+	var cancelID string
+	if _, err := OwnerYes(context.Background(), "k", "Cancel?", func(r Request) {
+		cancelID = r.ID
+		if r.Approval.Need.Title != "Cancel?" {
+			t.Errorf("the cancel got the question %q", r.Approval.Need.Title)
+		}
+		answer(Decision{Verdict: VerdictAllow, By: owner, Via: ViaBoard})(r)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := OwnerYes(short, "k", "Stop?", nil); err == nil || cancelID == "" {
+		t.Errorf("the yes to a cancel opened the stop: %s", again)
+	}
+	// A caller that was cut off while waiting finds the answer that came later.
+	late, stop := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer stop()
+	var open Request
+	if _, err := OwnerYes(late, "k", "Restart?", func(r Request) { open = r }); err == nil {
+		t.Fatal("no answer was taken as yes")
+	}
+	answer(Decision{Verdict: VerdictAllow, By: owner, Via: ViaBoard})(open)
+	if again, err := OwnerYes(context.Background(), "k", "Restart?", nil); err != nil || again != open.ID {
+		t.Errorf("%s %v", again, err)
 	}
 	for name, d := range map[string]Decision{
 		"no":             {Verdict: VerdictDeny, By: owner, Via: ViaBoard},
@@ -44,7 +72,7 @@ func TestOwnerYes(t *testing.T) {
 		"delegate":       {Verdict: VerdictAllow, By: "agent", OnBehalfOf: owner, Via: ViaDelegate},
 		"another agent":  {Verdict: VerdictAllow, By: "agent", Via: ViaHuman},
 	} {
-		if _, err := OwnerYes(context.Background(), "k-"+strings.ReplaceAll(name, " ", "-"), "Stop?", "", answer(d)); err == nil {
+		if _, err := OwnerYes(context.Background(), "k-"+strings.ReplaceAll(name, " ", "-"), "Stop?", answer(d)); err == nil {
 			t.Errorf("%s was taken as the owner's yes", name)
 		}
 	}

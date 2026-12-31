@@ -70,7 +70,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 			return fmt.Errorf("the agents are already %s; see: bashy team status", s.State)
 		}
 		previous = *s
-		*s = State{Approval: s.Approval, State: Stopping, By: o.By, Words: o.Words, Kept: o.Kept, Now: o.Now, Began: began, Max: began.Add(o.Max), Driver: os.Getpid()}
+		*s = State{State: Stopping, By: o.By, Words: o.Words, Kept: o.Kept, Now: o.Now, Began: began, Max: began.Add(o.Max), Driver: os.Getpid()}
 		s.DriverStart, _ = room.PIDStart(s.Driver)
 		return nil
 	})
@@ -82,75 +82,116 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 		_, undo := Update(func(s *State) error { *s = previous; return nil })
 		return previous, errors.Join(fmt.Errorf("nothing was ended: cannot list the agents: %w", err), undo)
 	}
-	st, err = Update(func(s *State) error {
-		for _, a := range agents {
-			a.State, a.Until = Asked, began.Add(o.Limit)
-			s.Agents = append(s.Agents, a)
+	// Whom an earlier stop ended and nobody brought back yet stays on the list.
+	waiting := previous
+	waiting.Agents = slices.Clone(previous.Agents)
+	if previous.State == Stopping {
+		waiting.endCutOff()
+	}
+	waiting.Agents = slices.DeleteFunc(waiting.Back(), func(w Agent) bool { return slices.ContainsFunc(agents, w.same) })
+
+	var asking sync.WaitGroup
+	defer asking.Wait()
+	add := func(agents, before []Agent) error {
+		first := 0
+		st, err = Update(func(s *State) error {
+			if s.State != Stopping || !s.Began.Equal(began) {
+				return ErrCancelled
+			}
+			s.Agents = append(s.Agents, before...)
+			first = len(s.Agents)
+			for _, a := range agents {
+				a.State, a.Until = Asked, o.Clock().Add(o.Limit)
+				if a.Rank == Steward {
+					a.Until = s.Max // it is asked by its own stop, when its turn comes
+				}
+				s.Agents = append(s.Agents, a)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for n, a := range agents {
+			if o.Now && a.Idle || a.Rank == Steward {
+				continue // an idle agent ends at once; the steward's own stop asks
+			}
+			asking.Go(func() {
+				if err := ops.Ask(a, Request(o)); err != nil {
+					_ = revise(began, first+n, func(x *Agent) { x.Why = "could not be asked: " + err.Error() })
+				}
+			})
 		}
 		return nil
-	})
-	if err != nil {
+	}
+	if err := add(agents, waiting.Agents); err != nil {
 		return st, err
 	}
-	var asking sync.WaitGroup
-	for _, a := range agents {
-		if o.Now && a.Idle || a.Rank == Steward {
-			continue // an idle agent ends at once; the steward's own stop asks
-		}
-		asking.Go(func() {
-			if err := ops.Ask(a, Request(o)); err != nil {
-				_ = revise(a.ID, func(x *Agent) { x.Why = "could not be asked: " + err.Error() })
-			}
-		})
-	}
-	defer asking.Wait()
 	for {
-		if st, err = Load(); err != nil {
-			return st, err
-		}
-		if st.State != Stopping || !st.Began.Equal(began) {
-			return st, ErrCancelled
-		}
-		now, left, lowest := o.Clock(), 0, Assistant+1
-		for _, a := range st.Agents {
-			if !a.Done() {
-				left++
-				lowest = min(lowest, a.Rank)
-			}
-		}
-		if left == 0 {
-			break
-		}
-		for _, a := range st.Agents {
-			if a.Done() {
-				continue
-			}
-			due := !now.Before(a.Until)
-			var end Agent
-			switch {
-			case !ops.Alive(a):
-				end = Agent{State: Ended, Why: "had already left"}
-			case a.Rank == Steward && a.Rank <= lowest, // its own stop asks for the note, with a limit
-				a.State == Ready && (a.Rank <= lowest || due),
-				o.Now && a.Idle && a.Rank <= lowest:
-				end = leave(ops, a)
-			case due:
-				end = kill(ops, a, now)
-			default:
-				continue
-			}
-			o.Say(fmt.Sprintf("%s (%s): %s%s", a.Name, RankName(a.Rank), end.State, because(end.Why)))
-			if err := revise(a.ID, func(x *Agent) {
-				x.State, x.Why = end.State, end.Why
-				if x.Conversation == "" {
-					x.Conversation = end.Conversation
+		left := false
+		for rank := Worker; rank <= Assistant; rank++ {
+			for i := range st.Agents {
+				// Ending one agent can take a minute. Look again before the next:
+				// it may have asked for more time, or the stop was called off.
+				if st, err = counting(began); err != nil {
+					return st, err
 				}
-				if x.Note == "" {
-					x.Note = fmt.Sprintf("(written by bashy, not by the agent) %s at %s; it was working on: %s", x.State, now.Format(time.RFC3339), x.Task)
+				a := st.Agents[i]
+				if a.Rank != rank || a.Done() {
+					continue
 				}
-			}); err != nil {
+				left = true
+				now, turn := o.Clock(), !slices.ContainsFunc(st.Agents, func(b Agent) bool { return !b.Done() && b.Rank < rank })
+				due := !now.Before(a.Until)
+				var act func() Agent
+				switch {
+				case !ops.Alive(a):
+					act = func() Agent { return Agent{State: Ended, Why: "had already left"} }
+				case turn && a.Rank == Steward,
+					a.State == Ready && (turn || due),
+					o.Now && a.Idle && turn:
+					act = func() Agent { return leave(ops, a) }
+				case due:
+					act = func() Agent { return kill(ops, a) }
+				default:
+					continue
+				}
+				// The record comes first: a crash in between must not lose it.
+				if err := revise(began, i, func(x *Agent) {
+					if x.Note == "" {
+						x.Note = fmt.Sprintf("(written by bashy, not by the agent) ended at %s without its own note; it was working on: %s", now.Format(time.RFC3339), x.Task)
+					}
+				}); err != nil {
+					return st, err
+				}
+				end := act()
+				o.Say(fmt.Sprintf("%s (%s): %s%s", a.Name, RankName(a.Rank), end.State, because(end.Why)))
+				if err := revise(began, i, func(x *Agent) {
+					x.State, x.Why = end.State, end.Why
+					if x.Conversation == "" {
+						x.Conversation = end.Conversation
+					}
+				}); err != nil {
+					return st, err
+				}
+			}
+		}
+		if !left {
+			// One that was starting when the door closed shows up only now.
+			late, err := list()
+			if err != nil {
+				o.Say("could not look for agents that were just starting: " + err.Error())
+			}
+			late = slices.DeleteFunc(late, func(l Agent) bool {
+				return slices.ContainsFunc(st.Agents, func(a Agent) bool { return a.ID == l.ID && a.PID == l.PID && a.Start == l.Start })
+			})
+			if len(late) == 0 {
+				break
+			}
+			if err := add(late, nil); err != nil {
 				return st, err
 			}
+			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return st, fmt.Errorf("the countdown was interrupted: %w; go on with: bashy team stop -c, then bashy team stop", err)
@@ -158,9 +199,21 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 		o.Sleep(time.Second)
 	}
 	return Update(func(s *State) error {
+		if s.State != Stopping || !s.Began.Equal(began) {
+			return ErrCancelled
+		}
 		s.State, s.Finished = Stopped, o.Clock()
 		return nil
 	})
+}
+
+// counting loads the record while the stop that began then still counts.
+func counting(began time.Time) (State, error) {
+	st, err := Load()
+	if err == nil && (st.State != Stopping || !st.Began.Equal(began)) {
+		err = ErrCancelled
+	}
+	return st, err
 }
 
 func because(why string) string {
@@ -185,7 +238,7 @@ func leave(ops Ops, a Agent) Agent {
 	return Agent{State: Failed, Conversation: conv, Why: why}
 }
 
-func kill(ops Ops, a Agent, now time.Time) Agent {
+func kill(ops Ops, a Agent) Agent {
 	why := "no answer within the time limit"
 	if a.State == Busy {
 		why = "still busy at the time limit"
@@ -205,15 +258,15 @@ func Request(o Options) string {
 	return text + "Only if stopping now would lose work: bashy team ready --more 5m --note 'why'. Without an answer you are ended by force."
 }
 
-func revise(id string, change func(*Agent)) error {
+// revise changes one entry of the stop that began then, also when it was
+// called off in the meantime: who has left must stay on record.
+func revise(began time.Time, i int, change func(*Agent)) error {
 	_, err := Update(func(s *State) error {
-		for i := range s.Agents {
-			if s.Agents[i].ID == id {
-				change(&s.Agents[i])
-				return nil
-			}
+		if !s.Began.Equal(began) || i >= len(s.Agents) {
+			return ErrCancelled
 		}
-		return fmt.Errorf("%s is not part of this stop", id)
+		change(&s.Agents[i])
+		return nil
 	})
 	return err
 }
@@ -226,7 +279,7 @@ func Answer(ids []string, note, conversation string, more time.Duration, now tim
 		if s.State != Stopping {
 			return errors.New("no stop is counting down, so there is nothing to answer; see: bashy team status")
 		}
-		for i := range s.Agents {
+		for i := len(s.Agents) - 1; i >= 0; i-- { // the newest entry of a name counts
 			a := &s.Agents[i]
 			for _, id := range ids {
 				if id == "" || a.ID != id {
@@ -280,19 +333,23 @@ func Open() (State, error) {
 			if !s.cutOff() {
 				return errors.New("a stop is counting down; call it off with: bashy team stop -c")
 			}
-			// The stop itself was cut off, by a crash or an empty battery. Who was
-			// not ended yet is told apart from the living by the caller.
-			for i := range s.Agents {
-				if a := &s.Agents[i]; !a.Done() {
-					a.State, a.Why = Ended, "the stop was cut off"
-				}
-			}
+			s.endCutOff()
 		case Paused:
 			return errors.New("the agents are paused, not stopped; go on with: bashy team resume")
 		}
 		s.State = Running
 		return nil
 	})
+}
+
+// endCutOff: the stop itself was cut off, by a crash or an empty battery. Who
+// was not ended yet is told apart from the living by the caller.
+func (s *State) endCutOff() {
+	for i := range s.Agents {
+		if a := &s.Agents[i]; !a.Done() {
+			a.State, a.Why = Ended, "the stop was cut off"
+		}
+	}
 }
 
 // cutOff: the process that counted down is gone.
@@ -367,7 +424,7 @@ func Pause(by, words string, now time.Time) error {
 		if s.State != Running {
 			return fmt.Errorf("the agents are already %s; see: bashy team status", s.State)
 		}
-		*s = State{Approval: s.Approval, State: Paused, By: by, Words: words, Began: now, Agents: s.Agents}
+		*s = State{State: Paused, By: by, Words: words, Began: now, Agents: s.Agents}
 		return nil
 	})
 	return err

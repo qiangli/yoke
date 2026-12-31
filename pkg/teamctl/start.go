@@ -22,6 +22,14 @@ const waitGoal = "This session is being restored. Do nothing and answer only: wa
 // bringBack starts one agent and puts its old conversation into the new
 // session. Without a conversation it goes on from its note.
 func bringBack(a teamrun.Agent) (string, error) {
+	if a.Gated {
+		// A background session has nobody to ask, and must not get more rights.
+		where := ""
+		if a.Conversation != "" {
+			where = ", conversation " + a.Conversation
+		}
+		return fmt.Sprintf("left to the owner: it had limits that need a person at the terminal; open it with: bashy chat -i --agent %s (folder %s%s)", a.Name, a.Cwd, where), nil
+	}
 	first := waitGoal
 	if a.Conversation == "" {
 		first = welcome(a)
@@ -66,12 +74,16 @@ func bringBack(a teamrun.Agent) (string, error) {
 			return "", errors.Join(err, foreman.Terminate("", id, "bashy team start: its agent did not start"))
 		}
 	}
-	if a.Conversation == "" {
-		return "started new, from its note", nil
-	}
+	// The service takes the message before its agent runs. Wait for the agent.
 	c, err := newCard(a, out)
 	if err != nil {
+		if id := foremanID.FindString(out); a.Kind != "steward" && id != "" {
+			err = errors.Join(err, foreman.Terminate("", id, "bashy team start: its agent did not start"))
+		}
 		return "", err
+	}
+	if a.Conversation == "" {
+		return "started new, from its note", nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -109,7 +121,7 @@ var tell = func(id, text string) error {
 var foremanID = regexp.MustCompile(`\d{8}-\d{6}\.\d+`)
 
 // newCard waits for the live session of the agent that was just started.
-func newCard(a teamrun.Agent, out string) (room.Card, error) {
+var newCard = func(a teamrun.Agent, out string) (room.Card, error) {
 	id := foremanID.FindString(out)
 	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(300 * time.Millisecond) {
 		cards, err := room.PeekMembers()

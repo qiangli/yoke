@@ -3,8 +3,10 @@ package bus
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/room"
 )
@@ -165,4 +167,37 @@ func CardNames(c room.Card) []string {
 		}
 	}
 	return names
+}
+
+// OpenedByPerson: a person started this live session in their own terminal
+// window. Every process above it is read; an agent among them, or no terminal
+// at the top, is a no.
+func OpenedByPerson(c room.Card) bool {
+	start, ok := pidStart(c.PID)
+	if !ok || start == "" || start != c.HolderStart || !harnessAttended(c.PID) {
+		return false
+	}
+	tools, _ := fleet.New().Tools(true)
+	names := harnessNames(tools)
+	self, _ := os.Executable()
+	pid := c.PID
+	for range 128 {
+		parent, ok := ParentProcess(pid)
+		if !ok || parent <= 1 || parent == pid {
+			return false
+		}
+		pid = parent
+		name, _ := processName(pid)
+		if terminalProgram(processBaseName(name)) {
+			return true
+		}
+		exe, args := processCommand(pid)
+		if strings.Contains(filepath.ToSlash(exe), "/bashy/adapters/") {
+			continue // bashy's own launcher carries the tool's name
+		}
+		if tool, service := classifyAncestor(names, self, name, exe, args); tool != "" || service {
+			return false
+		}
+	}
+	return false
 }
