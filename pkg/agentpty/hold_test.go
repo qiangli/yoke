@@ -65,15 +65,15 @@ func TestTypingStateLineLifecycle(t *testing.T) {
 // byte, because a read boundary can fall anywhere inside it.
 func TestTypingStateTerminalRepliesAreNotTyping(t *testing.T) {
 	replies := map[string]string{
-		"OSC colour, BEL":  "\x1b]11;rgb:0000/0000/0000\x07",
-		"OSC colour, ST":   "\x1b]11;rgb:0000/0000/0000\x1b\\",
-		"DCS device":       "\x1bP>|Term 1.0\x1b\\",
-		"APC kitty":        "\x1b_Gi=1;OK\x1b\\",
-		"PM":               "\x1b^note\x1b\\",
-		"SOS":              "\x1bXnote\x1b\\",
-		"SS3 arrow":        "\x1bOA",
-		"CSI attributes":   "\x1b[?62;22c",
-		"CSI version":      "\x1b[>0;10;1c",
+		"OSC colour, BEL": "\x1b]11;rgb:0000/0000/0000\x07",
+		"OSC colour, ST":  "\x1b]11;rgb:0000/0000/0000\x1b\\",
+		"DCS device":      "\x1bP>|Term 1.0\x1b\\",
+		"APC kitty":       "\x1b_Gi=1;OK\x1b\\",
+		"PM":              "\x1b^note\x1b\\",
+		"SOS":             "\x1bXnote\x1b\\",
+		"SS3 arrow":       "\x1bOA",
+		"CSI attributes":  "\x1b[?62;22c",
+		"CSI version":     "\x1b[>0;10;1c",
 	}
 	for name, reply := range replies {
 		for split := 0; split <= len(reply); split++ {
@@ -110,10 +110,10 @@ func TestTypingStateReplyBetweenTypedTextStillHeld(t *testing.T) {
 func TestTypingStateStringEndedByEnterThenTypingHeld(t *testing.T) {
 	for _, end := range []string{"\r", "\n", "\x03"} {
 		s := newTypingState()
-		s.feed([]byte("\x1bP"))  // Alt-Shift-P opens a DCS string
-		s.feed([]byte("x"))      // string content
-		s.feed([]byte(end))      // the person's Enter / Ctrl-C ends it
-		s.feed([]byte("hello"))  // typing after it
+		s.feed([]byte("\x1bP")) // Alt-Shift-P opens a DCS string
+		s.feed([]byte("x"))     // string content
+		s.feed([]byte(end))     // the person's Enter / Ctrl-C ends it
+		s.feed([]byte("hello")) // typing after it
 		if string(s.line) != "hello" || !s.unfinished() {
 			t.Fatalf("end %q: line = %q unfinished=%v, want hello held", end, s.line, s.unfinished())
 		}
@@ -413,11 +413,11 @@ func TestLooksLikeQuestionForm(t *testing.T) {
 	if looksLikeQuestionForm("• I will look first.\r\n› Run the tests, then wait.\r\n• ok\r\n  Worked for 26s\r\n") {
 		t.Error("an idle codex screen read as a form: messages to it are held for good")
 	}
-	if looksLikeQuestionForm("› Do this:\r\n  - build\r\n  - test\r\n• ok\r\n  1. built\r\n  2. tested\r\n") {
-		t.Error("a message with a list, already answered, read as a form")
-	}
 	if !looksLikeQuestionForm("❯ 1. Allow\r\n  2. Deny\r\n• Use arrow keys to select\r\n") {
 		t.Error("the footer of a form let input through")
+	}
+	if !looksLikeQuestionForm("❯ Allow\r\n  - Deny\r\n  - Cancel\r\n• Enter to confirm\r\n") {
+		t.Error("the footer below listed options let input through")
 	}
 	if !looksLikeQuestionForm("Theme\r\n❯ Dark\r\n  - Light\r\n  - System\r\n") {
 		t.Error("the cursor on a plain first choice not read as a form: an Enter would choose it")
