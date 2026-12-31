@@ -168,7 +168,7 @@ func (s *server) openQuestions(now time.Time) []waitQuestion {
 		// desktop either: the chain of command holds it up the same way
 		// it holds up the board, unless it has already been handed over.
 		if !personOnly(w.WaitKind) {
-			if m, ok := work[w.SessionKey]; ok && heldByRunningStarter(m.Starter, byName) {
+			if m, ok := work[w.SessionKey]; ok && heldAbove(m, byName) {
 				continue
 			}
 		}

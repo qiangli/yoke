@@ -234,3 +234,31 @@ func waitStaysWithPerson(t *testing.T, screen string, control bool) {
 		t.Fatalf("question missing from the desktop notice: %d", len(qs))
 	}
 }
+
+// Above a starter that has gone comes the personal assistant, and the person
+// only when the assistant does not run either.
+func TestWaitGoesUpToTheAssistant(t *testing.T) {
+	old := currentAssistant
+	currentAssistant = func() (string, string) { return "assistant", "" }
+	t.Cleanup(func() { currentAssistant = old })
+	running := team.Member{Name: "assistant", State: "live"}
+	resting := team.Member{Name: "assistant", State: "idle"}
+	manager := team.Member{Name: "manager", State: "idle"}
+	for _, tc := range []struct {
+		what      string
+		m         team.Member
+		assistant team.Member
+		want      bool
+	}{
+		{"its manager has gone", team.Member{Name: "builder", Starter: "manager"}, running, true},
+		{"on a sprint, starter not recorded", team.Member{Name: "builder", Sprint: 7}, running, true},
+		{"nobody above runs", team.Member{Name: "builder", Starter: "manager", Sprint: 7}, resting, false},
+		{"the person started it", team.Member{Name: "helper", Starter: "the-person"}, running, false},
+		{"nothing is known about it", team.Member{Name: "helper"}, running, false},
+		{"the assistant itself", team.Member{Name: "assistant", State: "live", Sprint: 7}, running, false},
+	} {
+		if got := heldAbove(tc.m, startersByName([]team.Member{tc.assistant, manager, tc.m})); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.what, got, tc.want)
+		}
+	}
+}

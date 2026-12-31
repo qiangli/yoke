@@ -124,6 +124,24 @@ func heldByRunningStarter(starter string, byName map[string]team.Member) bool {
 	return false
 }
 
+// heldAbove says whether an agent above m looks after its wait: whoever started
+// it, or up the chain the running personal assistant when m works on a sprint
+// or was started by a member that has gone. A session the person started stays
+// theirs.
+func heldAbove(m team.Member, byName map[string]team.Member) bool {
+	if heldByRunningStarter(m.Starter, byName) {
+		return true
+	}
+	if _, member := byName[m.Starter]; !member && m.Sprint == 0 {
+		return false
+	}
+	name, _ := currentAssistant()
+	assistant, ok := byName[name]
+	return ok && assistant.Name != m.Name && assistant.Working()
+}
+
+var currentAssistant = team.CurrentAssistant
+
 // Both Needs reads apply the same terminal rights before exposing a
 // terminal wait, including its session key and light summary.
 func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]bool) []needView {
@@ -150,7 +168,7 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 			continue
 		}
 		if m, ok := work[w.SessionKey]; ok {
-			if !personOnly(w.WaitKind) && heldByRunningStarter(m.Starter, byName) {
+			if !personOnly(w.WaitKind) && heldAbove(m, byName) {
 				delete(work, w.SessionKey)
 				continue
 			}
@@ -182,7 +200,7 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 			if !ok || !room.LocalOwner(c) || team.WindowKey(c) != m.WindowKey {
 				continue
 			}
-			if heldByRunningStarter(m.Starter, byName) && !asksPersonOnly(m, c) {
+			if heldAbove(m, byName) && !asksPersonOnly(m, c) {
 				continue
 			}
 			name := m.Nick
