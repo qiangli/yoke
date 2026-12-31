@@ -226,11 +226,12 @@
   .tm-chat:hover { background:var(--muted) }
   .tm-chat svg { width:20px; height:20px }
   @media (min-width:761px) {
-    #team-work-rows { display:grid; grid-template-columns:max-content 1.3fr 1fr 2fr 1.25fr max-content; column-gap:.65rem }
+    #team-work-rows { display:grid; grid-template-columns:max-content minmax(min(17rem,28vw),1.3fr) 1fr 2fr 1.25fr max-content; column-gap:.65rem }
     .tm-work { grid-column:1/-1; grid-template-columns:subgrid }
   }
   .tm-work { display:grid; align-items:center; gap:.65rem; padding:.8rem; border-bottom:1px solid var(--border); overflow-wrap:anywhere }
   .tm-work > * { min-width:0 }
+  .tm-work .agent-badge { display:flex; margin-top:.3rem }
   .tm-work .tm-badge { justify-self:start; align-self:center }
   .tm-work small { display:block; color:var(--muted-foreground); margin-top:.25rem }
   .tm-work:first-child { font-size:.85rem; font-weight:600; color:var(--muted-foreground) }

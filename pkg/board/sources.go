@@ -21,6 +21,7 @@ import (
 	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/src/home"
+	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/todo"
 	"github.com/qiangli/yoke/pkg/weave"
 )
@@ -190,6 +191,7 @@ func (weaveSource) Load(ctx context.Context, b *Board, o Options) error {
 	if err = json.Unmarshal(env.Result, &result); err != nil {
 		return err
 	}
+	cat := fleet.New()
 	for _, q := range result.Queues {
 		for _, x := range q.Items {
 			// Owner is the conductor principal and may be stale; it is not the
@@ -206,6 +208,9 @@ func (weaveSource) Load(ctx context.Context, b *Board, o Options) error {
 				r.MaxRuntime = int64(x.Launch.MaxRuntime / time.Second)
 			}
 			r.Band, r.Model = fleet.ResolveLaunchModel(r.Tool, r.Model)
+			if m, ok := cat.Model(r.Model); ok && r.Band > 0 {
+				r.LevelText = fleet.BandLabelWithSource(r.Band, m.BandSource)
+			}
 			b.Runs = append(b.Runs, r)
 		}
 	}
@@ -298,7 +303,7 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 	if err = json.Unmarshal(env.Result, &result); err != nil {
 		return err
 	}
-	labels := fleet.Labels()
+	labels, host := fleet.Labels(), team.HostRoles(time.Now())
 	var cards []weave.ReadyCard
 	for _, x := range result.Stories {
 		if o.HideBashy && weave.OnlyBashySource(x.StoryRoots) {
@@ -338,7 +343,11 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 			manager = s.Conductor
 		}
 		if manager != "" {
-			s.ManagerLabel = labels(manager).Text()
+			label, instance := labels(manager), ""
+			if strings.EqualFold(manager, s.LeaseHolder) {
+				instance = s.leaseInstance
+			}
+			s.ManagerLabel, s.ManagerBadge = label.Text(), team.NewBadge(label, append(host(manager, instance), "manager")...).As("manager")
 		}
 		b.Sprints = append(b.Sprints, s)
 	}

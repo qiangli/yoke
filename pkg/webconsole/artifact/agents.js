@@ -87,7 +87,7 @@
           button = document.createElement('button');
           button.type = 'button';
           button.dataset.session = id;
-          button.innerHTML = '<span><strong></strong><small></small></span><span><span class="ba-role"></span><span class="ba-task"></span></span><span><b></b><code></code></span>';
+          button.innerHTML = '<span><strong></strong><small></small><span class="ba-badge"></span></span><span><span class="ba-role"></span><span class="ba-task"></span></span><span><b></b><code></code></span>';
           button.onclick = () => this.open(button.row);
           this.list.append(button);
         }
@@ -95,7 +95,8 @@
         button.row = row;
         button.setAttribute('aria-expanded', String(this.selected?.id === id));
         button.querySelector('strong').textContent = id;
-        button.querySelector('small').textContent = [row.tool, row.model, +row.band > 0 && 'L'+row.band].filter(Boolean).join(' · ');
+        button.querySelector('small').textContent = row.badge ? row.badge.about || '' : [row.tool, row.model].filter(Boolean).join(' · ');
+        button.querySelector('.ba-badge').replaceChildren(...row.badge ? [window.bashyBoard.agentBadge(row.badge, {still:true})] : []);
         button.querySelector('.ba-role').textContent = [row.role, +row.sprint > 0 && '#'+row.sprint].filter(Boolean).join(' · ');
         const task = button.querySelector('.ba-task');
         task.textContent = task.title = row.task || row.mode;

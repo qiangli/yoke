@@ -26,6 +26,7 @@ type ReportLine struct {
 	Name        string `json:"name,omitempty"`   // the name to show
 	Running     bool   `json:"running"`
 	Task        string `json:"task,omitempty"`
+	Badge       *Badge `json:"badge,omitempty"` // nil for the owner and an empty role; display names only
 }
 
 // Reporting is the chain of command as the Team page shows it. It reads the
@@ -40,6 +41,10 @@ func Reporting() ([]ReportLine, error) {
 	if err != nil {
 		return nil, err
 	}
+	return reporting(g, all, now)
+}
+
+func reporting(g graph, all []Member, now time.Time) ([]ReportLine, error) {
 	sprints := map[int64]role.SprintSeat{}
 	if role.SprintSeats != nil {
 		seats, err := role.SprintSeats(now)
@@ -125,6 +130,7 @@ func Reporting() ([]ReportLine, error) {
 		out = append(out, ReportLine{Role: roleID, Kind: "worker", ReportsTo: parent, Sprint: m.Sprint,
 			Member: m.Name, Name: memberName(m), Running: m.Session != "", Task: m.Task})
 	}
+	setBadges(out, all)
 	order := []string{"owner", "assistant", "steward", "deputy", "manager", "worker", "role"}
 	slices.SortStableFunc(out, func(a, b ReportLine) int {
 		// A sprint's workers follow its manager, the newest sprint first.

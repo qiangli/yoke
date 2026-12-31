@@ -512,13 +512,16 @@ function renderWarnings(d) {
   );
 }
 
+// A model that is not in the catalog has a level and no word on its source.
+const levelText = (r) => r.level_text || (r.band ? "L" + r.band : "");
+
 function card(c) {
   const n = el("article", "bd-card " + stateClass(c.state));
   n.dataset.key = "card:" + (c.layer || "run") + ":" + c.id;
   const head = el("header");
   head.append(el("span", "id", "#" + c.id));
   head.append(el("span", "st", c.state || ""));
-  if (c.tool) head.append(el("span", "tool", c.tool + (c.band ? " L" + c.band : "")));
+  if (c.tool) head.append(el("span", "tool", c.tool + (levelText(c) && " " + levelText(c))));
   head.append(el("span", "spacer"));
   if (c.elapsed_seconds) head.append(el("span", "t", dur(c.elapsed_seconds)));
   n.append(head);
@@ -749,7 +752,7 @@ function workerRows(d) {
       (r.repo || "?") + "#" + r.id,
       r.state || "",
       [r.tool, r.model].filter(Boolean).join(":"),
-      r.band ? "L" + r.band : "",
+      levelText(r),
       r.elapsed_seconds ? dur(r.elapsed_seconds) : "",
       r.stale ? "STALE" : "",
     ].filter(Boolean);
@@ -1037,8 +1040,9 @@ function sprintEl(sp, stories, readOnly = false) {
   const meta = el("div", "meta manager" + (manager ? "" : " unassigned"));
   if (manager) {
     meta.append(document.createTextNode(
-      (sp.lease_stale ? "lease STALE — " : "project manager ") + (sp.manager_label || manager),
+      (sp.lease_stale ? "lease STALE — " : "project manager ") + window.bashyBoard.agentName(sp.manager_badge, sp.manager_label || manager),
     ));
+    if (sp.manager_badge) meta.append(window.bashyBoard.agentBadge(sp.manager_badge));
     const chat = conversationLink("dm", manager, "Chat 1:1 with " + (sp.manager_label || manager));
     // Today's chat finds the session that holds the seat now. Meet would open
     // another conversation, under the recorded name. The page carries its

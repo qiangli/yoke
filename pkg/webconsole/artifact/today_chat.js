@@ -54,7 +54,7 @@
   .tc-dot.live{background:var(--ok,#179557)}
   .tc-label{overflow-wrap:anywhere;min-width:0;font-size:14px}
   .tc-label strong{font-size:15px;font-weight:600}
-  .tc-label span,.tc-state,.tc-empty,.tc-agent small,.tc-who,#today-chat-state {color:var(--muted-foreground)}
+  .tc-label > span:not(.agent-badge),.tc-state,.tc-empty,.tc-agent small,.tc-who,#today-chat-state {color:var(--muted-foreground)}
   .tc-pop {position:absolute;top:var(--tc-pop,104px);left:16px;right:16px;padding:6px;z-index:3;max-height:65%;overflow:auto;background:var(--card);border:1px solid var(--border);border-radius:12px;box-shadow:0 8px 30px #0002}
   #today-chat-card .tc-agent {display:flex;gap:10px;align-items:center;text-align:left;width:100%;padding:10px}
   #today-chat-card .tc-agent[aria-current=true] {background:var(--muted)}
@@ -76,7 +76,10 @@
   .tc-empty {font-size:14px}
   #today-chat-agent .tc-label {flex:1}
   #today-chat-slot {container-type:inline-size}
-  @container (max-width:410px){.tc-label span{display:block}.tc-state{margin:0}}
+  #today-chat-card #today-chat-to .agent-badge {border:1px solid var(--border);padding:4px 10px;border-radius:10px;font-size:13px;font-weight:600;min-height:38px;align-self:center}
+  .tc-label > .agent-badge {display:flex;margin-top:3px}
+  @container (max-width:560px){#today-chat-to :is(.ab-word,.agent-badge:not([data-how=unknown]) .ab-how){display:none} #today-chat-to [data-how=estimate] .ab-level span:not(.ab-how)::after{content:'~'}}
+  @container (max-width:410px){.tc-label > span:not(.agent-badge){display:block}.tc-state{margin:0}}
   #today-chat-card #today-chat-agent:hover{background:var(--muted)}
   #today-chat-card #today-chat-send {white-space:normal;max-width:42%}
   .tc-pop #today-chat-assign {display:block;text-align:left;width:100%;padding:10px;border-top:1px solid var(--border);border-radius:0;color:var(--primary);font-weight:600}
@@ -981,6 +984,7 @@
     people.replaceChildren();
     notice.replaceChildren();
     agent.textContent = 'Assistant';
+    showBadge(null);
     list.replaceChildren();
     closeMenus();
     restore();
@@ -1012,9 +1016,10 @@
 
   function label(a, details) {
     const meta = [a.tool, a.model, a.level].filter(Boolean);
+    const badge = a.badge && window.bashyBoard?.agentBadge;
     const line = el('span', {
       class: 'tc-label'
-    }, el('strong', {}, a.nick), el('span', {}, a.label?.startsWith(a.nick) ? a.label.slice(a.nick
+    }, el('strong', {}, a.nick), el('span', {}, badge ? a.badge.about && ' · ' + a.badge.about : a.label?.startsWith(a.nick) ? a.label.slice(a.nick
       .length) : meta.length ? ' · ' + meta.join(' · ') : ''));
 
     const last = historyFor(a).at(-1);
@@ -1025,7 +1030,8 @@
       class: 'tc-state' + (a.stopped ? ' tc-stopped' : '')
     }, state));
     if (details) line.querySelector('strong').after(line.querySelector('.tc-state'));
-    if (details && a.seats.includes('assistant')) line.append(el('small', {}, 'your assistant'));
+    if (details && badge) line.append(badge(a.badge, {still:true}));
+    else if (details && a.seats.includes('assistant')) line.append(el('small', {}, 'your assistant'));
     if (a.notice) line.append(el('small', {}, a.notice));
     if (a.context) line.append(el('small', {class:'tc-context', title:a.context}, a.context));
     else if (details && a.work) line.append(el('small', {}, 'runs: ' + a.work));
@@ -1034,6 +1040,17 @@
       title: state,
       'aria-label': state
     }), line];
+  }
+
+  // The badge of the open chat stands beside the button that names the agent.
+  // It is drawn again only when it changes, so an open card stays open.
+  let badgeShown = '';
+  function showBadge(b) {
+    const draw = window.bashyBoard?.agentBadge, now = b && draw ? JSON.stringify(b) : '';
+    if (now === badgeShown) return;
+    badgeShown = now;
+    to.querySelector('.agent-badge')?.remove();
+    if (now) agent.after(draw(b));
   }
 
   function historyFor(a) {
@@ -1159,11 +1176,13 @@
       active = null;
       form.hidden = true;
       agent.textContent = 'No running agents';
+      showBadge(null);
       list.replaceChildren(el('div', {class:'tc-empty'}, 'Start an agent on your computer to chat here.'));
       return;
     }
     if (!active && view.needs_assistant && !account) {
       agent.textContent = 'Choose an agent';
+      showBadge(null);
       form.hidden = true;
       assistantAction();
       list.replaceChildren(el('div', {class:'tc-empty'}, 'Choose an agent to talk to.'));
@@ -1374,6 +1393,7 @@
     }
     availability.hidden = !availability.textContent;
     agent.replaceChildren(...label(a, false));
+    showBadge(a.badge);
     agent.querySelector('strong').id = 'today-chat-title';
     send.textContent = a.seat && fresh !== a.id ? 'Send' : 'Start and send';
     input.placeholder = 'Message ' + a.nick;

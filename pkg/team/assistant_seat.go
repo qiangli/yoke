@@ -21,6 +21,7 @@ type AssistantCandidate struct {
 	Nick     string `json:"nick"`
 	Tool     string `json:"tool,omitempty"`
 	Label    string `json:"label"`
+	Badge    *Badge `json:"badge,omitempty"`
 }
 
 func friendlyToolName(tool string) string {
@@ -133,12 +134,13 @@ func TeamMemberList() ([]Member, []AssistantCandidate, error) {
 		if nick == "" {
 			nick = a.Name
 		}
-		label := labels(a.Name).Text()
+		label := labels(a.Name)
 		addable = append(addable, AssistantCandidate{
 			Name:  a.Name,
 			Nick:  nick,
 			Tool:  a.Tool,
-			Label: label,
+			Label: label.Text(),
+			Badge: NewBadge(label),
 		})
 	}
 	return current, addable, nil

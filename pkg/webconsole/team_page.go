@@ -31,31 +31,32 @@ var teamPoolOpen = resources.OpenAgentPool
 // teamMemberView is the public Team page record for one member. It carries no
 // session token, lease token, model identifier or internal id.
 type teamMemberView struct {
-	Sessions     int       `json:"sessions,omitempty"`
-	Todo         string    `json:"todo,omitempty"`
-	Outside      bool      `json:"outside,omitempty"`
-	State        string    `json:"state"`
-	LastOutput   time.Time `json:"last_output,omitzero"`
-	Starter      string    `json:"starter,omitempty"`
-	ReportsTo    string    `json:"reports_to,omitempty"`
-	OneShot      bool      `json:"one_shot,omitempty"`
-	Window       string    `json:"window,omitempty"`
-	StopSprint   int64     `json:"stop_sprint"`
-	Leased       bool      `json:"leased"`
-	Label        string    `json:"label,omitempty"`
-	AgentKey     string    `json:"agent_key"`
-	Name         string    `json:"name"`
-	Nick         string    `json:"nick"`
-	App          string    `json:"app"`
-	Band         int       `json:"band,omitempty"`
-	Sprint       int64     `json:"sprint,omitempty"`
-	Working      bool      `json:"working"`
-	Task         string    `json:"task,omitempty"`
-	Since        time.Time `json:"since,omitzero"`
-	StopState    string    `json:"stop_state,omitempty"`
-	StopReason   string    `json:"stop_reason,omitempty"`
-	StopReset    time.Time `json:"stop_reset,omitzero"`
-	StopInferred bool      `json:"stop_inferred,omitempty"`
+	Sessions     int         `json:"sessions,omitempty"`
+	Todo         string      `json:"todo,omitempty"`
+	Outside      bool        `json:"outside,omitempty"`
+	State        string      `json:"state"`
+	LastOutput   time.Time   `json:"last_output,omitzero"`
+	Starter      string      `json:"starter,omitempty"`
+	ReportsTo    string      `json:"reports_to,omitempty"`
+	OneShot      bool        `json:"one_shot,omitempty"`
+	Window       string      `json:"window,omitempty"`
+	StopSprint   int64       `json:"stop_sprint"`
+	Leased       bool        `json:"leased"`
+	Label        string      `json:"label,omitempty"`
+	AgentKey     string      `json:"agent_key"`
+	Name         string      `json:"name"`
+	Nick         string      `json:"nick"`
+	App          string      `json:"app"`
+	Band         int         `json:"band,omitempty"`
+	Badge        *team.Badge `json:"badge,omitempty"`
+	Sprint       int64       `json:"sprint,omitempty"`
+	Working      bool        `json:"working"`
+	Task         string      `json:"task,omitempty"`
+	Since        time.Time   `json:"since,omitzero"`
+	StopState    string      `json:"stop_state,omitempty"`
+	StopReason   string      `json:"stop_reason,omitempty"`
+	StopReset    time.Time   `json:"stop_reset,omitzero"`
+	StopInferred bool        `json:"stop_inferred,omitempty"`
 }
 
 // Device reads reach this gate only after a live Team grant was verified.
@@ -135,7 +136,16 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, paired := pairedDevice(r)
+	// The members still help when the roles cannot be read.
+	chain, err := teamChain(currentOSUser(), paired)
+	if err != nil {
+		log.Print("webconsole: could not read who reports to whom: ", err)
+	}
 	members := make([]teamMemberView, 0, len(current))
+	lines := make([]team.ReportLine, len(chain))
+	for i, row := range chain {
+		lines[i] = row.ReportLine
+	}
 
 	now := time.Now()
 	for _, work := range team.GroupWork(current) {
@@ -155,6 +165,7 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			Nick:       nick,
 			App:        team.FriendlyToolName(m.Tool),
 			Band:       m.Level,
+			Badge:      team.MemberBadge(m, lines),
 			Working:    m.Working(),
 			Leased:     work.Leased,
 			StopSprint: work.StopSprint,
@@ -181,11 +192,6 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		members = append(members, v)
-	}
-	// The members still help when the roles cannot be read.
-	chain, err := teamChain(currentOSUser(), paired)
-	if err != nil {
-		log.Print("webconsole: could not read who reports to whom: ", err)
 	}
 	if paired {
 		live, ok := s.livePhoneDevice(r, false, false)

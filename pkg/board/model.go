@@ -11,6 +11,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/resources"
+	"github.com/qiangli/yoke/pkg/team"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 	"github.com/qiangli/yoke/pkg/weave"
 )
@@ -73,6 +74,7 @@ type Row struct {
 	State       string `json:"state"`
 	Tool        string `json:"tool,omitempty"`
 	Band        int    `json:"band,omitempty"`
+	LevelText   string `json:"level_text,omitempty"` // with ~ for an estimate
 	Model       string `json:"model,omitempty"`
 	Label       string `json:"label"`
 	Points      int    `json:"points,omitempty"`
@@ -124,6 +126,7 @@ type Card struct {
 	State       string `json:"state"`
 	Tool        string `json:"tool,omitempty"`
 	Band        int    `json:"band,omitempty"`
+	LevelText   string `json:"level_text,omitempty"` // with ~ for an estimate
 	Model       string `json:"model,omitempty"`
 	Elapsed     int64  `json:"elapsed_seconds,omitempty"`
 	ETA         int64  `json:"eta_seconds,omitempty"`
@@ -233,14 +236,15 @@ type LinkRef struct {
 }
 
 type Sprint struct {
-	ManagerLabel string `json:"manager_label,omitempty"`
-	UUID         string `json:"uuid,omitempty"`
-	ID           int64  `json:"id"`
-	Title        string `json:"title"`
-	Epic         string `json:"epic,omitempty"`
-	Column       string `json:"column"`
-	Continuity   string `json:"continuity,omitempty"`
-	Conductor    string `json:"conductor,omitempty"`
+	ManagerLabel string      `json:"manager_label,omitempty"`
+	ManagerBadge *team.Badge `json:"manager_badge,omitempty"`
+	UUID         string      `json:"uuid,omitempty"`
+	ID           int64       `json:"id"`
+	Title        string      `json:"title"`
+	Epic         string      `json:"epic,omitempty"`
+	Column       string      `json:"column"`
+	Continuity   string      `json:"continuity,omitempty"`
+	Conductor    string      `json:"conductor,omitempty"`
 	// Manager is the durable project-manager identity. Conductor is the live
 	// lease holder; during a pause the manager remains the right 1:1 chat even
 	// though no process currently holds the lease.
@@ -304,6 +308,7 @@ type Run struct {
 	Agent      string    `json:"agent,omitempty"`
 	Model      string    `json:"model,omitempty"`
 	Band       int       `json:"band,omitempty"`
+	LevelText  string    `json:"level_text,omitempty"` // with ~ for an estimate
 	StartedAt  time.Time `json:"started_at,omitempty,omitzero"`
 	MaxRuntime int64     `json:"max_runtime_seconds,omitempty"`
 	FinishedAt time.Time `json:"finished_at,omitempty,omitzero"`
@@ -369,6 +374,8 @@ type PanelView struct {
 	Collapsed string     `json:"collapsed"`
 	Columns   []string   `json:"columns,omitempty"`
 	Rows      [][]string `json:"rows,omitempty"`
+	// Badges say who the agent of each row is, in the order of Rows.
+	Badges []*team.Badge `json:"badges,omitempty"`
 }
 
 type Registry struct{ panels []Panel }
@@ -506,12 +513,12 @@ func (b *Board) finalize(now time.Time) {
 				eta = estimate - elapsed
 			}
 		}
-		c := Card{Layer: "run", ID: itoa(r.ID), Label: r.Label, State: r.State, Tool: r.Tool, Band: r.Band, Model: r.Model, Elapsed: elapsed, ETA: eta, Scope: r.Repo, Salvageable: r.Salvageable, Unmerged: r.UnmergedCommits, AgeSeconds: r.AgeSeconds, Stale: r.Stale}
+		c := Card{Layer: "run", ID: itoa(r.ID), Label: r.Label, State: r.State, Tool: r.Tool, Band: r.Band, LevelText: r.LevelText, Model: r.Model, Elapsed: elapsed, ETA: eta, Scope: r.Repo, Salvageable: r.Salvageable, Unmerged: r.UnmergedCommits, AgeSeconds: r.AgeSeconds, Stale: r.Stale}
 		dur := int64(0)
 		if !r.StartedAt.IsZero() && !r.FinishedAt.IsZero() && r.FinishedAt.After(r.StartedAt) {
 			dur = int64(r.FinishedAt.Sub(r.StartedAt).Seconds())
 		}
-		b.Rows = append(b.Rows, Row{Source: "run", Repo: r.Repo, ID: itoa(r.ID), State: r.State, Tool: r.Tool, Band: r.Band, Model: r.Model, Label: r.Label, Points: r.Points, ElapsedSecs: elapsed, DurSecs: dur, SprintID: r.SprintID, Salvageable: r.Salvageable, Unmerged: r.UnmergedCommits, AgeSeconds: r.AgeSeconds, Stale: r.Stale})
+		b.Rows = append(b.Rows, Row{Source: "run", Repo: r.Repo, ID: itoa(r.ID), State: r.State, Tool: r.Tool, Band: r.Band, LevelText: r.LevelText, Model: r.Model, Label: r.Label, Points: r.Points, ElapsedSecs: elapsed, DurSecs: dur, SprintID: r.SprintID, Salvageable: r.Salvageable, Unmerged: r.UnmergedCommits, AgeSeconds: r.AgeSeconds, Stale: r.Stale})
 		lane := runLane(r.State)
 		if r.State == "submitted" || r.Salvageable || r.Stale {
 			lane = "needs-steward"

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,10 +37,12 @@ type TodaySeat struct {
 	Live       bool   `json:"live"`
 	Nick       string `json:"nick,omitempty"`
 	Label      string `json:"label,omitempty"`
-	AgentKey   string `json:"agent_key,omitempty"`
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Task       string `json:"task"`
+	// Badge says who this is: its role and what to expect of its level.
+	Badge    *team.Badge `json:"badge,omitempty"`
+	AgentKey string      `json:"agent_key,omitempty"`
+	ID       string      `json:"id"`
+	Name     string      `json:"name"`
+	Task     string      `json:"task"`
 	// Active says that the seat's terminal is still being written to, so an
 	// answer that is not here yet is on its way, not lost.
 	Active   bool `json:"active,omitempty"`
@@ -66,6 +69,7 @@ func (s TodaySeat) activeAt(now time.Time) bool {
 var todayCards = room.PeekMembers
 var todayLocalOwner = room.LocalOwner
 var todaySteer = chat.SteerAsPerson
+var todaySteward, todayHostRoles = team.StewardSession, team.HostRoles
 
 func TodaySeats() ([]TodaySeat, error) {
 	holder, name := team.CurrentAssistant()
@@ -502,6 +506,52 @@ func appendTodayUpdate(dm relayDM, s TodaySeat, events []relayDMEvent, text stri
 	return AppendEvent(dm.room.ID, Event{Kind: "agent-mail", Speaker: s.Name, Text: text, TS: now, Today: ref})
 }
 
+// todaySeatRoles tells the roles of whoever has a seat, from the seats alone:
+// the chat asks every few seconds and the whole chain of command is slow to
+// read. A window is its own session, so it has the steward's role only when it
+// is that session, and never the role a namesake holds elsewhere.
+func todaySeatRoles(seats []TodaySeat, assistant string) func(TodaySeat) []string {
+	cards, _ := todayCards()
+	steward, _ := todaySteward(cards)
+	host := todayHostRoles(time.Now())
+	deputy := func(s TodaySeat) bool { return slices.Contains(host(s.instance, s.card.ID, s.card.Instance), "deputy") }
+	kinds := map[string][]string{}
+	for _, s := range seats {
+		name, kind := s.Name, ""
+		switch {
+		case s.ID == "assistant":
+			name, kind = assistant, "assistant"
+		case strings.HasPrefix(s.ID, "manager:"):
+			kind = "manager"
+		case strings.HasPrefix(s.ID, "member:"):
+			kind = "worker"
+		}
+		if name == "" || kind == "" {
+			continue
+		}
+		kinds[name] = append(kinds[name], kind)
+		if steward.ID != "" && s.card.ID == steward.ID {
+			kinds[name] = append(kinds[name], "steward")
+		}
+		if deputy(s) {
+			kinds[name] = append(kinds[name], "deputy")
+		}
+	}
+	return func(s TodaySeat) []string {
+		switch {
+		case s.ID == "assistant":
+			return kinds[assistant]
+		case !strings.HasPrefix(s.ID, "session:"):
+			return kinds[s.Name]
+		case steward.ID != "" && s.card.ID == steward.ID:
+			return []string{"steward"}
+		case deputy(s):
+			return []string{"deputy"}
+		}
+		return []string{"worker"}
+	}
+}
+
 // TodayView is the shared, display-safe projection. Console capabilities are
 // added by the local handler only after checking the browser session.
 func TodayView(human string) (map[string]any, error) {
@@ -517,6 +567,7 @@ func TodayView(human string) (map[string]any, error) {
 	labels := fleet.Labels()
 	cat := fleet.New()
 	roles := map[string]TodaySeat{}
+	kinds := todaySeatRoles(seats, holder)
 	for i := range seats {
 		seat := &seats[i]
 		seat.Active = seat.activeAt(time.Now())
@@ -531,11 +582,13 @@ func TodayView(human string) (map[string]any, error) {
 			name = holder
 		}
 		if seat.SessionKey != "" && seat.ID != "assistant" {
-			label := windowLabel(cat, *seat)
+			label := windowLabel(cat, labels, *seat)
 			seat.Nick, seat.Label = label.Nick, label.Text()
+			seat.Badge = team.NewBadge(label, kinds(*seat)...)
 		} else if name != "" && seat.Nick == "" {
 			label := labels(name)
 			seat.Nick, seat.Label = label.Nick, label.Text()
+			seat.Badge = team.NewBadge(label, kinds(*seat)...)
 		}
 	}
 	out := make([]map[string]any, 0, len(msgs))

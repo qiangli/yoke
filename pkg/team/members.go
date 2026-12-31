@@ -43,6 +43,8 @@ type Member struct {
 	Task         string         `json:"task,omitempty"`
 	Since        time.Time      `json:"since,omitzero"`
 	Turn         *room.TurnStop `json:"turn,omitempty"`
+	Badge        *Badge         `json:"badge,omitempty"`
+	display      fleet.AgentLabel
 }
 
 // PeekMembers returns the pool and session inventory without loading the
@@ -128,8 +130,8 @@ func members(g graph) ([]Member, error) {
 		m := Member{Name: name, State: "idle", Bench: slices.Contains(bench, name), Seats: []string{}}
 		if a, ok := cat.Agent(name); ok {
 			m.ID, m.Name, m.Nick, m.Tool, m.Model = a.ID, a.Name, a.NickName(), a.Tool, a.Model
-			display := label(a.Name)
-			m.Level, m.Label = display.Level, display.Text()
+			m.display = label(a.Name)
+			m.Level, m.Label = m.display.Level, m.display.Text()
 			m.Bench = m.Bench || slices.Contains(bench, a.Name)
 		}
 		return m

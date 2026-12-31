@@ -111,7 +111,7 @@ func minimumPages(t *testing.T, width int64) {
 	useChat(t, ctx, chromedp.EmulateViewport(width, 844), network.SetCookie(sessionCookie, c.Value).WithURL(away+"/"),
 		chromedp.Navigate(away+"/"), at("/"), wait(`document.querySelector('#top-needs')?.innerText.includes('Order the seeds?')`), chromedp.Sleep(600*time.Millisecond), // the first readings redraw the tiles
 		navigatePhone(`.tile[data-app=team]`))
-	useChat(t, ctx, at("/team/"), seeChat("Yara"), phoneClick("#team-add-btn"), phoneClick("#team-picker [data-member=silas-tm] button"), phoneClick("#team-confirm-yes"),
+	useChat(t, ctx, at("/team/"), seeChat("Yara"), phoneClick("#team-add-btn"), phoneClick("#team-picker [data-member=silas-tm] .tm-btn"), phoneClick("#team-confirm-yes"),
 		wait(`[...document.querySelectorAll('.tm-card')].some(c=>c.querySelector('.tm-actions')&&c.innerText.includes('Silas'))`))
 	// The chat, by its icon: Silas gets work on the Orchard sprint.
 	useChat(t, ctx, navigatePhone("#chat-btn"))
