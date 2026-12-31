@@ -247,41 +247,52 @@ func (c Client) http() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
-func (c Client) do(ctx context.Context, method, path string, body any, out any) error {
+// send performs one authenticated request and returns the raw response body,
+// capped like every response of this client. accept is the Accept header to
+// send: "application/json", or "text/csv, application/json" for CSV exports.
+func (c Client) send(ctx context.Context, method, path string, body any, accept string) ([]byte, error) {
 	if strings.TrimSpace(c.BaseURL) == "" {
-		return errors.New("usage ledger: no cloudbox base URL")
+		return nil, errors.New("usage ledger: no cloudbox base URL")
 	}
 	if strings.TrimSpace(c.Token) == "" {
-		return errors.New("usage ledger: no account token (BASHY_FLEET_TOKEN)")
+		return nil, errors.New("usage ledger: no account token (BASHY_FLEET_TOKEN)")
 	}
 	var rd io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rd = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.BaseURL, "/")+path, rd)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", accept)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.http().Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
-		return &APIError{Status: resp.StatusCode, Body: string(raw)}
+		return nil, &APIError{Status: resp.StatusCode, Body: string(raw)}
+	}
+	return raw, nil
+}
+
+func (c Client) do(ctx context.Context, method, path string, body any, out any) error {
+	raw, err := c.send(ctx, method, path, body, "application/json")
+	if err != nil {
+		return err
 	}
 	return json.Unmarshal(raw, out)
 }

@@ -3,6 +3,7 @@ package offer
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -15,6 +16,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// errLedgerNoBase and errLedgerNoToken mark the missing configuration; the
+// totals command matches them with errors.Is to reword the same fix.
+var (
+	errLedgerNoBase  = errors.New("offer ledger: no cloudbox base (set BASHY_CLOUDBOX_URL or pair this host)")
+	errLedgerNoToken = errors.New("offer ledger: no account token (set BASHY_FLEET_TOKEN)")
+)
+
 // ledgerClient resolves the cloudbox base and account token the same way as
 // other fleet clients: BASHY_CLOUDBOX_URL overrides fleet.PortalBase (the master: the ledger is not served by satellites),
 // and the token is BASHY_FLEET_TOKEN (else BASHY_API_KEY).
@@ -24,14 +32,14 @@ func ledgerClient() (usageledger.Client, error) {
 		base = strings.TrimSpace(fleet.PortalBase())
 	}
 	if base == "" {
-		return usageledger.Client{}, fmt.Errorf("offer ledger: no cloudbox base (set BASHY_CLOUDBOX_URL or pair this host)")
+		return usageledger.Client{}, errLedgerNoBase
 	}
 	token := strings.TrimSpace(os.Getenv("BASHY_FLEET_TOKEN"))
 	if token == "" {
 		token = strings.TrimSpace(os.Getenv("BASHY_API_KEY"))
 	}
 	if token == "" {
-		return usageledger.Client{}, fmt.Errorf("offer ledger: no account token (set BASHY_FLEET_TOKEN)")
+		return usageledger.Client{}, errLedgerNoToken
 	}
 	return usageledger.Client{BaseURL: strings.TrimRight(base, "/"), Token: token}, nil
 }
@@ -105,6 +113,7 @@ func newLedgerCmd() *cobra.Command {
 	c.Flags().StringVar(&untilS, "until", "", "end of window (RFC3339 or YYYY-MM-DD)")
 	c.Flags().StringVar(&side, "side", "", "side: caller for own caller-side rows")
 	c.Flags().BoolVar(&asJSON, "json", false, "print the dhnt-usage-ledger-v1 document unchanged")
+	c.AddCommand(newLedgerTotalsCmd())
 	return c
 }
 
