@@ -348,10 +348,13 @@ func VisibleDialogGate(rawTail string) GateVerdict {
 
 var formOptionRow = regexp.MustCompile(`^\s*(?:[❯›>➤]\s*)?(?:\d+[.)]|[-•])\s+\S`)
 
-// The cursor of a form stands on an option. Codex also puts "›" before every
-// message it was sent and "•" before its own words, so a cursor on plain text
-// next to such rows is an ordinary screen: it held all input for good.
-var formCursorRow = regexp.MustCompile(`^\s*[❯›➤]\s*(?:\d+[.)]|[-•])\s*\S`)
+var formCursorRow = regexp.MustCompile(`^\s*[❯›➤]\s*(\d+[.)]|[-•])?\s*\S`)
+
+// Codex and Claude put the same mark before every message they were sent, and
+// one of these before their own words and tool runs. A form is the last thing
+// on the screen, so such a row below the mark makes it a message in the talk.
+// Read as a form, it held all input for good.
+var agentWordsRow = regexp.MustCompile(`^\s*[•▸⏺✻]\s`)
 
 // looksLikeQuestionForm reports whether the screen shows an open
 // question form or menu a person is answering — a selection cursor over
@@ -362,14 +365,17 @@ var formCursorRow = regexp.MustCompile(`^\s*[❯›➤]\s*(?:\d+[.)]|[-•])\s*\
 // row, no option rows) is not a form.
 func looksLikeQuestionForm(tail string) bool {
 	screen := screenEnd(tail, trustDialogLines)
-	options, cursor := 0, false
+	options, cursor, bullets := 0, false, false
 	for _, row := range strings.Split(screen, "\n") {
 		text := ScreenText(row)
 		if formOptionRow.MatchString(text) {
 			options++
 		}
-		if formCursorRow.MatchString(text) && !isComposerReadyRow(strings.ToLower(text)) {
+		if m := formCursorRow.FindStringSubmatch(text); m != nil && !isComposerReadyRow(strings.ToLower(text)) {
 			cursor = true
+			bullets = m[1] == "•"
+		} else if cursor && !bullets && agentWordsRow.MatchString(text) {
+			cursor = false
 		}
 	}
 	return options >= 2 && cursor

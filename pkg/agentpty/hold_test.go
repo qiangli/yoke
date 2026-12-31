@@ -413,6 +413,15 @@ func TestLooksLikeQuestionForm(t *testing.T) {
 	if looksLikeQuestionForm("• I will look first.\r\n› Run the tests, then wait.\r\n• ok\r\n  Worked for 26s\r\n") {
 		t.Error("an idle codex screen read as a form: messages to it are held for good")
 	}
+	if looksLikeQuestionForm("› Do this:\r\n  - build\r\n  - test\r\n• ok\r\n  1. built\r\n  2. tested\r\n") {
+		t.Error("a message with a list, already answered, read as a form")
+	}
+	if !looksLikeQuestionForm("Theme\r\n❯ Dark\r\n  - Light\r\n  - System\r\n") {
+		t.Error("the cursor on a plain first choice not read as a form: an Enter would choose it")
+	}
+	if !looksLikeQuestionForm("• I need to know:\r\n› 1. Yes\r\n  2. No\r\n") {
+		t.Error("a form below the agent's own words not read as a form")
+	}
 	if !looksLikeQuestionForm("Pick a theme:\r\n❯ - dark\r\n  - light\r\n") {
 		t.Error("a list with the cursor on an option not read as a form")
 	}
