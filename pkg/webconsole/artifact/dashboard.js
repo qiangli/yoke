@@ -103,7 +103,8 @@
   // The one part every page draws. All words come from the record
   // (pkg/team/badge.go); here are only the marks.
   const ROLE_MARKS = {
-    assistant: "M4 5h16v11H10l-4 4v-4H4zM8 9h8M8 12h5",
+    // The two short strokes render as dots with round line caps.
+    assistant: "M3 5h18v14H3zM9 12h.01M15 12h.01",
     steward: "M3 11 12 4l9 7M6 10v10h12V10M12 13v3",
     manager: "M6 21V4M6 5h12l-3 4 3 4H6",
     worker: "M15.500 4a5 5 0 0 0-5.100 6.900L4 17.300V20h2.700l6.400-6.400A5 5 0 0 0 20 8.500l-3 2.500-4-4z",
