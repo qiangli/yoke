@@ -501,6 +501,7 @@
       for (const o of ranked) {
         const b = el("button", "btn opt" + (mark(o) ? " rec" : ""));
         b.type = "button";
+        if (n.steward_relay) b.disabled = true;
         b.append(...optionParts(o).flatMap((p, i) => (i ? [document.createTextNode(" "), p] : [p])));
         b.addEventListener("click", () => send("allow", o.id, b));
         acts.append(b);
@@ -510,6 +511,7 @@
         // each says so.
         const yes = el("button", "btn rec", n.kind === "info" ? "Acknowledge" : "Allow");
         yes.type = "button";
+        if (n.steward_relay) yes.disabled = true;
         yes.addEventListener("click", () => send("allow", "", yes));
         const plain = el("div", "plain");
         plain.append(yes, document.createTextNode(" "),
@@ -520,7 +522,7 @@
       // its own line and says what it does. In plain mode, omit "Decline all"
       // when a plain no/deny option is already among the choices.
       const hasPlainNo = opts.some((o) => /^(deny|no)$/i.test(o.id || "") || /^(deny|no|decline)\b/i.test(o.name || ""));
-      if (!(plain && hasPlainNo)) {
+      if (!(plain && hasPlainNo) || n.steward_relay) {
         const decline = el("div", "decline");
         const no = el("button", "btn", opts.length ? "Decline all" : "Deny");
         no.type = "button";

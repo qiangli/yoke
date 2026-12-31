@@ -2,10 +2,14 @@ package webconsole
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +18,7 @@ import (
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/steward"
+	"github.com/qiangli/yoke/pkg/websession"
 )
 
 type answerHost struct {
@@ -55,7 +60,7 @@ func TestStewardNeedConditionalAnswer(t *testing.T) {
 			auth := steward.Authority{Vacant: true, Epoch: 3}
 			q := stewardQuestion{Type: "steward-start-v1", Member: "agent-a", Binding: "agent:a", Action: "claim the vacant steward seat", Authority: auth}
 			b, _ := json.Marshal(q)
-			title := fmt.Sprintf("Allow %s (%s) to %s at epoch %d? Answer this on the page or your phone.", q.Member, q.Binding, q.Action, q.Authority.Epoch)
+			title := fmt.Sprintf("Allow %s (%s) to %s at epoch %d? Answer this on this computer's page or a paired phone on the same network, not through dhnt.io.", q.Member, q.Binding, q.Action, q.Authority.Epoch)
 			ttl := time.Duration(0)
 			if tc.name == "expired" {
 				ttl = time.Nanosecond
@@ -126,7 +131,7 @@ func TestStewardPhoneIntegration(t *testing.T) {
 			auth := steward.Authority{Vacant: true, Epoch: 3}
 			q := stewardQuestion{Type: "steward-start-v1", Member: "agent-a", Binding: "agent:a", Action: "claim the vacant steward seat", Authority: auth}
 			b, _ := json.Marshal(q)
-			title := fmt.Sprintf("Allow %s (%s) to %s at epoch %d? Answer this on the page or your phone.", q.Member, q.Binding, q.Action, q.Authority.Epoch)
+			title := fmt.Sprintf("Allow %s (%s) to %s at epoch %d? Answer this on this computer's page or a paired phone on the same network, not through dhnt.io.", q.Member, q.Binding, q.Action, q.Authority.Epoch)
 			req := raiseNeed(t, ask.NeedSpec{Kind: ask.NeedApproval, At: "owner", Title: title, Key: "steward-start:" + string(b), Refs: []string{string(b)}, Options: []ask.ApprovalOption{{ID: "allow", Name: "Yes"}, {ID: "deny", Name: "No"}}})
 			host := &answerHost{status: meet.StewardStatus{Authority: &auth, Bindings: map[string]string{q.Member: q.Binding}}}
 			old := meet.StewardHost
@@ -176,5 +181,47 @@ func TestStewardPhoneIntegration(t *testing.T) {
 				t.Fatalf("unexpected call %+v", host.calls)
 			}
 		})
+	}
+}
+
+func TestStewardOldSessionReSignIn(t *testing.T) {
+	isolateNeedsStore(t)
+	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("USER", currentOSUser())
+	q := stewardQuestion{Type: "steward-start-v1", Member: "agent-a", Binding: "agent:a", Action: "claim the vacant steward seat", Authority: steward.Authority{Vacant: true, Epoch: 3}}
+	b, _ := json.Marshal(q)
+	title := fmt.Sprintf("Allow %s (%s) to %s at epoch %d? Answer this on this computer's page or a paired phone on the same network, not through dhnt.io.", q.Member, q.Binding, q.Action, q.Authority.Epoch)
+	req := raiseNeed(t, ask.NeedSpec{Kind: ask.NeedApproval, At: "owner", Title: title, Key: "steward-start:" + string(b), Refs: []string{string(b)}})
+	s := stewardDashboardServer(t.Context())
+	secret := []byte("test legacy session secret")
+	s.sessions = websession.NewStore(time.Hour, secret)
+	user := currentOSUser()
+	exp := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(user + "|" + exp))
+	value := "v1|" + base64.RawURLEncoding.EncodeToString([]byte(user)) + "|" + exp + "|" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if _, ok := s.sessions.Validate(value); !ok {
+		t.Fatal("legacy session invalid")
+	}
+	if _, ok := s.sessions.AuditID(value); ok {
+		t.Fatal("legacy session has audit id")
+	}
+	w := postAnswer(s.stewardHandler(), req.ID, `{"verdict":"allow"}`, &http.Cookie{Name: sessionCookie, Value: value})
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Sign in again on this page, then answer once more") || !strings.Contains(w.Body.String(), "not through dhnt.io") {
+		t.Fatalf("legacy answer %d: %s", w.Code, w.Body.String())
+	}
+	if _, ok := ask.LoadDecision(req.ID); ok {
+		t.Fatal("legacy answer settled")
+	}
+	fresh, err := s.sessions.Mint(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: fresh})
+	r.Header.Set("X-Forwarded-Prefix", "/relay")
+	_, err = s.stewardAnswer(r, req, user)
+	if err == nil || !strings.Contains(err.Error(), "same network") || !strings.Contains(err.Error(), "not through dhnt.io") {
+		t.Fatalf("relay refusal: %v", err)
 	}
 }

@@ -153,28 +153,30 @@ type needSource struct {
 // report — a request that needs no decision — is marked as one, and only when
 // a clear-all may answer it. It never carries the requester's argv or cwd.
 type needView struct {
-	ID         string               `json:"id"`
-	Short      string               `json:"short"`
-	Kind       string               `json:"kind"`
-	Title      string               `json:"title"`
-	State      string               `json:"state"`
-	Urgency    string               `json:"urgency"`
-	Options    []ask.ApprovalOption `json:"options,omitempty"`
-	Recommend  string               `json:"recommend,omitempty"`
-	Default    string               `json:"default,omitempty"`
-	Precedent  string               `json:"precedent,omitempty"`
-	Fields     []ask.FieldValue     `json:"fields,omitempty"`
-	Effects    []string             `json:"effects,omitempty"`
-	Refs       []string             `json:"refs,omitempty"`
-	Risk       []string             `json:"risk,omitempty"`
-	Sprint     string               `json:"sprint,omitempty"`
-	From       string               `json:"from,omitempty"`
-	FromLabel  string               `json:"from_label,omitempty"`
-	Human      string               `json:"human"`
-	Report     bool                 `json:"report,omitempty"`
-	Created    time.Time            `json:"created"`
-	Deadline   time.Time            `json:"deadline,omitzero"`
-	AgeSeconds int                  `json:"age_seconds"`
+	ID              string               `json:"id"`
+	StewardQuestion bool                 `json:"steward_question,omitempty"`
+	StewardRelay    bool                 `json:"steward_relay,omitempty"`
+	Short           string               `json:"short"`
+	Kind            string               `json:"kind"`
+	Title           string               `json:"title"`
+	State           string               `json:"state"`
+	Urgency         string               `json:"urgency"`
+	Options         []ask.ApprovalOption `json:"options,omitempty"`
+	Recommend       string               `json:"recommend,omitempty"`
+	Default         string               `json:"default,omitempty"`
+	Precedent       string               `json:"precedent,omitempty"`
+	Fields          []ask.FieldValue     `json:"fields,omitempty"`
+	Effects         []string             `json:"effects,omitempty"`
+	Refs            []string             `json:"refs,omitempty"`
+	Risk            []string             `json:"risk,omitempty"`
+	Sprint          string               `json:"sprint,omitempty"`
+	From            string               `json:"from,omitempty"`
+	FromLabel       string               `json:"from_label,omitempty"`
+	Human           string               `json:"human"`
+	Report          bool                 `json:"report,omitempty"`
+	Created         time.Time            `json:"created"`
+	Deadline        time.Time            `json:"deadline,omitzero"`
+	AgeSeconds      int                  `json:"age_seconds"`
 	// A terminal wait (today_waits.go) rides this same view: WaitKind names
 	// its shape, SessionKey addresses its terminal. Empty for an ordinary request.
 	WaitKind   string `json:"wait_kind,omitempty"`
@@ -214,7 +216,7 @@ func needsForBoard(now time.Time) []needView {
 			need.Occupants[seat] = labels(name).Text()
 		}
 		out = append(out, needView{
-			ID: r.ID, Short: short, Kind: n.Kind, Title: n.Title,
+			ID: r.ID, Short: short, Kind: n.Kind, Title: n.Title, StewardQuestion: strings.HasPrefix(n.Key, "steward-start:"),
 			State: ask.NeedState(r, now), Urgency: n.Urgency,
 			Options: r.Approval.Options, Recommend: n.Recommend, Default: n.Default, Precedent: n.Precedent, Fields: n.Fields,
 			Effects: r.Approval.Effects,
@@ -319,7 +321,7 @@ func (s *server) stewardAnswer(r *http.Request, req ask.Request, human string) (
 		}
 		action = fmt.Sprintf("replace the current steward incumbent %s", holder)
 	}
-	title := fmt.Sprintf("Allow %s (%s) to %s at epoch %d? Answer this on the page or your phone.", q.Member, q.Binding, action, q.Authority.Epoch)
+	title := fmt.Sprintf("Allow %s (%s) to %s at epoch %d? Answer this on this computer's page or a paired phone on the same network, not through dhnt.io.", q.Member, q.Binding, action, q.Authority.Epoch)
 	if q.Action != action || n.Title != title || n.Kind != ask.NeedApproval || n.Human == "" {
 		return meet.StewardConditionalChange{}, errors.New("steward question changed; ask again")
 	}
@@ -333,8 +335,14 @@ func (s *server) stewardAnswer(r *http.Request, req ask.Request, human string) (
 			}
 		}
 	}
-	if origin == "" || coopauth.ArrivedViaCloud(r) {
-		return meet.StewardConditionalChange{}, errors.New("answer this steward question on the host page or paired phone")
+	if coopauth.ArrivedViaCloud(r) {
+		return meet.StewardConditionalChange{}, errors.New("answer this steward question on this computer's page or a paired phone on the same network, not through dhnt.io")
+	}
+	if origin == "" {
+		if _, via := s.userOf(r); via == "session" {
+			return meet.StewardConditionalChange{}, errors.New("Sign in again on this page, then answer once more. Answer on this computer's page or a paired phone on the same network, not through dhnt.io")
+		}
+		return meet.StewardConditionalChange{}, errors.New("answer this steward question on this computer's page or a paired phone on the same network, not through dhnt.io")
 	}
 	if !req.Pending(time.Now()) {
 		return meet.StewardConditionalChange{}, errors.New("steward question expired; ask again")
