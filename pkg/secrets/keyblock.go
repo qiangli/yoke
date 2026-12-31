@@ -12,8 +12,11 @@ import "bytes"
 // message puts in front of it.
 //
 // What else has that form is masked too, and named honestly: the body of a
-// public certificate, and a picture or archive written out in base64. What
-// stays readable: one long line (a checksum in a lock file, a key in
+// public certificate, and a picture or archive written out in base64. For
+// that reason a place whose text stays at the machine (shell output, a log,
+// a note) says so with SetLocal and keeps lines without a header; every
+// other caller, and so every answer that leaves the machine, masks them.
+// What stays readable under the rule: one long line (a checksum in a lock file, a key in
 // authorized_keys form), lines of digits and one case of letters (a list of
 // hashes in hex), and lines that each end in "=" (a list of digests).
 

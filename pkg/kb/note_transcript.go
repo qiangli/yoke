@@ -98,5 +98,6 @@ func maskDistilled(s string) string {
 	s = redact.FromHost().String(s)
 	r := secrets.NewRedactor()
 	_ = r.SetShapeMode(secrets.ShapeMask)
+	r.SetLocal(true) // a note at the machine
 	return string(r.Redact([]byte(s)))
 }

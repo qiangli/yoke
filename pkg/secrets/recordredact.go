@@ -10,7 +10,9 @@ import (
 // writer for arbitrary child output. It neither buffers nor closes dst, so a
 // process can protect its inherited log descriptor without a parent pipe.
 func NewHostRecordWriter(dst io.Writer) io.Writer {
-	return &hostRecordWriter{dst: dst, redactor: EnvValueRedactor(os.Environ())}
+	r := EnvValueRedactor(os.Environ())
+	r.SetLocal(true) // a log at the machine
+	return &hostRecordWriter{dst: dst, redactor: r}
 }
 
 type hostRecordWriter struct {
