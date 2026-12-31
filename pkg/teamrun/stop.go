@@ -428,7 +428,7 @@ func (s State) Back() []Agent {
 func CameBack(a Agent, how string) error {
 	_, err := Update(func(s *State) error {
 		a.Back = how
-		for i := range s.Agents {
+		for i := len(s.Agents) - 1; i >= 0; i-- { // the newest entry: an older one was replaced by it
 			if s.Agents[i].same(a) {
 				s.Agents[i] = a
 				return nil

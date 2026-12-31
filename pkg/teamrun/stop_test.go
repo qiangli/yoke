@@ -307,8 +307,15 @@ func TestLateArrivalComesBackOnce(t *testing.T) {
 	}
 	c.late = []Agent{{ID: "x2", Name: "x", Kind: "foreman", Rank: Manager, PID: 7}}
 	st, err := c.run(t, Options{})
-	if back := st.Back(); err != nil || len(back) != 1 || back[0].PID != 7 {
+	back := st.Back()
+	if err != nil || len(back) != 1 || back[0].PID != 7 {
 		t.Fatalf("%+v %v", back, err)
+	}
+	if err := CameBack(back[0], ""); err != nil { // the start failed: still one to bring back
+		t.Fatal(err)
+	}
+	if st, err = Load(); err != nil || len(st.Back()) != 1 {
+		t.Fatalf("%+v %v", st.Back(), err)
 	}
 }
 
