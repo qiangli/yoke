@@ -146,9 +146,13 @@ func (b Badge) As(kind string) *Badge {
 	return &b
 }
 
-// Text is the badge in a terminal: [steward]    L4~  ^^^^. It needs no colour.
+// Text is the badge in a terminal: [steward]    L4~  [★]. It needs no colour. The
+// marks are | || ||| and then [★] [★★], so nobody counts past three.
 func (b Badge) Text() string {
-	role, level := "", "-"
+	role, level, marks := "", "-", strings.Repeat("|", b.Level)
+	if b.Level > 3 {
+		marks = "[" + strings.Repeat("★", b.Level-3) + "]"
+	}
 	if b.Role != "" {
 		role = "[" + b.Role + "]"
 	}
@@ -158,7 +162,7 @@ func (b Badge) Text() string {
 			level += "~"
 		}
 	}
-	return fmt.Sprintf("%-11s  %-3s  %-5s", role, level, strings.Repeat("^", b.Level))
+	return fmt.Sprintf("%-11s  %-3s  %-5s", role, level, marks)
 }
 
 // kindsOf are the roles the chain gives a member.

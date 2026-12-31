@@ -47,7 +47,7 @@
     .agent-badge > span { display:inline-flex; align-items:center; gap:.3rem; }
     .agent-badge svg { flex:none; width:1.15rem; height:1.15rem; }
     .agent-badge .ab-role { color:var(--ab); }
-    .agent-badge .ab-level svg { width:.95rem; height:1.25rem; }
+    .agent-badge .ab-level svg { height:1.2em; } .agent-badge .ab-level path { fill:currentColor; fill-rule:evenodd; }
     .agent-badge .ab-how { font-size:.72rem; font-weight:400; color:var(--muted-foreground); }
     #agent-card { position:fixed; inset:auto; z-index:50; box-sizing:border-box; margin:0; width:min(22rem,calc(100vw - 16px)); padding:.8rem .9rem; border:1px solid var(--border); border-radius:.8rem; color:var(--foreground); background:var(--card); box-shadow:0 8px 30px #0003; font-size:.88rem; line-height:1.45; overflow-wrap:anywhere; }
     #agent-card dl { display:grid; grid-template-columns:auto 1fr; gap:.25rem .8rem; margin:.5rem 0 0; }
@@ -132,9 +132,15 @@
     }
     const level = el("span", "ab-level");
     if (b.level) {
-      let path = "";
-      for (let i = 0; i < b.level; i++) path += "M3 " + (16.5 + b.level * 3 - i * 6) + "l10-5 10 5";
-      level.append(drawing(path, "0 0 26 34", b.how === "measured" ? 3.8 : 1.8), el("span", "", b.level_text), el("span", "ab-how", b.how));
+      // One to three bars, then stars cut out of a plate, like a shoulder board:
+      // nobody counts past three, and no loose star looks like a favourite.
+      const stars = b.level > 3, count = stars ? b.level - 3 : b.level, step = stars ? 18 : 9;
+      const wide = count * step + (stars ? 6 : 0);
+      let path = stars ? "M3 0h" + (wide - 6) + "a3 3 0 0 1 3 3v18a3 3 0 0 1-3 3h-" + (wide - 6) + "a3 3 0 0 1-3-3v-18a3 3 0 0 1 3-3z" : "";
+      for (let i = 0; i < count; i++) path += stars ? "M" + (12 + i * step) + " 4l2.3 5.3 5.7.5-4.3 3.9 1.3 5.6-5-3-5 3 1.3-5.6-4.3-3.9 5.7-.5z" : "M" + (2 + i * step) + " 3h5v18h-5z";
+      const mark = drawing(path, "0 0 " + wide + " 24", 0);
+      mark.style.width = wide / 24 * 1.2 + "em";
+      level.append(mark, el("span", "", b.level_text), el("span", "ab-how", b.how));
     } else level.append(el("span", "", "–"), el("span", "ab-how", b.level_word));
     n.append(level);
     if (still) {

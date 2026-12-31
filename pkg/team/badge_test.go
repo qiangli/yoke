@@ -21,12 +21,12 @@ func TestBadgeLevels(t *testing.T) {
 		level                      int
 		source, how, text, inATerm string
 	}{
-		{5, "", "estimate", "L5", "L5~  ^^^^^"},
-		{4, fleet.BandDeclared, "estimate", "L4", "L4~  ^^^^"},
-		{3, fleet.BandOperator, "estimate", "L3", "L3~  ^^^"},
-		{2, fleet.BandMeasured, "measured", "L2", "L2   ^^"},
-		{1, fleet.BandDerived, "measured", "L1", "L1   ^"},
-		{4, fleet.BandCascade, "with help", "X4", "X4   ^^^^"},
+		{5, "", "estimate", "L5", "L5~  [★★]"},
+		{4, fleet.BandDeclared, "estimate", "L4", "L4~  [★]"},
+		{3, fleet.BandOperator, "estimate", "L3", "L3~  |||"},
+		{2, fleet.BandMeasured, "measured", "L2", "L2   ||"},
+		{1, fleet.BandDerived, "measured", "L1", "L1   |"},
+		{4, fleet.BandCascade, "with help", "X4", "X4   [★]"},
 		{0, "", "", "–", "-"},
 		{9, "", "", "–", "-"},
 	} {

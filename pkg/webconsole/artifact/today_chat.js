@@ -78,7 +78,7 @@
   #today-chat-slot {container-type:inline-size}
   #today-chat-card #today-chat-to .agent-badge {border:1px solid var(--border);padding:4px 10px;border-radius:10px;font-size:13px;font-weight:600;min-height:38px;align-self:center}
   .tc-label > .agent-badge {display:flex;margin-top:3px}
-  @container (max-width:560px){#today-chat-to :is(.ab-word,.agent-badge:not([data-how=unknown]) .ab-how){display:none} #today-chat-to [data-how=estimate] .ab-level span:not(.ab-how)::after{content:'~'}}
+  @container (max-width:560px){#today-chat-to :is(.ab-word,.agent-badge:not([data-how=unknown]) .ab-how){display:none} #today-chat-to [data-how=estimate] .ab-level span:not(.ab-how)::after{content:'~'} #today-chat-to .ab-level svg{font-size:.8em} #today-chat-to .agent-badge{column-gap:.35rem}}
   @container (max-width:410px){.tc-label > span:not(.agent-badge){display:block}.tc-state{margin:0}}
   #today-chat-card #today-chat-agent:hover{background:var(--muted)}
   #today-chat-card #today-chat-send {white-space:normal;max-width:42%}

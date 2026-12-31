@@ -84,9 +84,9 @@ func TestAgentBadgeOnTeamPage(t *testing.T) {
 			next.ServeHTTP(w, r)
 		})
 	})
-	const read = `[...document.querySelectorAll(%q)].filter(n => n.offsetWidth).map(n => [n.dataset.role || '-', n.querySelector('.ab-level path')?.getAttribute('d').split('M').length - 1 || 0, n.dataset.how, n.innerText.replace(/\s+/g, ' ')].join('|')).join('\n')`
-	const wantChain = "assistant|5|estimate|L5 estimate\nsteward|0|unknown|– Level not known\nmanager|4|measured|L4 measured\nmanager|3|estimate|L3 estimate\nworker|2|estimate|L2 estimate"
-	const wantMembers = "assistant|5|estimate|Personal assistant L5 estimate\nmanager|4|measured|Sprint manager L4 measured\nmanager|3|estimate|Sprint manager L3 estimate\nworker|2|estimate|Worker L2 estimate\n-|1|estimate|L1 estimate\n-|4|with help|X4 with help"
+	const read = `[...document.querySelectorAll(%q)].filter(n => n.offsetWidth).map(n => [n.dataset.role || '-', (d => (d.includes('l') ? '★' + (d.split('M').length - 2) : d.split('M').length - 1))(n.querySelector('.ab-level path')?.getAttribute('d') || ''), n.dataset.how, n.innerText.replace(/\s+/g, ' ')].join('|')).join('\n')`
+	const wantChain = "assistant|★2|estimate|L5 estimate\nsteward|0|unknown|– Level not known\nmanager|★1|measured|L4 measured\nmanager|3|estimate|L3 estimate\nworker|2|estimate|L2 estimate"
+	const wantMembers = "assistant|★2|estimate|Personal assistant L5 estimate\nmanager|★1|measured|Sprint manager L4 measured\nmanager|3|estimate|Sprint manager L3 estimate\nworker|2|estimate|Worker L2 estimate\n-|1|estimate|L1 estimate\n-|★1|with help|X4 with help"
 	const card = `(() => { const c = document.querySelector('#agent-card'); if (!c || c.hidden) return ''; const r = c.getBoundingClientRect(); return (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight ? 'CUT OFF ' : '') + c.innerText.replace(/\s+/g, ' '); })()`
 	const overflow = `document.documentElement.scrollWidth > innerWidth`
 	badgeOf := func(role string) string { return `[data-role="` + role + `"] button.agent-badge` }
@@ -112,7 +112,7 @@ func TestAgentBadgeOnTeamPage(t *testing.T) {
 			); err != nil {
 				t.Fatal(name, err)
 			}
-			if inChain != wantChain || inMembers != wantMembers || inWork != wantMembers || choice != "-|4|with help|X4 with help" {
+			if inChain != wantChain || inMembers != wantMembers || inWork != wantMembers || choice != "-|★1|with help|X4 with help" {
 				t.Errorf("%s:\n chain\n%s\n members\n%s\n work\n%s\n choice %s", name, inChain, inMembers, inWork, choice)
 			}
 			if wide != [3]bool{} {
