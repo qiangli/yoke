@@ -329,11 +329,6 @@ func buildSetupProposal(g graph, cat *fleet.Catalog) (SetupRecord, error) {
 // MaxSetupBand bounds the fallback search for an advisory steward candidate.
 const MaxSetupBand = fleet.MaxBand
 
-// assignAssistantFn is AssignAssistant, as a package var so a test can force
-// the assistant step of ApplySetup/UndoSetup to fail without needing a real
-// bench change (which the plan_id staleness check would catch first).
-var assignAssistantFn = AssignAssistant
-
 // setupFleetCatalog resolves the fleet catalog a setup proposal consults.
 // Tests override it with an isolated catalog (fleet.WithRoot +
 // fleet.WithoutCloudOverlay + fleet.WithBaselineFS(fstest.MapFS{})) so a

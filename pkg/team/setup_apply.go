@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -37,28 +38,6 @@ func newSetupUndoID(now time.Time) string {
 	return fmt.Sprintf("setup-%s-%d", strconv.FormatInt(now.UnixNano(), 36), setupUndoSeq)
 }
 
-// currentSetupSnapshot reads supervisor/manager/builder and the assistant
-// holder without taking the write lock, for comparison and for the undo
-// record's before/after values. Each actual write still goes through
-// update(), which re-validates the live roster under its own lock, so a
-// stale read here cannot corrupt anything — it can only make ApplySetup
-// decide (wrongly, harmlessly) that a write is needed when it was already
-// done, which update() then turns into a no-op.
-func currentSetupSnapshot(path string) (map[string]Role, map[string]bool, string, error) {
-	r, err := load(path)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	roles := map[string]Role{}
-	existed := map[string]bool{}
-	for _, role := range setupRoleOrder {
-		if rl, ok := r.Roles[role]; ok {
-			roles[role], existed[role] = rl, true
-		}
-	}
-	return roles, existed, r.Assistant, nil
-}
-
 // proposalMatchesCurrent reports whether the proposal's seats are already
 // exactly the live state, so a repeated or identical apply does nothing.
 func proposalMatchesCurrent(rec SetupRecord, current map[string]Role, existed map[string]bool, assistant string) bool {
@@ -84,71 +63,48 @@ func proposalMatchesCurrent(rec SetupRecord, current map[string]Role, existed ma
 	return true
 }
 
-func setupRoleAssign(path string, actor caller, label, parent, holder string) error {
-	parentFlags := pflag.NewFlagSet(label, pflag.ContinueOnError)
-	parentFlags.String("reports-to", parent, "")
-	parentFlags.String("scope", "host", "")
-	_ = parentFlags.Set("reports-to", parent)
-	_ = parentFlags.Set("scope", "host")
-	cur, err := load(path)
+// setupSave is replaceable by tests to exercise failed commits.
+var setupSave = save
+
+func setupGraph(r roster, now time.Time) (graph, error) {
+	fixed, err := spine(now, r)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	verb := "add"
-	if _, ok := cur.Roles[label]; ok {
-		verb = "set"
-	}
-	change := mutation{verb: verb, role: Role{Label: label}, flags: parentFlags, actor: actor}
-	if _, err := update(path, func(r *roster, g graph) (mutation, error) {
-		return change.apply(r, g)
-	}); err != nil {
-		return err
-	}
-	if holder == "" {
-		return nil
-	}
-	cur, err = load(path)
-	if err != nil {
-		return err
-	}
-	if cur.Roles[label].Holder == holder {
-		return nil
-	}
-	assignFlags := pflag.NewFlagSet("assign", pflag.ContinueOnError)
-	assignFlags.String("to", holder, "")
-	_ = assignFlags.Set("to", holder)
-	achange := mutation{verb: "assign", role: Role{Label: label}, flags: assignFlags, actor: actor}
-	_, err = update(path, func(r *roster, g graph) (mutation, error) {
-		return achange.apply(r, g)
-	})
-	return err
+	return fixed.withCustom(r, now), nil
 }
 
-func appendSetupUndo(path string, rec SetupUndoRecord) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	lock, err := lockfile.Acquire(path+".lock", lockfile.Holder{Intent: "record team setup undo"})
+var setupMutation = func(r *roster, now time.Time, m mutation) error {
+	g, err := setupGraph(*r, now)
 	if err != nil {
 		return err
 	}
-	defer lock.Release()
-	r, err := load(path)
+	change, err := m.apply(r, g)
 	if err != nil {
 		return err
 	}
-	r.SetupUndo = append(r.SetupUndo, rec)
-	return save(path, r)
+	g, err = setupGraph(*r, now)
+	if err != nil {
+		return err
+	}
+	return g.validate(*r, change)
 }
 
-// ApplySetup applies the proposal recorded under planID: custom supervisor,
-// manager and builder roles under steward, and the assistant seat through
-// the existing team-assign-assistant path. It requires the exact plan a
-// person approved: a fresh proposal is recomputed first and refused if it no
-// longer matches (stale consent — the fleet or team graph moved since the
-// preview was shown). An identical apply does nothing. Steward is advice
-// only and is never written here. The caller must already be authorized to
-// write the team (see teamWriter).
+func setupFlags(parent, holder string) *pflag.FlagSet {
+	f := pflag.NewFlagSet("setup", pflag.ContinueOnError)
+	f.String("reports-to", "", "")
+	f.String("scope", "", "")
+	f.String("to", "", "")
+	if parent != "" {
+		_ = f.Set("reports-to", parent)
+		_ = f.Set("scope", "host")
+	}
+	if holder != "" {
+		_ = f.Set("to", holder)
+	}
+	return f
+}
+
 func ApplySetup(actor caller, planID string) (SetupRecord, error) {
 	if err := requireSetupPerson(actor); err != nil {
 		return SetupRecord{}, err
@@ -159,9 +115,23 @@ func ApplySetup(actor caller, planID string) (SetupRecord, error) {
 	}
 	path, err := storePath()
 	if err != nil {
-		return SetupRecord{}, refuse("bashy inspect", "locate the Bashy home: %v", err)
+		return SetupRecord{}, err
 	}
-	g, err := loadGraph(time.Now())
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return SetupRecord{}, err
+	}
+	lock, err := lockfile.Acquire(path+".lock", lockfile.Holder{Intent: "apply team setup"})
+	if err != nil {
+		return SetupRecord{}, err
+	}
+	defer lock.Release()
+	r, err := load(path)
+	if err != nil {
+		return SetupRecord{}, err
+	}
+	now := time.Now()
+	r.refresh(now)
+	g, err := setupGraph(r, now)
 	if err != nil {
 		return SetupRecord{}, err
 	}
@@ -172,93 +142,67 @@ func ApplySetup(actor caller, planID string) (SetupRecord, error) {
 	if rec.PlanID != planID {
 		return SetupRecord{}, refuse("bashy team setup", "plan %s is stale (current proposal is %s); re-run `bashy team setup` and approve the new preview", planID, rec.PlanID)
 	}
-	current, existed, assistant, err := currentSetupSnapshot(path)
-	if err != nil {
-		return SetupRecord{}, err
+	existed := map[string]bool{}
+	for k := range r.Roles {
+		existed[k] = true
 	}
-	if proposalMatchesCurrent(rec, current, existed, assistant) {
+	if proposalMatchesCurrent(rec, r.Roles, existed, r.Assistant) {
 		rec.Status = StatusUnchanged
 		return rec, nil
 	}
-
-	now := time.Now().UTC()
-	undo := SetupUndoRecord{ID: newSetupUndoID(now), At: now, Actor: actor.name, PlanID: planID, Existed: map[string]bool{}, Before: map[string]Role{}, After: map[string]Role{}}
-	var failures []error
+	undo := SetupUndoRecord{ID: newSetupUndoID(now), At: now.UTC(), Actor: actor.name, PlanID: planID, Existed: map[string]bool{}, Before: map[string]Role{}, After: map[string]Role{}}
 	for _, s := range rec.Seats {
-		if s.Role != "supervisor" && s.Role != "manager" && s.Role != "builder" {
-			continue
-		}
 		if s.Action != ActionApply {
 			continue
 		}
-		before, wasThere := current[s.Role], existed[s.Role]
-		if err := setupRoleAssign(path, actor, s.Role, setupParent[s.Role], s.Member); err != nil {
-			failures = append(failures, err)
-			break // preserve the chain's order: a later role's parent depends on this one
+		if s.Role == "assistant" {
+			if s.Member == r.Assistant {
+				continue
+			}
+			// Active temporary holds carry independent state; do not discard them.
+			if len(r.Holds) != 0 {
+				return SetupRecord{}, refuse("bashy team show", "assistant has an active hold")
+			}
+			undo.AssistantTouched, undo.AssistantBefore = true, r.Assistant
+			m := mutation{verb: "assign", role: Role{Label: "assistant"}, flags: setupFlags("", s.Member), actor: actor}
+			if err := setupMutation(&r, now, m); err != nil {
+				return SetupRecord{}, err
+			}
+			undo.AssistantAfter = r.Assistant
+			continue
 		}
+		if !isSetupManagedLabel(s.Role) {
+			continue
+		}
+		before, exists := r.Roles[s.Role]
 		undo.Touched = append(undo.Touched, s.Role)
-		undo.Existed[s.Role] = wasThere
-		if wasThere {
+		undo.Existed[s.Role] = exists
+		if exists {
 			undo.Before[s.Role] = before
 		}
-		if after, err := load(path); err == nil {
-			undo.After[s.Role] = after.Roles[s.Role]
+		verb := "add"
+		if exists {
+			verb = "set"
 		}
-	}
-	appliedAssistant := false
-	if len(failures) == 0 {
-		for _, s := range rec.Seats {
-			if s.Role == "assistant" && s.Action == ActionApply && s.Member != "" && s.Member != assistant {
-				// Record touched/before only on success: an attempt that
-				// fails changes nothing, so it must not look like a change
-				// UndoSetup later has to reconcile.
-				if _, err := assignAssistantFn(actor.name, s.Member); err != nil {
-					failures = append(failures, err)
-				} else {
-					undo.AssistantTouched = true
-					undo.AssistantBefore = assistant
-					undo.AssistantAfter = s.Member
-					appliedAssistant = true
-				}
-			}
+		m := mutation{verb: verb, role: Role{Label: s.Role}, flags: setupFlags(setupParent[s.Role], ""), actor: actor}
+		if err := setupMutation(&r, now, m); err != nil {
+			return SetupRecord{}, err
 		}
-	}
-
-	rec.Status = StatusApplied
-	if len(failures) > 0 {
-		rec.Status = StatusPartial
-	}
-	if len(undo.Touched) > 0 || appliedAssistant {
-		if err := appendSetupUndo(path, undo); err != nil {
-			failures = append(failures, err)
-		} else {
-			rec.UndoID = undo.ID
+		m = mutation{verb: "assign", role: Role{Label: s.Role}, flags: setupFlags("", s.Member), actor: actor}
+		if err := setupMutation(&r, now, m); err != nil {
+			return SetupRecord{}, err
 		}
+		undo.After[s.Role] = r.Roles[s.Role]
 	}
-	if len(failures) > 0 {
-		return rec, refuse("bashy team setup --undo "+rec.UndoID+" --apply", "team setup apply: %v", joinErrors(failures))
+	r.SetupUndo = append(r.SetupUndo, undo)
+	r.LastChange = &teamChange{Verb: "setup", Author: actor.name, Channel: actor.channel}
+	if err := setupSave(path, r); err != nil {
+		return SetupRecord{}, err
 	}
+	rec.Status, rec.UndoID = StatusApplied, undo.ID
 	return rec, nil
 }
 
-func joinErrors(errs []error) error {
-	if len(errs) == 1 {
-		return errs[0]
-	}
-	msgs := make([]string, len(errs))
-	for i, e := range errs {
-		msgs[i] = e.Error()
-	}
-	return fmt.Errorf("%s", strings.Join(msgs, "; "))
-}
-
-// --- undo --------------------------------------------------------------
-
-// UndoSetup restores the roles an ApplySetup touched, using the recorded
-// undo id. Only a role that is still exactly what that apply left (no
-// conflicting manual change, and — for a role ApplySetup created — no new
-// role added reporting to it since) is restored; the rest are reported as
-// skipped. The record is marked used once, so it cannot be replayed.
 func UndoSetup(actor caller, undoID string) (SetupRecord, error) {
 	if err := requireSetupPerson(actor); err != nil {
 		return SetupRecord{}, err
@@ -269,18 +213,18 @@ func UndoSetup(actor caller, undoID string) (SetupRecord, error) {
 	}
 	path, err := storePath()
 	if err != nil {
-		return SetupRecord{}, refuse("bashy inspect", "locate the Bashy home: %v", err)
+		return SetupRecord{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return SetupRecord{}, err
 	}
 	lock, err := lockfile.Acquire(path+".lock", lockfile.Holder{Intent: "undo team setup"})
 	if err != nil {
 		return SetupRecord{}, err
 	}
+	defer lock.Release()
 	r, err := load(path)
 	if err != nil {
-		lock.Release()
 		return SetupRecord{}, err
 	}
 	idx := -1
@@ -291,106 +235,54 @@ func UndoSetup(actor caller, undoID string) (SetupRecord, error) {
 		}
 	}
 	if idx < 0 {
-		lock.Release()
 		return SetupRecord{}, refuse("bashy team setup", "unknown or already-superseded undo id %q", undoID)
 	}
 	undo := r.SetupUndo[idx]
 	if undo.Used {
-		lock.Release()
 		return SetupRecord{}, refuse("bashy team setup", "undo id %q was already used", undoID)
 	}
-	r.SetupUndo[idx].Used = true
-	if err := save(path, r); err != nil {
-		lock.Release()
-		return SetupRecord{}, err
+	touched := map[string]bool{}
+	for _, label := range undo.Touched {
+		touched[label] = true
 	}
-	lock.Release()
-
-	rec := SetupRecord{Version: SetupSchema, Status: StatusUndone, Seats: []SetupSeat{}, Warnings: []string{}, NextSteps: []string{}, Evidence: []EvidenceRef{}}
-	skipped := 0
-	// Reverse of apply's order (supervisor, manager, builder): undo builder
-	// first, then manager, then supervisor, so removing a role created by
-	// this apply never reparents a child this same undo is about to touch —
-	// it only ever reparents independent dependents, which is the conflict
-	// undoRole checks for.
-	for i := len(undo.Touched) - 1; i >= 0; i-- {
-		label := undo.Touched[i]
-		if err := undoRole(path, actor, label, undo); err != nil {
-			rec.Warnings = append(rec.Warnings, fmt.Sprintf("%s: not restored: %v", label, err))
-			skipped++
+	for _, label := range undo.Touched {
+		live, ok := r.Roles[label]
+		if !ok || !reflect.DeepEqual(live, undo.After[label]) {
+			return SetupRecord{}, refuse("bashy team show", "%s changed since apply (conflict)", label)
+		}
+		for other, role := range r.Roles {
+			if role.ReportsTo == label && !touched[other] {
+				return SetupRecord{}, refuse("bashy team show", "%s has a dependent role %q (conflict)", label, other)
+			}
+		}
+	}
+	if undo.AssistantTouched && (r.Assistant != undo.AssistantAfter || len(r.Holds) != 0) {
+		return SetupRecord{}, refuse("bashy team show", "assistant changed since apply (conflict)")
+	}
+	for _, label := range undo.Touched {
+		if undo.Existed[label] {
+			r.Roles[label] = undo.Before[label]
+		} else {
+			delete(r.Roles, label)
 		}
 	}
 	if undo.AssistantTouched {
-		if cur, display := CurrentAssistant(); cur == undo.AssistantAfter {
-			if undo.AssistantBefore == "" {
-				rec.Warnings = append(rec.Warnings, "assistant: left as is (no prior holder recorded to restore)")
-			} else if _, err := assignAssistantFn(actor.name, undo.AssistantBefore); err != nil {
-				rec.Warnings = append(rec.Warnings, fmt.Sprintf("assistant: not restored: %v", err))
-				skipped++
-			}
-			_ = display
-		} else {
-			rec.Warnings = append(rec.Warnings, "assistant: not restored: holder changed since apply (conflict)")
-			skipped++
-		}
+		r.Assistant = undo.AssistantBefore
 	}
-	if skipped > 0 {
-		rec.Status = StatusPartial
-	}
-	return rec, nil
-}
-
-// undoRole reverts one supervisor/manager/builder label to its before-apply
-// value, refusing when the live state has drifted from what apply left (a
-// manual reassignment) or gained a dependent this undo would otherwise orphan
-// unexpectedly.
-func undoRole(path string, actor caller, label string, undo SetupUndoRecord) error {
-	g, err := loadGraph(time.Now())
+	now := time.Now()
+	g, err := setupGraph(r, now)
 	if err != nil {
-		return err
+		return SetupRecord{}, err
 	}
-	live, ok := g[label]
-	after := undo.After[label]
-	if !ok || live.Holder != after.Holder || live.ReportsTo != after.ReportsTo {
-		return fmt.Errorf("changed since apply (conflict)")
+	if err := g.validate(r, mutation{actor: actor}); err != nil {
+		return SetupRecord{}, err
 	}
-	for other, entry := range g {
-		if other == label {
-			continue
-		}
-		if entry.ReportsTo == label && !isSetupManagedLabel(other) {
-			return fmt.Errorf("has a dependent role %q added since apply (conflict)", other)
-		}
+	r.SetupUndo[idx].Used = true
+	r.LastChange = &teamChange{Verb: "undo setup", Author: actor.name, Channel: actor.channel}
+	if err := setupSave(path, r); err != nil {
+		return SetupRecord{}, err
 	}
-	if !undo.Existed[label] {
-		change := mutation{verb: "rm", role: Role{Label: label}, flags: pflag.NewFlagSet("rm", pflag.ContinueOnError), actor: actor}
-		_, err := update(path, func(r *roster, g graph) (mutation, error) { return change.apply(r, g) })
-		return err
-	}
-	before := undo.Before[label]
-	flags := pflag.NewFlagSet("set", pflag.ContinueOnError)
-	flags.String("reports-to", before.ReportsTo, "")
-	flags.String("scope", before.Scope, "")
-	_ = flags.Set("reports-to", before.ReportsTo)
-	_ = flags.Set("scope", before.Scope)
-	change := mutation{verb: "set", role: Role{Label: label}, flags: flags, actor: actor}
-	if _, err := update(path, func(r *roster, g graph) (mutation, error) { return change.apply(r, g) }); err != nil {
-		return err
-	}
-	if before.Holder == after.Holder {
-		return nil
-	}
-	verb := "assign"
-	assignFlags := pflag.NewFlagSet(verb, pflag.ContinueOnError)
-	if before.Holder == "" {
-		verb = "vacate"
-	} else {
-		assignFlags.String("to", before.Holder, "")
-		_ = assignFlags.Set("to", before.Holder)
-	}
-	achange := mutation{verb: verb, role: Role{Label: label}, flags: assignFlags, actor: actor}
-	_, err = update(path, func(r *roster, g graph) (mutation, error) { return achange.apply(r, g) })
-	return err
+	return SetupRecord{Version: SetupSchema, Status: StatusUndone, Seats: []SetupSeat{}, Warnings: []string{}, NextSteps: []string{}, Evidence: []EvidenceRef{}}, nil
 }
 
 func isSetupManagedLabel(label string) bool {

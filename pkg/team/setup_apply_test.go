@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/fleet"
 )
@@ -146,53 +147,69 @@ func TestSetupApplyUnauthorizedActorRefusedWithoutWrites(t *testing.T) {
 	}
 }
 
-func TestSetupApplyPartialFailureStillRecordsUndoForWhatSucceeded(t *testing.T) {
-	path, _ := applyFullFleetWithFailingAssistant(t)
-	r, err := load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.Roles["supervisor"].Holder != "top-l5" || r.Roles["manager"].Holder != "mid-l4" || r.Roles["builder"].Holder != "low-l2" {
-		t.Fatalf("the three roles should have been applied despite the assistant failure: %+v", r.Roles)
-	}
-	if r.Assistant != "" {
-		t.Fatalf("the assistant seat must stay untouched after a failed assign: %q", r.Assistant)
-	}
-	if len(r.SetupUndo) != 1 {
-		t.Fatalf("expected one undo record covering the partial apply: %+v", r.SetupUndo)
-	}
-	if r.SetupUndo[0].AssistantTouched {
-		t.Fatal("a failed assistant assign must not be recorded as touched")
-	}
-}
-
-func applyFullFleetWithFailingAssistant(t *testing.T) (string, SetupRecord) {
-	t.Helper()
+func TestSetupApplySaveFailureLeavesRosterUnchanged(t *testing.T) {
 	path := fixture(t)
-	setupFleetFixture(t, []setupFleetAgent{
-		{name: "top-l5", band: 5, bandSource: fleet.BandOperator, active: true, bench: true},
-		{name: "mid-l4", band: 4, bandSource: fleet.BandOperator, active: true, bench: true},
-		{name: "low-l2", band: 2, bandSource: fleet.BandDeclared, active: true, bench: true},
-	})
-	prevAssign := assignAssistantFn
-	assignAssistantFn = func(owner, name string) (AssistantCandidate, error) {
-		return AssistantCandidate{}, fmt.Errorf("injected failure")
-	}
-	t.Cleanup(func() { assignAssistantFn = prevAssign })
-
+	setupFleetFixture(t, []setupFleetAgent{{name: "solo", band: 3, bandSource: fleet.BandDeclared, active: true, bench: true}})
 	preview, err := PreviewSetup()
 	if err != nil {
 		t.Fatal(err)
 	}
-	actor := caller{name: "test-owner", person: true}
-	rec, err := ApplySetup(actor, preview.PlanID)
-	if err == nil {
-		t.Fatal("expected the apply to report the injected assistant failure")
+	before, _ := os.ReadFile(path)
+	old := setupSave
+	setupSave = func(string, roster) error { return fmt.Errorf("injected save failure") }
+	t.Cleanup(func() { setupSave = old })
+	if _, err := ApplySetup(caller{name: "test-owner", person: true}, preview.PlanID); err == nil {
+		t.Fatal("expected save failure")
 	}
-	if rec.Status != StatusPartial {
-		t.Fatalf("expected a partial status, got %q", rec.Status)
+	if !sameOrAbsent(t, path, before) {
+		t.Fatal("failed apply changed roster")
 	}
-	return path, rec
+}
+
+func TestSetupApplyMutationFailureLeavesRosterUnchanged(t *testing.T) {
+	path := fixture(t)
+	setupFleetFixture(t, []setupFleetAgent{{name: "solo", band: 3, bandSource: fleet.BandDeclared, active: true, bench: true}})
+	preview, err := PreviewSetup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+	old := setupMutation
+	calls := 0
+	setupMutation = func(r *roster, now time.Time, m mutation) error {
+		calls++
+		if calls == 2 {
+			return fmt.Errorf("injected mutation failure")
+		}
+		return old(r, now, m)
+	}
+	t.Cleanup(func() { setupMutation = old })
+	if _, err := ApplySetup(caller{name: "test-owner", person: true}, preview.PlanID); err == nil {
+		t.Fatal("expected mutation failure")
+	}
+	if calls != 2 || !sameOrAbsent(t, path, before) {
+		t.Fatal("failed apply changed roster")
+	}
+}
+
+func TestSetupUndoSaveFailureLeavesRosterAndRecordUnchanged(t *testing.T) {
+	path, rec := applyFullFleet(t)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := setupSave
+	setupSave = func(string, roster) error { return fmt.Errorf("injected save failure") }
+	if _, err := UndoSetup(caller{name: "test-owner", person: true}, rec.UndoID); err == nil {
+		t.Fatal("expected save failure")
+	}
+	setupSave = old
+	if !sameOrAbsent(t, path, before) {
+		t.Fatal("failed undo changed roster")
+	}
+	if _, err := UndoSetup(caller{name: "test-owner", person: true}, rec.UndoID); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestSetupUndoRestoresFreshlyCreatedRolesAndAssistant(t *testing.T) {
@@ -201,7 +218,7 @@ func TestSetupUndoRestoresFreshlyCreatedRolesAndAssistant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	priorAssistant := r.Assistant
+	priorAssistant := ""
 
 	actor := caller{name: "test-owner", person: true}
 	undone, err := UndoSetup(actor, rec.UndoID)
@@ -226,6 +243,45 @@ func TestSetupUndoRestoresFreshlyCreatedRolesAndAssistant(t *testing.T) {
 	}
 }
 
+func TestSetupUndoRestoresPriorAssistant(t *testing.T) {
+	path := fixture(t)
+	setupFleetFixture(t, []setupFleetAgent{
+		{name: "top-l5", band: 5, bandSource: fleet.BandOperator, active: true, bench: true},
+		{name: "mid-l4", band: 4, bandSource: fleet.BandOperator, active: true, bench: true},
+		{name: "low-l2", band: 2, bandSource: fleet.BandDeclared, active: true, bench: true},
+	})
+	r, err := load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Assistant = "former"
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(path, r); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := PreviewSetup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := caller{name: "test-owner", person: true}
+	applied, err := ApplySetup(actor, preview.PlanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UndoSetup(actor, applied.UndoID); err != nil {
+		t.Fatal(err)
+	}
+	r, err = load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Assistant != "former" {
+		t.Fatalf("prior assistant not restored: %q", r.Assistant)
+	}
+}
+
 func TestSetupUndoRejectsReuse(t *testing.T) {
 	_, rec := applyFullFleet(t)
 	actor := caller{name: "test-owner", person: true}
@@ -243,25 +299,15 @@ func TestSetupUndoSkipsManuallyChangedRole(t *testing.T) {
 	run(t, "assign", "manager", "--to", "outsider", "--json")
 
 	actor := caller{name: "test-owner", person: true}
-	undone, err := UndoSetup(actor, rec.UndoID)
-	if err != nil {
-		t.Fatalf("undo: %v", err)
-	}
-	if undone.Status != StatusPartial {
-		t.Fatalf("expected a partial undo, got %+v", undone)
-	}
-	if !warningContains(undone, "manager") {
-		t.Fatalf("expected a warning naming the skipped manager role: %v", undone.Warnings)
-	}
-	r, err := load(path)
+	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Roles["manager"].Holder != "outsider" {
-		t.Fatalf("the manually changed manager role must be left alone: %+v", r.Roles["manager"])
+	if _, err := UndoSetup(actor, rec.UndoID); err == nil {
+		t.Fatal("expected conflict")
 	}
-	if _, exists := r.Roles["supervisor"]; exists {
-		t.Fatal("supervisor (untouched since apply) should still have been undone")
+	if !sameOrAbsent(t, path, before) {
+		t.Fatal("conflicted undo changed roster")
 	}
 }
 
@@ -270,22 +316,15 @@ func TestSetupUndoRefusesWhenDependentRoleAdded(t *testing.T) {
 	run(t, "add", "helper", "--reports-to", "builder", "--json")
 
 	actor := caller{name: "test-owner", person: true}
-	undone, err := UndoSetup(actor, rec.UndoID)
-	if err != nil {
-		t.Fatalf("undo: %v", err)
-	}
-	if undone.Status != StatusPartial {
-		t.Fatalf("expected a partial undo, got %+v", undone)
-	}
-	r, err := load(path)
+	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, exists := r.Roles["builder"]; !exists {
-		t.Fatal("builder must be left alone: removing it would orphan the role added under it")
+	if _, err := UndoSetup(actor, rec.UndoID); err == nil {
+		t.Fatal("expected dependent conflict")
 	}
-	if r.Roles["helper"].ReportsTo != "builder" {
-		t.Fatalf("the independently added helper role must be untouched: %+v", r.Roles["helper"])
+	if !sameOrAbsent(t, path, before) {
+		t.Fatal("conflicted undo changed roster")
 	}
 }
 
