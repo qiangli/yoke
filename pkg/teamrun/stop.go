@@ -270,7 +270,7 @@ func kill(ops Ops, a Agent) Agent {
 
 // Request is what every agent is told. It is one line: a terminal takes no more.
 func Request(o Options) string {
-	text := fmt.Sprintf("STOP of all agents on this computer (the computer stays on), ordered by %s. Start nothing new. Stop your background jobs, commit only what you changed yourself, on your own branch (no push), release your claims, then run: bashy team ready --note 'what is done, exact commits, what is half done, the next step after the restart'. bashy then ends this session; the same conversation can be resumed. You have %s. ", o.By, o.Limit)
+	text := fmt.Sprintf("STOP of all agents on this computer (the computer stays on), ordered by %s. Start nothing new. Let a subagent or background job end only if that takes a minute or two; stop the others and put into the note what each had done. Then commit only what you changed yourself, on your own branch (no push), release your claims, then run: bashy team ready --note 'what is done, exact commits, what is half done, the next step after the restart'. bashy then ends this session; the same conversation can be resumed. You have %s. ", o.By, o.Limit)
 	if o.Now {
 		return text + "There is no more time after that."
 	}

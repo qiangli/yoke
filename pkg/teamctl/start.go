@@ -105,7 +105,7 @@ func bringBack(a teamrun.Agent) (string, error) {
 }
 
 func welcome(a teamrun.Agent) string {
-	text := "You are back after bashy team stop, as " + a.Name + ". Check the state first (git status, claims, bashy inbox), then go on with your own work where you stopped; without any, wait"
+	text := "You are back after bashy team stop, as " + a.Name + ". Subagents and background jobs of before are gone; start again only what is still needed. Check the state first (git status, claims, bashy inbox), then go on with your own work where you stopped; without any, wait"
 	if a.Task != "" {
 		text += ". You worked on: " + room.Brief(a.Task, 300)
 	}
