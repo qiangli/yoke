@@ -503,7 +503,7 @@
         b.type = "button";
         if (n.steward_relay) b.disabled = true;
         b.append(...optionParts(o).flatMap((p, i) => (i ? [document.createTextNode(" "), p] : [p])));
-        b.addEventListener("click", () => send("allow", o.id, b));
+        b.addEventListener("click", () => send(n.steward_question && o.id === "deny" ? "deny" : "allow", o.id, b));
         acts.append(b);
       }
       if (!opts.length) {
