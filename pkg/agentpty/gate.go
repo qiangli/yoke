@@ -354,6 +354,7 @@ var formCursorRow = regexp.MustCompile(`^\s*[❯›➤]\s*(\d+[.)]|[-•])?\s*\S
 // one of these before their own words and tool runs. A form is the last thing
 // on the screen, so such a row below the mark makes it a message in the talk.
 // Read as a form, it held all input for good.
+var formFooter = regexp.MustCompile(`(?i)^\s*•\s.*\b(enter|esc|press|confirm|navigate)\b`)
 var agentWordsRow = regexp.MustCompile(`^\s*[•▸⏺✻]\s`)
 
 // looksLikeQuestionForm reports whether the screen shows an open
@@ -374,7 +375,7 @@ func looksLikeQuestionForm(tail string) bool {
 		if m := formCursorRow.FindStringSubmatch(text); m != nil && !isComposerReadyRow(strings.ToLower(text)) {
 			cursor = true
 			bullets = m[1] == "•"
-		} else if cursor && !bullets && agentWordsRow.MatchString(text) {
+		} else if cursor && !bullets && agentWordsRow.MatchString(text) && !formFooter.MatchString(text) {
 			cursor = false
 		}
 	}
