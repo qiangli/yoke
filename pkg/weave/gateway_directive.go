@@ -546,11 +546,23 @@ func (g *gatewayConductor) setState(ctx context.Context, key, id, state, reason 
 }
 
 func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) error {
+	return g.applyEvent(ctx, taskID, ev, true)
+}
+
+// applyEvent acts on a directive. fromHub is false for an event read back
+// from a local task file that the hub did not return itself: any program of
+// this user can write that file, so its author is no owner (no owner record,
+// no owner-only tool) and verbs that never leave an owed acknowledgement are
+// not replayed at all.
+func (g *gatewayConductor) applyEvent(ctx context.Context, taskID string, ev Event, fromHub bool) error {
 	var d gatewayDirective
 	if err := json.Unmarshal(ev.Detail, &d); err != nil {
 		return err
 	}
 	if d.TaskID != taskID || d.Host != sessionHostName() {
+		return nil
+	}
+	if !fromHub && (d.Args.Tool == "today_chat" || d.Args.Tool == "today_answer" || d.Verb == "cancel" || d.Verb == "approve" || d.Verb == "say") {
 		return nil
 	}
 	if d.Args.Tool == "today_chat" {
@@ -588,7 +600,7 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 		}
 		d.member = ev.Author
 	case d.Verb == "run" && d.Args.Tool == GatewayContactsReachTool:
-		if !authenticGatewayDirective(ev, d) || !strings.EqualFold(ev.Author, fleet.PairedOwnerEmail()) {
+		if !fromHub || !authenticGatewayDirective(ev, d) || !strings.EqualFold(ev.Author, fleet.PairedOwnerEmail()) {
 			return nil
 		}
 	case d.Verb == "run":
@@ -605,6 +617,7 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 	}
 	if d.Verb == "run" || d.Verb == "delegate" {
 		admitted, owner := g.admission(ctx, "bashy-mcp", ev.Author)
+		owner = owner && fromHub
 		if !admitted {
 			msg := "gateway access refused; check the outpost connection and ask the owner to grant bashy-mcp access"
 			fmt.Fprintf(os.Stderr, "weave conduct: would refuse %s for %q: %s\n", d.Verb, ev.Author, msg)
@@ -1381,7 +1394,7 @@ func (g *gatewayConductor) flushOutbox(ctx context.Context) error {
 			if _, err := os.Stat(gatewayStartedPath(keyPath)); err == nil {
 				continue
 			}
-			if err := g.apply(ctx, r.TaskID, *r.AckOwed); err != nil {
+			if err := g.applyEvent(ctx, r.TaskID, *r.AckOwed, g.hubReturns(ctx, r.TaskID, *r.AckOwed)); err != nil {
 				failed = append(failed, fmt.Errorf("request %s: %w", r.TaskID, err))
 			}
 			continue
@@ -1402,6 +1415,33 @@ func (g *gatewayConductor) flushOutbox(ctx context.Context) error {
 		}
 	}
 	return errors.Join(failed...)
+}
+
+// hubReturns reports whether the hub's own event feed for the task holds
+// exactly this event (ID, author, kind and detail). No answer, no match.
+func (g *gatewayConductor) hubReturns(ctx context.Context, taskID string, ev Event) bool {
+	var want bytes.Buffer
+	if json.Compact(&want, ev.Detail) != nil {
+		return false
+	}
+	cursor := ""
+	for range 100 {
+		resp, err := g.client.GetEvents(ctx, taskID, cursor, directiveEventLimit)
+		if err != nil {
+			return false
+		}
+		for _, h := range resp.Events {
+			var got bytes.Buffer
+			if h.ID == ev.ID && h.Author == ev.Author && h.Kind == ev.Kind && json.Compact(&got, h.Detail) == nil {
+				return bytes.Equal(got.Bytes(), want.Bytes())
+			}
+		}
+		if resp.Cursor == "" || resp.Cursor == cursor || len(resp.Events) == 0 {
+			return false
+		}
+		cursor = resp.Cursor
+	}
+	return false
 }
 
 func (g *gatewayConductor) flushRecordPath(ctx context.Context, path string) error {
