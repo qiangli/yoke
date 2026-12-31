@@ -419,6 +419,10 @@ func TestLooksLikeQuestionForm(t *testing.T) {
 	if !looksLikeQuestionForm("❯ Allow\r\n  - Deny\r\n  - Cancel\r\n• Enter to confirm\r\n") {
 		t.Error("the footer below listed options let input through")
 	}
+	// The message is typed and waits for its Enter.
+	if looksLikeQuestionForm("• Started `/root/x`\r\n\r\n• subagent started.\r\n  Worked for 4s\r\n› STOP of all agents, save your\r\n  work.\r\n") {
+		t.Error("the text in the codex input box read as a form: its Enter is held for good")
+	}
 	if !looksLikeQuestionForm("❯ Allow\r\n  • Deny\r\n  • Cancel\r\n") {
 		t.Error("options with a dot let input through")
 	}

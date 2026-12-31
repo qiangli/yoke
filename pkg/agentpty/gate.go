@@ -367,13 +367,16 @@ var agentWordsRow = regexp.MustCompile(`^\s*[•▸⏺✻]\s`)
 // row, no option rows) is not a form.
 func looksLikeQuestionForm(tail string) bool {
 	screen := screenEnd(tail, trustDialogLines)
-	options, cursor, plain, codex := 0, false, false, false
+	options, dots, cursor, plain, codex := 0, 0, false, false, false
 	for _, row := range strings.Split(screen, "\n") {
 		text := ScreenText(row)
 		words := agentWordsRow.MatchString(text) && (codex || !strings.HasPrefix(strings.TrimSpace(text), "•"))
 		if formOptionRow.MatchString(text) {
 			options++
 			plain = plain && words
+			if strings.HasPrefix(strings.TrimSpace(text), "•") {
+				dots++
+			}
 		}
 		if m := formCursorRow.FindStringSubmatch(text); m != nil && !isComposerReadyRow(strings.ToLower(text)) {
 			cursor = true
@@ -382,6 +385,9 @@ func looksLikeQuestionForm(tail string) bool {
 		} else if cursor && plain && words {
 			cursor = false
 		}
+	}
+	if codex && plain {
+		options -= dots // text in the input box of Codex, below its own words: its Enter must go in
 	}
 	return options >= 2 && cursor
 }
