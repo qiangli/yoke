@@ -43,6 +43,13 @@ func TestSpellingsOfAValue(t *testing.T) {
 		{"F1e", "value on the next line", "token:\n  " + value + "\n"},
 		{"F1e", "value on the next line, folded scalar", "password: >-\n    " + value + "\n"},
 		{"F1e", "bearer value on the next line", "Authorization: Bearer\n\t" + value + "\n"},
+		{"Q1", "string opener, then a JSON escape in the prefix", "x=\"\x1b]\"; " + `{"k":"sk\u002d` + tail + `"}` + "\n"},
+		{"Q1", "string opener, then a separator as %3D", "x=\"\x1b]\"; token%3D" + value + "\n"},
+		{"Q1", "C1 string opener, then quotes with a backslash", "x=\u009d; " + `{\"token\":\"` + value + `\"}` + "\n"},
+		{"Q1", "string opener, then a key in one JSON line", "x=\x1b] " + `{"k":"` + header + `\u000a` + strings.Join(body, `\u000a`) + `\u000a` + footer + `"}` + "\n"},
+		{"Q1", "string opener, escaped dash, C1 colour code in the key", "+\x1b] " + `sk\u002d` + "\u009b31;1m" + tail + "\n"},
+		{"Q4", "value on the next line, a comma after it", "{\n  \"token\":\n    \"" + value + "\",\n  \"n\": 1\n}\n"},
+		{"Q4", "value on the next line, a comment after it", "token:\n  " + value + "  # rotated in May\n"},
 	}
 	for _, c := range masked {
 		out := maskShapes(t, c.text)
@@ -63,9 +70,11 @@ func TestSpellingsOfAValue(t *testing.T) {
 		"v=made%2Fup%2Bvalue-of-the-machine\n",
 		`{"v":"made\/up\u002bvalue-of-the-machine"}` + "\n",
 		"made/up\x1b]+value-of-the-machine\n",
+		"x=\"\x1b]\"; v=made%2Fup%2Bvalue-of-the-machine\n",
+		"x=\u009d; " + `{"v":"made\/up\u002bvalue-of-the-machine"}` + "\n",
 	} {
 		if out := string(known.Redact([]byte(text))); strings.Contains(out, "value-of-the-machine") {
-			t.Errorf("F1f SHOWN: a known value written as %q", text[:8])
+			t.Errorf("F1f SHOWN: a known value written as %q", text[:12])
 		}
 	}
 
@@ -78,7 +87,14 @@ func TestSpellingsOfAValue(t *testing.T) {
 		{"F2", "secret_dir: /var/lib/app/secrets/current/v2\n"},
 		{"F2", "token_path=/run/secrets/app/session_token\n"},
 		{"F2", "client_secret_rev = " + hexid + "\n"},
-		{"F2", "token: /run/user/1000/app/session\n"},
+		{"M3", "token_name=plan-desk-0123456789abcdef\n"},
+		{"M3", "content_hash=" + hexid + "\n"},
+		{"M3", "file_hash: sha256:" + hexid + hexid[:24] + "\n"},
+		{"M3", "password_file=./conf/app/credentials/primary.txt\n"},
+		{"M3", "secret_dir=~/.config/app/secrets/current\n"},
+		{"M3", "token_file: /run/user/1000/app/session\n"},
+		{"M3", "token_bucket_capacity = defaultBucketCapacity\n"},
+		{"M3", "password_reset_template=emails/password_reset_v2.html\n"},
 		{"F2", "\"password_file\": \"/etc/app/credentials/primary.txt\",\n"},
 		{"F2", "secret_path:\n  /var/lib/app/secrets/current/v2\n"},
 		{"plain", `{"msg":"line one\nline two","path":"C:\\new\\table","q":"a \"word\" here"}` + "\n"},
@@ -96,11 +112,18 @@ func TestSpellingsOfAValue(t *testing.T) {
 
 	// The other side of each rule that lets a name through.
 	for name, text := range map[string]string{
-		"a key after a name with a dash, capitals in it":  "team-" + sk + "\n",
-		"a key as the last part of an address":            "https://example.test/v1/" + sk + "\n",
-		"a token named as such, forty hex digits":         "token=" + hexid + "\n",
-		"a value that only starts like a folder":          "secret=/" + value + "+" + value + "\n",
-		"a name that ends in _name, but with a key in it": "secret_name=" + sk + "\n",
+		"a key after a name with a dash, capitals in it":   "team-" + sk + "\n",
+		"a key as the last part of an address":             "https://example.test/v1/" + sk + "\n",
+		"a token named as such, forty hex digits":          "token=" + hexid + "\n",
+		"a value that only starts like a folder":           "secret=/" + value + "+" + value + "\n",
+		"a name that ends in _name, but with a key in it":  "secret_name=" + sk + "\n",
+		"M3 the hash of a password":                        "password_hash=" + hexid + "\n",
+		"M3 the hash of a token":                           "token_hash: \"" + hexid + "\"\n",
+		"M3 the hash of a key, name in quotes":             "\"api_key_hash\": \"" + hexid + "\",\n",
+		"M3 encoded bytes that start like a folder":        "api_secret=/aB3/" + value + "\n",
+		"M3 a path under a name that says token":           "token: /run/user/1000/app/" + value + "\n",
+		"M3 a name that ends in _file, the value no path":  "password_file=" + value + "\n",
+		"M3 a name that ends in _path, value on next line": "token_path:\n  " + value + "\n",
 	} {
 		probe := tail
 		if strings.Contains(text, hexid) {
@@ -130,6 +153,8 @@ func TestSpellingsOfAValueInAStream(t *testing.T) {
 		`first line` + "\n" + `{"k":"sk\u002d` + tail + `"}` + "\nlast line\n",
 		"first line\ntoken:\n  hT5" + tail + "\nlast line\n",
 		"first line\nx=\"\x1b]\"; sk-" + tail + "\nlast line\n",
+		"first line\nx=\"\x1b]\"; token%3DhT5" + tail + "\nlast line\n",
+		"first line\npassword_hash=0f1e2d3c4b5a6978" + tail + "\nlast line\n",
 	} {
 		for size := 1; size <= len(text); size++ {
 			var out strings.Builder

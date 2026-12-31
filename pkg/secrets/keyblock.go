@@ -469,9 +469,13 @@ func readings(b []byte) []reading {
 			}
 		}
 	}
-	if plain, cuts, units := unescape(all[0].plain); units != nil {
-		first := all[0]
-		all = append(all, reading{plain: plain, cuts: cuts, units: units, from: &first})
+	// Each reading may hold escapes: a string opener takes the rest of its
+	// line out of the terminal's reading, and the escapes with it.
+	for i, n := 0, len(all); i < n; i++ {
+		if plain, cuts, units := unescape(all[i].plain); units != nil {
+			from := all[i]
+			all = append(all, reading{plain: plain, cuts: cuts, units: units, from: &from})
+		}
 	}
 	return all
 }
@@ -564,18 +568,4 @@ func unhex(digits []byte) (v int) {
 		}
 	}
 	return v
-}
-
-// text returns the length-giving text a reading places its spans in: the
-// plain form of the reading it was made from, down to the text itself.
-// Only its length and its line ends are read, and only for a span that
-// could not be placed.
-func (r reading) text() []byte {
-	if r.from != nil {
-		return r.from.text()
-	}
-	if len(r.cuts) == 0 {
-		return r.plain
-	}
-	return nil
 }

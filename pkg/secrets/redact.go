@@ -805,9 +805,13 @@ func plainCredentialShapes(b []byte, blocks bool) []ShapeMatch {
 			matches = append(matches, block)
 		}
 	}
+	// A value named in the text gives way to a shape found without its
+	// name, and to a named value before it. Named values come in the order
+	// of the text, so the end of the furthest one says the second.
+	shaped, namedEnd := matches, 0
 	for _, contextual := range contextualCredentialShapes(b) {
-		overlap := false
-		for _, known := range matches {
+		overlap := contextual.Offset < namedEnd
+		for _, known := range shaped {
 			if contextual.Offset < known.Offset+known.Length && known.Offset < contextual.Offset+contextual.Length {
 				overlap = true
 				break
@@ -815,6 +819,7 @@ func plainCredentialShapes(b []byte, blocks bool) []ShapeMatch {
 		}
 		if !overlap {
 			matches = append(matches, contextual)
+			namedEnd = max(namedEnd, contextual.Offset+contextual.Length)
 		}
 	}
 	return matches
@@ -912,21 +917,49 @@ func skInName(b []byte, i, end int) bool {
 
 func lowerLetter(c byte) bool { return c >= 'a' && c <= 'z' }
 
-// The name of a place or of a version is no credential, though it may hold
-// the word: secret_file, token_path, secret_commit, client_secret_rev.
-var notCredentialName = regexp.MustCompile(`(?i)[_.-](?:name|commit|rev|hash|file|path|dir)["']?[ \t]*[:=][ \t]*(?:[>|][+-]?)?["']?[ \t\r]*$`)
+// A name may say what its value is, after the word that makes it a name of
+// credentialContext: a label or a version (token_name, secret_commit,
+// client_secret_rev), a place (secret_file, token_path, secret_dir), or a
+// hash. The first part is the word itself when it stands right before.
+var valueKindName = regexp.MustCompile(`(?i)(token|secret|password|key|credential)?s?[_.-](name|commit|rev|hash|file|path|dir)["']?[ \t]*[:=][ \t]*(?:[>|][+-]?)?["']?[ \t\r]*$`)
 
-// folderPath reports a value that is a path from the root: it starts with
-// a slash, holds another one, and none of the signs that encoded bytes have
-// and a path has not.
-func folderPath(value []byte) bool {
-	return len(value) > 1 && value[0] == '/' && bytes.IndexByte(value[1:], '/') >= 0 && bytes.IndexAny(value, "+=") < 0
+// pathValue reports a value that is a path: from the root with another
+// slash in it, or from here, above or home (./ ../ ~/), and with none of
+// the signs that encoded bytes have and a path has not.
+func pathValue(value []byte) bool {
+	if bytes.IndexAny(value, "+=") >= 0 {
+		return false
+	}
+	for _, from := range []string{"./", "../", "~/"} {
+		if bytes.HasPrefix(value, []byte(from)) {
+			return true
+		}
+	}
+	return len(value) > 1 && value[0] == '/' && bytes.IndexByte(value[1:], '/') >= 0
 }
 
-// namedCredential reports whether the value at b[start:end], named by the
-// text before it, is to be taken for a credential.
+// namedCredential reports whether a value, named by the text before it, is
+// to be taken for a credential. The name already says secret; the value is
+// left readable only where the end of the name says it is something else:
+// a label or a version, or a place when the value is a path. A hash is
+// something else when it is the hash of a file or of content, not the hash
+// of the secret itself (password_hash, token_hash); and a value that looks
+// like a path under a name that does not say place is encoded bytes.
 func namedCredential(name, value []byte) bool {
-	return credentialEntropy(value) && !folderPath(value) && !notCredentialName.Match(name)
+	if !credentialEntropy(value) {
+		return false
+	}
+	kind := valueKindName.FindSubmatch(name)
+	if kind == nil {
+		return true
+	}
+	switch c := kind[2][0] | 0x20; c {
+	case 'f', 'p', 'd':
+		return !pathValue(value)
+	case 'h':
+		return len(kind[1]) > 0
+	}
+	return false
 }
 
 func hexDigits(b []byte) bool {
@@ -947,11 +980,13 @@ func asciiAlphaNum(c byte) bool {
 // Credential context avoids masking ordinary identifiers or hashes in prose.
 // A name may go on after "secret" (aws_secret_access_key, client_secret_v2)
 // when a separator or "key" follows; a word such as secretary is no name.
-var credentialContext = regexp.MustCompile(`(?i)(?:\bbearer[ \t]+|[a-z0-9_.-]*(?:token|secret(?:[_.-][a-z0-9_.-]*|(?:access)?key)?|password|api[_-]?key|credential)["']?[ \t]*[:=][ \t]*["']?)((?:[a-z0-9_~+/=.-]|%(?:2[5bdef]|3[0-9d]|[46][1-9a-f]|[57][0-9a]|5f|7e)){16,})`)
+// After the other words it may go on only to say what the value is of the
+// secret (password_hash, token_file); namedCredential then decides.
+var credentialContext = regexp.MustCompile(`(?i)(?:\bbearer[ \t]+|[a-z0-9_.-]*(?:secret(?:[_.-][a-z0-9_.-]*|(?:access)?key)?|(?:token|password|api[_-]?key|credential)(?:s?[_.-](?:hash|file|path|dir))?)["']?[ \t]*[:=][ \t]*["']?)((?:[a-z0-9_~+/=.-]|%(?:2[5bdef]|3[0-9d]|[46][1-9a-f]|[57][0-9a]|5f|7e)){16,})`)
 
 // credentialName is the name of credentialContext at the end of its line,
 // with the mark of a folded or a literal block when there is one.
-var credentialName = regexp.MustCompile(`(?i)(?:\bbearer|[a-z0-9_.-]*(?:token|secret(?:[_.-][a-z0-9_.-]*|(?:access)?key)?|password|api[_-]?key|credential)["']?[ \t]*[:=][ \t]*(?:[>|][+-]?)?)[ \t\r]*$`)
+var credentialName = regexp.MustCompile(`(?i)(?:\bbearer|[a-z0-9_.-]*(?:secret(?:[_.-][a-z0-9_.-]*|(?:access)?key)?|(?:token|password|api[_-]?key|credential)(?:s?[_.-](?:hash|file|path|dir))?)["']?[ \t]*[:=][ \t]*(?:[>|][+-]?)?)[ \t\r]*$`)
 
 // nameEnd reports a line that ends as credentialName ends: in a separator,
 // the mark of a block, or the word bearer.
@@ -964,7 +999,7 @@ func nameEnd(line []byte) bool {
 }
 
 // valueLine reads an indented line that holds one value of credentialContext
-// and nothing else, quoted or not. It returns the value, or an empty span.
+// and nothing else but a comma or a comment, quoted or not. It returns the value, or an empty span.
 func valueLine(b []byte, pos int) (start, end int) {
 	if pos >= len(b) {
 		return 0, 0
@@ -984,8 +1019,18 @@ func valueLine(b []byte, pos int) (start, end int) {
 	if rest < len(b) && (b[rest] == '"' || b[rest] == '\'') {
 		rest++
 	}
+	if rest < len(b) && b[rest] == ',' { // the next member of a JSON object follows
+		rest++
+	}
 	for rest < len(b) && (b[rest] == ' ' || b[rest] == '\t' || b[rest] == '\r') {
 		rest++
+	}
+	if rest < len(b) && b[rest] == '#' && (b[rest-1] == ' ' || b[rest-1] == '\t') { // a comment
+		if i := bytes.IndexByte(b[rest:], '\n'); i >= 0 {
+			rest += i
+		} else {
+			rest = len(b)
+		}
 	}
 	if end-start < 16 || rest < len(b) && b[rest] != '\n' {
 		return 0, 0
