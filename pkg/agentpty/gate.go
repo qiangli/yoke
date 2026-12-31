@@ -347,7 +347,11 @@ func VisibleDialogGate(rawTail string) GateVerdict {
 }
 
 var formOptionRow = regexp.MustCompile(`^\s*(?:[❯›>➤]\s*)?(?:\d+[.)]|[-•])\s+\S`)
-var formCursorRow = regexp.MustCompile(`^\s*[❯›➤]\s*(?:\d+[.)]\s*)?\S`)
+
+// The cursor of a form stands on an option. Codex also puts "›" before every
+// message it was sent and "•" before its own words, so a cursor on plain text
+// next to such rows is an ordinary screen: it held all input for good.
+var formCursorRow = regexp.MustCompile(`^\s*[❯›➤]\s*(?:\d+[.)]|[-•])\s*\S`)
 
 // looksLikeQuestionForm reports whether the screen shows an open
 // question form or menu a person is answering — a selection cursor over

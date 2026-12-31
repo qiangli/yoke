@@ -409,6 +409,13 @@ func TestLooksLikeQuestionForm(t *testing.T) {
 	if looksLikeQuestionForm("Steps:\r\n1. first\r\n2. second\r\n") {
 		t.Fatal("numbered prose without a cursor must not be a form")
 	}
+	// An idle Codex screen: its own words, a message it was sent, its answer.
+	if looksLikeQuestionForm("• I will look first.\r\n› Run the tests, then wait.\r\n• ok\r\n  Worked for 26s\r\n") {
+		t.Error("an idle codex screen read as a form: messages to it are held for good")
+	}
+	if !looksLikeQuestionForm("Pick a theme:\r\n❯ - dark\r\n  - light\r\n") {
+		t.Error("a list with the cursor on an option not read as a form")
+	}
 }
 
 // The dialog guard mirrors an open form into the typing hold, and a
