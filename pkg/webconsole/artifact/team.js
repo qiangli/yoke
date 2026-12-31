@@ -21,6 +21,7 @@
   let pendingAction = null;
   let openRole = '';
   let lastAddable = [];
+  let drawLists = function () {}; // both lists again from the last answer
 
   function setStatus(text) {
     if (statusEl) statusEl.textContent = text || '';
@@ -33,6 +34,18 @@
     const hh = String(d.getHours()).padStart(2, '0');
     const mm = String(d.getMinutes()).padStart(2, '0');
     return hh + ':' + mm;
+  }
+
+  // When the work in hand began, or 0 when nobody knows.
+  function startOf(m) {
+    return m.working && m.since && new Date(m.since).getTime() || 0;
+  }
+  function workedText(m) {
+    if (!startOf(m)) return '';
+    const minutes = Math.max(0, Math.floor((Date.now() - startOf(m)) / 60000));
+    const h = Math.floor(minutes / 60);
+    if (h >= 24) return Math.floor(h / 24) + ' d ' + h % 24 + ' h';
+    return h ? h + ' h ' + minutes % 60 + ' min' : minutes + ' min';
   }
 
   function hideConfirm() {
@@ -165,16 +178,59 @@
     return link;
   }
 
+  const STATES = ['waiting_owner', 'quiet', 'working', 'waiting_member', 'stopped', 'limit', 'free', 'unknown'];
+  const sortEl = document.getElementById('team-sort-by');
+  try { if (sortEl) sortEl.value = localStorage.getItem('team.sort') || ''; } catch {}
+  if (sortEl && sortEl.selectedIndex < 0) sortEl.value = '';
+
+  // The rows in the chosen order: groups of {title, rows}. By state is the
+  // order the page always had, and it also orders the rows inside a group.
+  function arrange(rows, chain) {
+    const by = sortEl?.value || '';
+    if (!by) return [{ rows: rows }];
+    const state = (a, b) => STATES.indexOf(a.stateKey) - STATES.indexOf(b.stateKey);
+    if (by === 'time') {
+      return [{ rows: [...rows].sort((a, b) => !startOf(a.m) - !startOf(b.m) || startOf(a.m) - startOf(b.m) || state(a, b)) }];
+    }
+    const keyOf = { vendor: r => r.m.app || '', band: r => r.m.band || 0, sprint: r => r.m.sprint || 0 }[by];
+    const titleOf = {
+      vendor: k => k || 'Vendor unknown',
+      band: k => k ? 'Band ' + k : 'No band',
+      sprint: k => {
+        if (!k) return 'No sprint';
+        const title = chain.find(r => r.kind === 'manager' && r.sprint === k)?.sprint_title;
+        return 'Sprint #' + k + (title ? ': ' + title : '');
+      }
+    }[by];
+    const groups = new Map();
+    for (const r of rows) {
+      const k = keyOf(r);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(r);
+    }
+    // Names from A to Z, numbers from the highest; the unknown stands last.
+    const keys = [...groups.keys()].sort((a, b) => !a - !b || (by === 'vendor' ? a.localeCompare(b) : b - a));
+    const story = (a, b) => by === 'sprint' ? !a.m.todo - !b.m.todo ||
+      String(a.m.todo || '').localeCompare(String(b.m.todo || ''), undefined, { numeric: true }) : 0;
+    return keys.map(k => ({ title: titleOf(k), rows: groups.get(k).sort((a, b) => story(a, b) || state(a, b)) }));
+  }
+  function groupTitle(g) {
+    const h = node('h3', 'tm-group', g.title);
+    h.append(node('small', '', String(g.rows.length)));
+    return h;
+  }
+
   const views = document.getElementById('team-views');
   const work = document.getElementById('team-work');
   const workRows = document.getElementById('team-work-rows');
   let selected = '';
   function switchView(value) {
     selected = value;
-    for (const b of views.children) b.setAttribute('aria-pressed', String(b.dataset.view === value));
+    for (const b of views.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed', String(b.dataset.view === value));
     chainEl.hidden = value !== 'chain';
     work.hidden = value !== 'work';
     membersTitleEl.hidden = listEl.hidden = value !== 'members';
+    sortEl.parentElement.hidden = value === 'chain'; // the tree has its own order
     if (value !== 'members') pickerEl.hidden = true;
     if (value !== 'chain') closeChoices();
     hideConfirm();
@@ -188,21 +244,26 @@
     return stateKey === 'quiet' ? 'Quiet, ' + (starter.nick || starter.name) + ' looks after it' : 'Waits for an answer';
   }
 
-  function renderWork(members) {
+  function renderWork(members, chain) {
     const header = node('div','tm-work');
     for (const title of ['State','Member','Sprint','Task','Since','Chat']) header.append(node('span','',title));
     workRows.replaceChildren(header);
-    for (const m of members) {
+    const drawRow = m => {
       const row = node('div','tm-work');
       row.dataset.state = stateOf(m);
       const name = node('strong','',m.nick || m.name);
       if (m.sessions > 1) name.append(node('small','',m.sessions + ' sessions'));
       const since = node('span','tm-since',formatSince(m.since) || (m.working ? 'Unknown' : '—'));
+      if (workedText(m)) since.append(node('small','', workedText(m) + ' so far'));
       if (m.working) since.append(node('small','', 'Last output ' + (formatSince(m.last_output) || 'unknown')));
       const task = node('span','',m.task || (m.working ? 'Task unknown' : '—'));
       if (m.todo) task.append(node('small','','Todo #' + m.todo));
       row.append(mark(row.dataset.state, 0, heldWord(m, members, row.dataset.state)), name, node('span','',m.sprint ? 'Sprint #' + m.sprint : m.working ? 'Sprint unknown' : '—'), task, since, chatLink(m));
       workRows.append(row);
+    };
+    for (const g of arrange(members.map(m => ({ m: m, stateKey: stateOf(m) })), chain)) {
+      if (g.title) workRows.append(groupTitle(g));
+      for (const r of g.rows) drawRow(r.m);
     }
     if (!members.length) workRows.append(node('p','tm-empty','No team members yet.'));
   }
@@ -392,13 +453,17 @@
     }
     // Who works stands first, then who needs a look, then who is free. The sort
     // keeps the order inside each group.
-    const count = { waiting_owner: 0, quiet: 0, working: 0, waiting_member: 0, stopped: 0, limit: 0, free: 0, unknown: 0 };
-    const order = Object.keys(count);
+    const order = STATES;
+    const count = Object.fromEntries(order.map(function (k) { return [k, 0]; }));
     const shown = members.map(function (m) {
       const role = chain.find(function (r) { return r.running && r.member === m.name; });
       return { m: m, role: role, stateKey: stateOf(m, !!role) };
     }).sort(function (a, b) { return order.indexOf(a.stateKey) - order.indexOf(b.stateKey); });
-    for (const { m, role, stateKey } of shown) {
+    for (const g of arrange(shown, chain)) {
+      if (g.title) listEl.append(groupTitle(g));
+      for (const r of g.rows) drawCard(r);
+    }
+    function drawCard({ m, role, stateKey }) {
       count[stateKey]++;
       const card = document.createElement('div');
       card.className = 'tm-card';
@@ -446,12 +511,13 @@
       if (readOnly && m.since) meta.append(node('span','tm-state','Since ' + (formatSince(m.since) || 'unknown')));
       meta.append(stateText);
 
+      if (workedText(m)) meta.append(node('span', 'tm-state', 'Worked ' + workedText(m) + ' so far'));
       meta.insertBefore(mark(stateKey), stateText);
       if (readOnly && m.sprint && !m.state) meta.append(document.createTextNode('Sprint #' + m.sprint));
       if (readOnly) {
         card.append(meta);
         listEl.append(card);
-        continue;
+        return;
       }
 
       const actions = document.createElement('div');
@@ -529,8 +595,11 @@
       lastAddable = Array.isArray(data.addable) ? data.addable : [];
       renderChain(data.chain || [], data.members || []);
       const members = data.members || [];
-      renderMembers(members.filter(m => !m.outside), data.read_only, data.chain || []);
-      renderWork(members);
+      drawLists = function () {
+        renderMembers(members.filter(m => !m.outside), data.read_only, data.chain || []);
+        renderWork(members, data.chain || []);
+      };
+      drawLists();
       views.hidden = false;
       if (!selected) {
         try { selected = sessionStorage.getItem('team.view'); sessionStorage.removeItem('team.view'); } catch {}
@@ -551,7 +620,11 @@
     };
     return;
   }
-  for (const b of views.children) b.onclick = () => switchView(b.dataset.view);
+  for (const b of views.querySelectorAll('[data-view]')) b.onclick = () => switchView(b.dataset.view);
+  sortEl.onchange = () => {
+    try { localStorage.setItem('team.sort', sortEl.value); } catch {}
+    drawLists(); // an open question names its member and stays
+  };
   addBtn.addEventListener('click', () => { if (selected !== 'members') switchView('members'); }, true);
   loadTeam();
   // Keep the list current, but never under a question or an open choice.
