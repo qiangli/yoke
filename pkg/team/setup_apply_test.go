@@ -532,3 +532,92 @@ func TestSetupReplacementWarningsAndSubset(t *testing.T) {
 		t.Fatal("undo did not restore role")
 	}
 }
+
+func TestSetupUndoPreexistingOutsideDependents(t *testing.T) {
+	for _, seat := range []string{"manager", "supervisor"} {
+		for _, scenario := range []string{"unchanged", "new", "changed", "moved", "removed", "legacy"} {
+			t.Run(seat+"/"+scenario, func(t *testing.T) {
+				path, _ := applyFullFleet(t)
+				r, err := load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				prior := r.Roles[seat]
+				prior.Holder = "former"
+				r.Roles[seat] = prior
+				custom := Role{Label: "custom-child", Scope: "host", ReportsTo: seat}
+				r.Roles[custom.Label] = custom
+				if err := save(path, r); err != nil {
+					t.Fatal(err)
+				}
+				preview, err := PreviewSetup()
+				if err != nil {
+					t.Fatal(err)
+				}
+				actor := caller{name: "test-owner", person: true}
+				applied, err := ApplySetup(actor, preview.PlanID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err = load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				u := &r.SetupUndo[len(r.SetupUndo)-1]
+				if len(u.Touched) != 1 || u.Touched[0] != seat {
+					t.Fatalf("touched: %v", u.Touched)
+				}
+				switch scenario {
+				case "new":
+					r.Roles["new-child"] = Role{Label: "new-child", Scope: "host", ReportsTo: seat}
+				case "changed":
+					custom.Holder = "changed"
+					r.Roles[custom.Label] = custom
+				case "moved":
+					custom.ReportsTo = "steward"
+					r.Roles[custom.Label] = custom
+				case "removed":
+					delete(r.Roles, custom.Label)
+				case "legacy":
+					u.OutsideDependencies = nil
+				}
+				if scenario != "unchanged" {
+					if err := save(path, r); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = UndoSetup(actor, applied.UndoID)
+				if scenario != "unchanged" {
+					if err == nil {
+						t.Fatal("expected dependent conflict")
+					}
+					if !sameOrAbsent(t, path, before) {
+						t.Fatal("refused undo wrote roster")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("undo: %v", err)
+				}
+				restored, err := load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(restored.Roles[seat], prior) || !reflect.DeepEqual(restored.Roles[custom.Label], custom) {
+					t.Fatal("undo did not preserve roles")
+				}
+				child := "builder"
+				if seat == "supervisor" {
+					child = "manager"
+				}
+				if !reflect.DeepEqual(restored.Roles[child], r.Roles[child]) {
+					t.Fatalf("changed child %s", child)
+				}
+			})
+		}
+	}
+}

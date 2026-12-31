@@ -17,20 +17,21 @@ import (
 // apply. It lives inside team/roles.json (the setup_undo field), written by
 // the same atomic save as the roles it records — never a second file.
 type SetupUndoRecord struct {
-	ID               string          `json:"id"`
-	At               time.Time       `json:"at"`
-	Actor            string          `json:"actor"`
-	PlanID           string          `json:"plan_id"`
-	Touched          []string        `json:"touched,omitempty"`
-	Existed          map[string]bool `json:"existed,omitempty"`
-	Before           map[string]Role `json:"before,omitempty"`
-	After            map[string]Role `json:"after,omitempty"`
-	AssistantTouched bool            `json:"assistant_touched,omitempty"`
-	AssistantBefore  string          `json:"assistant_before,omitempty"`
-	AssistantAfter   string          `json:"assistant_after,omitempty"`
-	Result           *SetupRecord    `json:"result,omitempty"`
-	AfterAssistant   string          `json:"after_assistant,omitempty"`
-	Used             bool            `json:"used,omitempty"`
+	ID                  string          `json:"id"`
+	At                  time.Time       `json:"at"`
+	Actor               string          `json:"actor"`
+	PlanID              string          `json:"plan_id"`
+	Touched             []string        `json:"touched,omitempty"`
+	Existed             map[string]bool `json:"existed,omitempty"`
+	Before              map[string]Role `json:"before,omitempty"`
+	After               map[string]Role `json:"after,omitempty"`
+	OutsideDependencies map[string]Role `json:"outside_dependencies,omitempty"`
+	AssistantTouched    bool            `json:"assistant_touched,omitempty"`
+	AssistantBefore     string          `json:"assistant_before,omitempty"`
+	AssistantAfter      string          `json:"assistant_after,omitempty"`
+	Result              *SetupRecord    `json:"result,omitempty"`
+	AfterAssistant      string          `json:"after_assistant,omitempty"`
+	Used                bool            `json:"used,omitempty"`
 }
 
 var setupUndoSeq int64
@@ -159,6 +160,10 @@ func ApplySetup(actor caller, planID string, boardPaths ...string) (SetupRecord,
 			return SetupRecord{}, refuse("bashy team show", "assistant has an active hold")
 		}
 	}
+	originalRoles := make(map[string]Role, len(r.Roles))
+	for label, role := range r.Roles {
+		originalRoles[label] = role
+	}
 	undo := SetupUndoRecord{ID: newSetupUndoID(now), At: now.UTC(), Actor: actor.name, PlanID: planID, Existed: map[string]bool{}, Before: map[string]Role{}, After: map[string]Role{}}
 	for _, s := range rec.Seats {
 		if s.Action != ActionApply {
@@ -209,6 +214,16 @@ func ApplySetup(actor caller, planID string, boardPaths ...string) (SetupRecord,
 	if len(undo.Touched) == 0 && !undo.AssistantTouched {
 		rec.Status = StatusUnchanged
 		return rec, nil
+	}
+	touched := make(map[string]bool, len(undo.Touched))
+	for _, label := range undo.Touched {
+		touched[label] = true
+	}
+	undo.OutsideDependencies = make(map[string]Role)
+	for label, role := range originalRoles {
+		if !touched[label] && touched[role.ReportsTo] {
+			undo.OutsideDependencies[label] = role
+		}
 	}
 	for _, label := range setupRoleOrder {
 		if role, ok := r.Roles[label]; ok {
@@ -269,13 +284,18 @@ func UndoSetup(actor caller, undoID string) (SetupRecord, error) {
 	for _, label := range undo.Touched {
 		touched[label] = true
 	}
+	for label, before := range undo.OutsideDependencies {
+		if live, ok := r.Roles[label]; !ok || !reflect.DeepEqual(live, before) {
+			return SetupRecord{}, refuse("bashy team show", "%s dependent role changed since apply (conflict)", label)
+		}
+	}
 	for _, label := range undo.Touched {
 		live, ok := r.Roles[label]
 		if !ok || !reflect.DeepEqual(live, undo.After[label]) {
 			return SetupRecord{}, refuse("bashy team show", "%s changed since apply (conflict)", label)
 		}
 		for other, role := range r.Roles {
-			if role.ReportsTo == label && !touched[other] {
+			if role.ReportsTo == label && !touched[other] && !reflect.DeepEqual(role, undo.OutsideDependencies[other]) {
 				return SetupRecord{}, refuse("bashy team show", "%s has a dependent role %q (conflict)", label, other)
 			}
 		}
