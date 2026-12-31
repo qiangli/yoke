@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -55,6 +56,7 @@ type ShapeMatch struct {
 	Length       int
 	contextStart int
 	contextual   bool
+	block        bool // key material, which may go on past the text at hand
 }
 
 // Redactor masks registered secret values in byte streams. Register all known
@@ -132,7 +134,7 @@ func (r *Redactor) SetShapeReporter(reporter func(ShapeMatch)) {
 // text is reported but, by default, is not changed.
 func (r *Redactor) Redact(b []byte) []byte {
 	cfg := r.snapshot()
-	out, _, findings := cfg.transformPrefix(b, len(b))
+	out, _, findings, _ := cfg.transformPrefix(b, len(b), false, true)
 	cfg.report(findings)
 	return out
 }
@@ -219,6 +221,9 @@ type redactingWriter struct {
 	err     error
 	offset  int
 	idle    *time.Timer
+	// inKey: the output so far ends inside a masked key, whose remaining
+	// lines arrive with a later write.
+	inKey bool
 }
 
 // liveIdleFlush is how long a LiveWriter holds a tail with no further output
@@ -252,7 +257,8 @@ func (w *redactingWriter) Write(p []byte) (int, error) {
 		boundary = 0
 	}
 
-	out, consumed, findings := w.cfg.transformPrefix(combined, boundary)
+	out, consumed, findings, inKey := w.cfg.transformPrefix(combined, boundary, w.inKey, false)
+	w.inKey = inKey
 	if err := writeAll(w.dst, out); err != nil {
 		w.err = err
 		return 0, err
@@ -278,7 +284,8 @@ func (w *redactingWriter) flushIdle() {
 		return
 	}
 	w.cfg = w.live.snapshot()
-	out, consumed, findings := w.cfg.transformPrefix(w.pending, len(w.pending))
+	out, consumed, findings, inKey := w.cfg.transformPrefix(w.pending, len(w.pending), w.inKey, false)
+	w.inKey = inKey
 	if err := writeAll(w.dst, out); err != nil {
 		w.err = err
 		return
@@ -306,7 +313,7 @@ func (w *redactingWriter) Close() error {
 	if w.live != nil {
 		w.cfg = w.live.snapshot()
 	}
-	out, _, findings := w.cfg.transformPrefix(w.pending, len(w.pending))
+	out, _, findings, _ := w.cfg.transformPrefix(w.pending, len(w.pending), w.inKey, true)
 	if err := writeAll(w.dst, out); err != nil {
 		w.err = err
 		return err
@@ -348,7 +355,7 @@ type matchCandidate struct {
 	exact       bool
 }
 
-func (cfg redactorConfig) transformPrefix(b []byte, boundary int) ([]byte, int, []ShapeMatch) {
+func (cfg redactorConfig) transformPrefix(b []byte, boundary int, inKey, final bool) ([]byte, int, []ShapeMatch, bool) {
 	if boundary < 0 {
 		boundary = 0
 	}
@@ -365,12 +372,47 @@ func (cfg redactorConfig) transformPrefix(b []byte, boundary int) ([]byte, int, 
 	if cfg.matcher != nil {
 		cfg.matcher.addCandidates(b, best)
 	}
+	// Control text does not hide a value: what is found in the text without
+	// it is masked in the text with it.
+	plain, cuts := b, []controlCut(nil)
+	if firstControl(b) >= 0 {
+		plain, cuts = stripControl(b)
+		if cfg.matcher != nil {
+			seen := make(map[int]matchCandidate)
+			cfg.matcher.addCandidates(plain, seen)
+			for start, candidate := range seen {
+				start, candidate.end = seenThrough(cuts, start, candidate.end)
+				setCandidate(best, start, candidate)
+			}
+		}
+	}
 
 	var shapes []ShapeMatch
 	if cfg.shape == ShapeMask || cfg.reporter != nil {
-		shapes = detectCredentialShapes(b)
+		shapes = seenThroughShapes(plainCredentialShapes(plain), cuts)
 	}
+	// blockEnd holds where key material ends; a writer reads it to know that
+	// its output stopped inside a key.
+	blockEnd := map[int]bool{}
+	held := -1
 	if cfg.shape == ShapeMask {
+		if inKey {
+			end, wait := keyContinuation(plain, final)
+			if end > 0 {
+				_, end = seenThrough(cuts, 0, end)
+			}
+			if wait {
+				held = end // the rest waits for its line
+			}
+			if end > 0 {
+				setCandidate(best, 0, matchCandidate{end: end, replacement: []byte{}, exact: true})
+			}
+		}
+		for _, finding := range shapes {
+			if finding.block {
+				blockEnd[finding.Offset+finding.Length] = true
+			}
+		}
 		for _, finding := range shapes {
 			// Keep the identifying key/header with a value held for the next write.
 			if finding.contextual && finding.Offset >= boundary && finding.contextStart < boundary {
@@ -388,32 +430,67 @@ func (cfg redactorConfig) transformPrefix(b []byte, boundary int) ([]byte, int, 
 
 	out := make([]byte, 0, boundary)
 	pos := 0
-	for pos < boundary {
+	if held >= 0 && boundary > held {
+		boundary = held
+	}
+	if held == 0 {
+		return out, 0, nil, true
+	}
+	stillInKey := inKey && boundary == 0
+	// Matches are few and the text is long: walk the match starts in order
+	// and copy the text between them whole.
+	starts := make([]int, 0, len(best))
+	for start := range best {
+		starts = append(starts, start)
+	}
+	slices.Sort(starts)
+	for next := 0; pos < boundary; {
+		for next < len(starts) && starts[next] < pos {
+			next++
+		}
+		if next == len(starts) || starts[next] >= boundary {
+			out = append(out, b[pos:boundary]...)
+			pos = boundary
+			stillInKey = false
+			break
+		}
+		if starts[next] > pos {
+			out = append(out, b[pos:starts[next]]...)
+			pos = starts[next]
+		}
 		candidate := best[pos]
-		if candidate.end > pos {
-			// MERGE OVERLAPPING MATCHES. Taking this match and jumping straight to
-			// its end leaks the TAIL of any registered value that starts inside it
-			// and reaches further: with secrets "AAAAbbbb…" at 0 and "bbbb…CCCC" at
-			// 4, consuming 0..15 emits "CCCC" — real secret material — in plaintext.
-			// So extend the redacted span across every match that begins within it.
-			// `end` grows as we scan, and the loop condition re-reads it, so a chain
-			// of overlaps collapses into one span. `pos` then jumps past the whole
-			// span, making this linear overall rather than quadratic.
-			end := candidate.end
-			for scan := pos + 1; scan < end; scan++ {
-				if best[scan].end > end {
-					end = best[scan].end
-				}
-			}
-			// One placeholder names the value that STARTS the span. A merged span can
-			// involve several secrets; naming the first keeps the output stable, and
-			// an operator who sees it should treat every overlapping value as exposed.
-			out = append(out, candidate.replacement...)
-			pos = end
+		if candidate.end <= pos {
+			next++
 			continue
 		}
-		out = append(out, b[pos])
-		pos++
+		// MERGE OVERLAPPING MATCHES. Taking this match and jumping straight to
+		// its end leaks the TAIL of any registered value that starts inside it
+		// and reaches further: with secrets "AAAAbbbb…" at 0 and "bbbb…CCCC" at
+		// 4, consuming 0..15 emits "CCCC" — real secret material — in plaintext.
+		// So extend the redacted span across every match that begins within it.
+		// `end` grows as we scan, and the loop condition re-reads it, so a chain
+		// of overlaps collapses into one span.
+		end := candidate.end
+		for next++; next < len(starts) && starts[next] < end; next++ {
+			if e := best[starts[next]].end; e > end {
+				end = e
+			}
+		}
+		// One placeholder names the value that STARTS the span. A merged span can
+		// involve several secrets; naming the first keeps the output stable, and
+		// an operator who sees it should treat every overlapping value as exposed.
+		out = append(out, candidate.replacement...)
+		pos = end
+		stillInKey = pos == held || pos == len(b) && blockEnd[pos]
+		if !final && !stillInKey && blockEnd[pos] && pos >= boundary {
+			// The key ends where the text at hand ends, but for a line end
+			// or the marks of a next line: that line may be more of it.
+			rest := b[pos:]
+			if firstControl(rest) >= 0 {
+				rest, _ = stripControl(rest)
+			}
+			_, stillInKey = keyContinuation(rest, false)
+		}
 	}
 
 	reported := shapes[:0]
@@ -422,7 +499,7 @@ func (cfg redactorConfig) transformPrefix(b []byte, boundary int) ([]byte, int, 
 			reported = append(reported, finding)
 		}
 	}
-	return out, pos, reported
+	return out, pos, reported, stillInKey
 }
 
 func (cfg redactorConfig) report(findings []ShapeMatch) {
@@ -530,6 +607,29 @@ func (m *valueMatcher) addCandidates(b []byte, best map[int]matchCandidate) {
 }
 
 func detectCredentialShapes(b []byte) []ShapeMatch {
+	if firstControl(b) < 0 {
+		return plainCredentialShapes(b)
+	}
+	plain, cuts := stripControl(b)
+	return seenThroughShapes(plainCredentialShapes(plain), cuts)
+}
+
+// seenThroughShapes places shapes found in stripped text in the text they
+// were stripped from.
+func seenThroughShapes(shapes []ShapeMatch, cuts []controlCut) []ShapeMatch {
+	if len(cuts) == 0 {
+		return shapes
+	}
+	for i, m := range shapes {
+		start, end := seenThrough(cuts, m.Offset, m.Offset+m.Length)
+		shapes[i].Offset, shapes[i].Length = start, end-start
+		shapes[i].contextStart, _ = seenThrough(cuts, m.contextStart, m.contextStart)
+	}
+	return shapes
+}
+
+// plainCredentialShapes reads text that holds no control text.
+func plainCredentialShapes(b []byte) []ShapeMatch {
 	var matches []ShapeMatch
 	for i := 0; i < len(b); {
 		var kind string
@@ -554,14 +654,27 @@ func detectCredentialShapes(b []byte) []ShapeMatch {
 			end = privateKeyHeaderEnd(b, i)
 			if end > i {
 				kind = "private-key"
+				end = keyBodyEnd(b, end)
 			}
 		}
 		if kind == "" {
 			i++
 			continue
 		}
-		matches = append(matches, ShapeMatch{Kind: kind, Offset: i, Length: end - i})
+		matches = append(matches, ShapeMatch{Kind: kind, Offset: i, Length: end - i, block: kind == "private-key"})
 		i = end
+	}
+	known := len(matches)
+	for _, block := range keyBlockShapes(b) {
+		inside := false
+		for _, m := range matches[:known] {
+			if inside = m.block && block.Offset >= m.Offset && block.Offset < m.Offset+m.Length; inside {
+				break
+			}
+		}
+		if !inside {
+			matches = append(matches, block)
+		}
 	}
 	for _, contextual := range contextualCredentialShapes(b) {
 		overlap := false
@@ -646,19 +759,58 @@ func asciiAlphaNum(c byte) bool {
 }
 
 // Credential context avoids masking ordinary identifiers or hashes in prose.
-var credentialContext = regexp.MustCompile(`(?i)(?:\bbearer[ \t]+|[a-z0-9_.-]*(?:token|secret|password|api[_-]?key|credential)["']?[ \t]*[:=][ \t]*["']?)([a-z0-9_~+/=.-]{16,256})`)
+// A name may go on after "secret" (aws_secret_access_key, client_secret_v2)
+// when a separator or "key" follows; a word such as secretary is no name.
+var credentialContext = regexp.MustCompile(`(?i)(?:\bbearer[ \t]+|[a-z0-9_.-]*(?:token|secret(?:[_.-][a-z0-9_.-]*|(?:access)?key)?|password|api[_-]?key|credential)["']?[ \t]*[:=][ \t]*["']?)([a-z0-9_~+/=.-]{16,256})`)
 
 func contextualCredentialShapes(b []byte) []ShapeMatch {
 	var found []ShapeMatch
-	for _, match := range credentialContext.FindAllSubmatchIndex(b, -1) {
-		start, end := match[2], match[3]
-		value := b[start:end]
-		if !credentialEntropy(value) {
-			continue
+	// The expression is slow on long text and a match lies in one line: only
+	// a line that holds one of its words is given to it.
+	for line := 0; line < len(b); {
+		end := len(b)
+		if i := bytes.IndexByte(b[line:], '\n'); i >= 0 {
+			end = line + i
 		}
-		found = append(found, ShapeMatch{Kind: "credential", Offset: start, Length: end - start, contextStart: match[0], contextual: true})
+		if credentialWord(b[line:end]) {
+			for _, match := range credentialContext.FindAllSubmatchIndex(b[line:end], -1) {
+				start, end := line+match[2], line+match[3]
+				if credentialEntropy(b[start:end]) {
+					found = append(found, ShapeMatch{Kind: "credential", Offset: start, Length: end - start, contextStart: line + match[0], contextual: true})
+				}
+			}
+		}
+		line = end + 1
 	}
 	return found
+}
+
+// credentialWord reports a line that holds a word credentialContext needs,
+// in either case of letters.
+func credentialWord(line []byte) bool {
+	for i, c := range line {
+		var word string
+		switch c | 0x20 {
+		case 'b':
+			word = "bearer"
+		case 't':
+			word = "token"
+		case 's':
+			word = "secret"
+		case 'p':
+			word = "password"
+		case 'k':
+			word = "key"
+		case 'c':
+			word = "credential"
+		default:
+			continue
+		}
+		if len(line)-i >= len(word) && bytes.EqualFold(line[i:i+len(word)], []byte(word)) {
+			return true
+		}
+	}
+	return false
 }
 
 func credentialEntropy(value []byte) bool {
