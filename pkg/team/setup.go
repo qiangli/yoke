@@ -1,0 +1,410 @@
+package team
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strconv"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/fleet"
+)
+
+// SetupSchema is the `team setup` record envelope version.
+const SetupSchema = "bashy-team-setup-v1"
+
+// Source values for a seat's level (distinct from BandSource, which is the
+// fleet's own evidence vocabulary: declared, operator, measured, cascade).
+const (
+	SourceMeasuredHere = "measured_here"
+	SourceShipped      = "shipped"
+	SourceEstimated    = "estimated"
+	SourceUnknown      = "unknown"
+)
+
+// Seat actions.
+const (
+	ActionApply     = "apply"
+	ActionAdvise    = "advise"
+	ActionUnchanged = "unchanged"
+	ActionVacant    = "vacant"
+)
+
+// Record statuses.
+const (
+	StatusPreview   = "preview"
+	StatusApplied   = "applied"
+	StatusPartial   = "partial"
+	StatusUnchanged = "unchanged"
+	StatusUndone    = "undone"
+)
+
+// setupRoleOrder fixes the custom reporting chain this story proposes,
+// steward down: supervisor -> manager -> builder.
+var setupRoleOrder = []string{"supervisor", "manager", "builder"}
+
+var setupRequiredBand = map[string][2]int{
+	"supervisor": {5, 5},
+	"manager":    {4, 4},
+	"builder":    {1, 3},
+}
+
+var setupParent = map[string]string{
+	"supervisor": "steward",
+	"manager":    "supervisor",
+	"builder":    "manager",
+}
+
+// SetupSeat is one proposed or applied seat in a `team setup` record.
+type SetupSeat struct {
+	Role       string `json:"role"`
+	Member     string `json:"member,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Target     string `json:"target,omitempty"`
+	Level      *int   `json:"level,omitempty"`
+	Source     string `json:"source,omitempty"`
+	BandSource string `json:"band_source,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	Action     string `json:"action"`
+}
+
+// SetupCost is a benchmark preview's resource estimate. Each field is either
+// a known number with its basis, or nil/empty when not known.
+type SetupCost struct {
+	Tokens        *int64   `json:"tokens,omitempty"`
+	TokensBasis   string   `json:"tokens_basis,omitempty"`
+	Money         *float64 `json:"money,omitempty"`
+	MoneyBasis    string   `json:"money_basis,omitempty"`
+	QuotaPercent  *float64 `json:"quota_percent,omitempty"`
+	Duration      string   `json:"duration,omitempty"`
+	DurationBasis string   `json:"duration_basis,omitempty"`
+}
+
+// EvidenceRef documents where a level came from: this host's own binding
+// evidence, or an attributed offline leaderboard entry.
+type EvidenceRef struct {
+	Kind    string `json:"kind"` // local | board
+	Agent   string `json:"agent,omitempty"`
+	Board   string `json:"board,omitempty"`
+	Link    string `json:"link,omitempty"`
+	Date    string `json:"date,omitempty"`
+	Licence string `json:"licence,omitempty"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+// SetupRecord is the `team setup` preview/apply/undo envelope. Text and JSON
+// output share this one record.
+type SetupRecord struct {
+	Version   string        `json:"version"`
+	PlanID    string        `json:"plan_id"`
+	Status    string        `json:"status"`
+	Seats     []SetupSeat   `json:"seats"`
+	Warnings  []string      `json:"warnings"`
+	NextSteps []string      `json:"next_steps"`
+	Evidence  []EvidenceRef `json:"evidence"`
+	Cost      *SetupCost    `json:"cost,omitempty"`
+	UndoID    string        `json:"undo_id,omitempty"`
+}
+
+// setupCandidate is one active fleet member considered for a seat.
+type setupCandidate struct {
+	name       string
+	model      string
+	target     string
+	band       int
+	source     string // measured_here | shipped | unknown
+	bandSource string // fleet's own vocabulary
+}
+
+func evidenceRank(source string) int {
+	switch source {
+	case SourceMeasuredHere:
+		return 3
+	case SourceShipped:
+		return 2
+	case SourceEstimated:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// bandSourceToSetupSource maps the fleet's evidence vocabulary onto this
+// story's seat-level vocabulary. A cascade is a pre-existing operator
+// judgment about a composite agent, not a run on this host, so it reads as
+// shipped rather than measured_here.
+func bandSourceToSetupSource(bandSource string) string {
+	switch bandSource {
+	case fleet.BandMeasured:
+		return SourceMeasuredHere
+	case fleet.BandOperator, fleet.BandDeclared, fleet.BandCascade:
+		return SourceShipped
+	default:
+		return SourceUnknown
+	}
+}
+
+// setupCandidates lists this host's active fleet members with their
+// effective level and its evidence, validating local evidence first (the
+// fleet ladder's own derived/seeded standings) ahead of anything shipped or
+// estimated. Run counts alone confer no level: an agent with no standing and
+// no seat is unknown, never defaulted to band 1.
+func setupCandidates(cat *fleet.Catalog) ([]setupCandidate, error) {
+	agents, errs := cat.Agents()
+	if len(agents) == 0 && len(errs) > 0 {
+		return nil, errs[0]
+	}
+	ladderData, err := cat.Ladder()
+	if err != nil {
+		return nil, err
+	}
+	standings, _ := cat.Standings(ladderData)
+	out := make([]setupCandidate, 0, len(agents))
+	for _, a := range agents {
+		if a.Retired != nil || a.Ephemeral || a.ClonedFrom != "" || !cat.AgentActive(a) {
+			continue
+		}
+		c := setupCandidate{name: a.Name, source: SourceUnknown}
+		if _, _, m, err := cat.Binding(a.Name); err == nil {
+			c.model, c.target = m.Name, m.Target()
+		}
+		if st, ok := standings[a.Name]; ok && st.Band > 0 {
+			c.band, c.bandSource = st.Band, st.Source
+			c.source = bandSourceToSetupSource(st.Source)
+		}
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out, nil
+}
+
+// bestFor picks the strongest candidate in pool suitable for [lo,hi], else
+// the strongest available fallback, breaking ties by evidence rank then by
+// canonical id. ok is false when pool is empty.
+func bestFor(pool []setupCandidate, lo, hi int) (setupCandidate, bool) {
+	if len(pool) == 0 {
+		return setupCandidate{}, false
+	}
+	rank := func(c setupCandidate) (int, int, int) {
+		suited := 0
+		if c.band >= lo && c.band <= hi {
+			suited = 1
+		}
+		return suited, evidenceRank(c.source)*10 + c.band, -1
+	}
+	best := pool[0]
+	bs, be, _ := rank(best)
+	for _, c := range pool[1:] {
+		cs, ce, _ := rank(c)
+		if cs > bs || (cs == bs && ce > be) || (cs == bs && ce == be && c.name < best.name) {
+			best, bs, be = c, cs, ce
+		}
+	}
+	return best, true
+}
+
+func removeCandidate(pool []setupCandidate, name string) []setupCandidate {
+	out := make([]setupCandidate, 0, len(pool))
+	for _, c := range pool {
+		if c.name != name {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func intPtr(n int) *int { return &n }
+
+func seatFromCandidate(role string, c setupCandidate, action string) SetupSeat {
+	seat := SetupSeat{Role: role, Member: c.name, Model: c.model, Target: c.target, Source: c.source, BandSource: c.bandSource, Action: action}
+	if c.band > 0 {
+		seat.Level = intPtr(c.band)
+	}
+	return seat
+}
+
+// buildSetupProposal computes the seat proposal from the current team graph
+// and fleet evidence. It never writes anything and is the single source of
+// truth both PreviewSetup and ApplySetup compute from, so a plan_id computed
+// by one matches the other when nothing has changed in between.
+func buildSetupProposal(g graph, cat *fleet.Catalog) (SetupRecord, error) {
+	rec := SetupRecord{Version: SetupSchema, Status: StatusPreview, Seats: []SetupSeat{}, Warnings: []string{}, NextSteps: []string{}, Evidence: []EvidenceRef{}}
+	pool, err := setupCandidates(cat)
+	if err != nil {
+		return rec, err
+	}
+	if len(pool) == 0 {
+		rec.Warnings = append(rec.Warnings, "no active team member on this host: run `bashy agent verify` to find or repair a usable tool:model binding, then re-run `bashy team setup`")
+		for _, role := range setupRoleOrder {
+			rec.Seats = append(rec.Seats, SetupSeat{Role: role, Action: ActionVacant, Reason: "no active fleet member"})
+		}
+		rec.Seats = append(rec.Seats,
+			SetupSeat{Role: "steward", Action: ActionAdvise, Reason: "no active fleet member"},
+			SetupSeat{Role: "assistant", Action: ActionVacant, Reason: "no active fleet member"})
+		rec.PlanID = setupPlanID(rec.Seats)
+		return rec, nil
+	}
+
+	chosen := map[string]setupCandidate{}
+	working := pool
+	for _, role := range setupRoleOrder {
+		band := setupRequiredBand[role]
+		pick, ok := bestFor(working, band[0], band[1])
+		if !ok {
+			// The pool emptied out reusing distinct members; reuse the
+			// supervisor rather than leave a seat vacant (a sole or small
+			// fleet is still a valid team).
+			pick = chosen["supervisor"]
+		} else {
+			working = removeCandidate(working, pick.name)
+		}
+		chosen[role] = pick
+		action := ActionApply
+		reason := fmt.Sprintf("%s: active, band %s", pick.name, bandText(pick))
+		if pick.band < band[0] || pick.band > band[1] {
+			if pick.band == 0 {
+				reason = fmt.Sprintf("%s: active, level unknown — no known suitable member for this seat", pick.name)
+			} else {
+				reason = fmt.Sprintf("%s: active, band %s — no known L%d-%d member; strongest available fallback", pick.name, bandText(pick), band[0], band[1])
+			}
+			risk := "weak oversight"
+			if role == "manager" {
+				risk = "planning errors"
+			} else if role == "builder" {
+				risk = "narrower independent review"
+			}
+			rec.Warnings = append(rec.Warnings, fmt.Sprintf(
+				"%s seat: %s. Confirm with real evidence: `bashy team setup --benchmark %s` (run local gated packs) or `bashy team setup --leaderboard FILE` (offline public estimate).",
+				role, risk, pick.name))
+		}
+		seat := seatFromCandidate(role, pick, action)
+		seat.Reason = reason
+		rec.Seats = append(rec.Seats, seat)
+		rec.Evidence = append(rec.Evidence, EvidenceRef{Kind: "local", Agent: pick.name, Detail: fmt.Sprintf("fleet standing: band %s, evidence %s", bandText(pick), orUnknown(pick.source))})
+	}
+	if chosen["supervisor"].name != "" && chosen["supervisor"].name == chosen["manager"].name {
+		rec.Warnings = append(rec.Warnings, fmt.Sprintf("lost independent review: %s holds both supervisor and manager (fleet too small for distinct seats)", chosen["supervisor"].name))
+	}
+
+	// Steward: advice only. A person must claim the seat; this surface never
+	// writes the steward registry.
+	stewardPick, _ := bestFor(pool, 5, 5)
+	if stewardPick.name == "" {
+		stewardPick, _ = bestFor(pool, 0, MaxSetupBand)
+	}
+	stewardSeat := seatFromCandidate("steward", stewardPick, ActionAdvise)
+	stewardSeat.Reason = fmt.Sprintf("advice only: %s is the strongest available L5 candidate; a person must claim the seat", stewardPick.name)
+	rec.Seats = append(rec.Seats, stewardSeat)
+	rec.NextSteps = append(rec.NextSteps, fmt.Sprintf(
+		"To seat %s as steward: `bashy steward authorize --action claim --actor <you> --reason <why>` then `bashy steward claim --grant <id> --intent <what for>`.", stewardPick.name))
+
+	// Assistant: applied through the existing team-assign-assistant path.
+	candidates, err := AssistantCandidates()
+	if err != nil {
+		return rec, err
+	}
+	var assistantPick *AssistantCandidate
+	for i := range candidates {
+		if c, ok := lookupCandidate(pool, candidates[i].Name); ok {
+			if assistantPick == nil || betterAssistant(c, lookupOrZero(pool, assistantPick.Name)) {
+				cp := candidates[i]
+				assistantPick = &cp
+			}
+		}
+	}
+	assistantSeat := SetupSeat{Role: "assistant", Action: ActionVacant, Reason: "no bench member available"}
+	if assistantPick != nil {
+		c, _ := lookupCandidate(pool, assistantPick.Name)
+		assistantSeat = seatFromCandidate("assistant", c, ActionApply)
+		assistantSeat.Member = assistantPick.Name
+		assistantSeat.Reason = fmt.Sprintf("%s: enabled team member, band %s", assistantPick.Name, bandText(c))
+	}
+	rec.Seats = append(rec.Seats, assistantSeat)
+
+	rec.PlanID = setupPlanID(rec.Seats)
+	return rec, nil
+}
+
+// MaxSetupBand bounds the fallback search for an advisory steward candidate.
+const MaxSetupBand = fleet.MaxBand
+
+// assignAssistantFn is AssignAssistant, as a package var so a test can force
+// the assistant step of ApplySetup/UndoSetup to fail without needing a real
+// bench change (which the plan_id staleness check would catch first).
+var assignAssistantFn = AssignAssistant
+
+// setupFleetCatalog resolves the fleet catalog a setup proposal consults.
+// Tests override it with an isolated catalog (fleet.WithRoot +
+// fleet.WithoutCloudOverlay + fleet.WithBaselineFS(fstest.MapFS{})) so a
+// unit test never reads this host's real fleet; production uses the
+// ordinary fleet.New().
+var setupFleetCatalog = fleet.New
+
+func lookupCandidate(pool []setupCandidate, name string) (setupCandidate, bool) {
+	for _, c := range pool {
+		if c.name == name {
+			return c, true
+		}
+	}
+	return setupCandidate{}, false
+}
+
+func lookupOrZero(pool []setupCandidate, name string) setupCandidate {
+	c, _ := lookupCandidate(pool, name)
+	return c
+}
+
+func betterAssistant(a, b setupCandidate) bool {
+	if evidenceRank(a.source) != evidenceRank(b.source) {
+		return evidenceRank(a.source) > evidenceRank(b.source)
+	}
+	if a.band != b.band {
+		return a.band > b.band
+	}
+	return a.name < b.name
+}
+
+func bandText(c setupCandidate) string {
+	if c.band <= 0 {
+		return "unknown"
+	}
+	return "L" + strconv.Itoa(c.band)
+}
+
+func orUnknown(s string) string {
+	if s == "" {
+		return SourceUnknown
+	}
+	return s
+}
+
+// setupPlanID is a stable content hash of the seats a proposal would act on,
+// so an apply can recheck that what the person approved still matches the
+// live fleet and team graph before writing anything.
+func setupPlanID(seats []SetupSeat) string {
+	type key struct {
+		Role, Member, Source, Action string
+		Level                        int
+	}
+	keys := make([]key, len(seats))
+	for i, s := range seats {
+		k := key{Role: s.Role, Member: s.Member, Source: s.Source, Action: s.Action}
+		if s.Level != nil {
+			k.Level = *s.Level
+		}
+		keys[i] = k
+	}
+	data, _ := json.Marshal(keys)
+	sum := sha256.Sum256(data)
+	return "plan-" + fmt.Sprintf("%x", sum[:8])
+}
+
+// PreviewSetup computes the read-only team setup proposal. It never writes.
+func PreviewSetup() (SetupRecord, error) {
+	g, err := loadGraph(time.Now())
+	if err != nil {
+		return SetupRecord{}, err
+	}
+	return buildSetupProposal(g, setupFleetCatalog())
+}

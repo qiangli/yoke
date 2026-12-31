@@ -109,7 +109,7 @@ func NewTeamCmd() *cobra.Command {
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return refuse(commandHelp(cmd), "%v", err)
 	})
-	cmd.AddCommand(newTakeCmd(&jsonOut), newChainCmd(&jsonOut), newShowCmd(&jsonOut), newApplyCmd(&jsonOut), newSaveCmd(&jsonOut), newTemplatesCmd(&jsonOut))
+	cmd.AddCommand(newTakeCmd(&jsonOut), newChainCmd(&jsonOut), newShowCmd(&jsonOut), newApplyCmd(&jsonOut), newSaveCmd(&jsonOut), newTemplatesCmd(&jsonOut), newSetupCmd(&jsonOut))
 	for _, verb := range []string{"add", "set", "rm", "assign", "vacate"} {
 		cmd.AddCommand(newWriteCmd(verb, &jsonOut))
 	}

@@ -1,0 +1,95 @@
+package team
+
+import (
+	"fmt"
+	"io"
+	"strconv"
+
+	"github.com/spf13/cobra"
+)
+
+// newSetupCmd builds `bashy team setup`: a read-only preview of the proposed
+// chain of command for this computer.
+func newSetupCmd(jsonOut *bool) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "setup",
+		Short: "Preview a proposed chain of command for this computer",
+		Args:  argsExactly(0),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			rec, err := PreviewSetup()
+			if err != nil {
+				return err
+			}
+			if *jsonOut {
+				return writeJSON(cmd, rec)
+			}
+			renderSetup(cmd.OutOrStdout(), rec)
+			return nil
+		},
+	}
+	return cmd
+}
+
+func renderSetup(w io.Writer, rec SetupRecord) {
+	fmt.Fprintf(w, "team setup: %s (plan %s)\n", rec.Status, rec.PlanID)
+	for _, s := range rec.Seats {
+		level := "-"
+		if s.Level != nil {
+			level = "L" + strconv.Itoa(*s.Level)
+		}
+		member := s.Member
+		if member == "" {
+			member = "(vacant)"
+		}
+		fmt.Fprintf(w, "  %-12s %-20s %-4s %-13s [%s] %s\n", s.Role, member, level, orUnknown(s.Source), s.Action, s.Reason)
+	}
+	if rec.Cost != nil {
+		c := rec.Cost
+		fmt.Fprintf(w, "cost: tokens=%s (%s) money=%s (%s) duration=%s (%s)\n",
+			optInt64(c.Tokens), orNotKnown(c.TokensBasis), optFloat(c.Money), orNotKnown(c.MoneyBasis), orDash(c.Duration), orNotKnown(c.DurationBasis))
+	}
+	for _, e := range rec.Evidence {
+		if e.Kind == "board" {
+			fmt.Fprintf(w, "evidence: %s %s (%s, %s) %s\n", e.Board, e.Link, e.Date, e.Licence, e.Detail)
+		} else {
+			fmt.Fprintf(w, "evidence: %s %s\n", e.Agent, e.Detail)
+		}
+	}
+	for _, wmsg := range rec.Warnings {
+		fmt.Fprintln(w, "warning: "+wmsg)
+	}
+	for _, n := range rec.NextSteps {
+		fmt.Fprintln(w, "next: "+n)
+	}
+	if rec.UndoID != "" {
+		fmt.Fprintln(w, "undo id: "+rec.UndoID)
+	}
+}
+
+func optInt64(v *int64) string {
+	if v == nil {
+		return "-"
+	}
+	return strconv.FormatInt(*v, 10)
+}
+
+func optFloat(v *float64) string {
+	if v == nil {
+		return "-"
+	}
+	return strconv.FormatFloat(*v, 'f', -1, 64)
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func orNotKnown(s string) string {
+	if s == "" {
+		return "not_known"
+	}
+	return s
+}
