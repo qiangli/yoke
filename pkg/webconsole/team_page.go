@@ -4,6 +4,7 @@
 package webconsole
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -161,7 +162,7 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			State:      m.Activity,
 			LastOutput: m.LastOutput,
 			Starter:    work.Newest.Starter,
-			ReportsTo:  m.ReportsTo,
+			ReportsTo:  cmp.Or(work.Newest.ReportsTo, m.ReportsTo),
 			OneShot:    work.Newest.OneShot,
 			Window:     work.Newest.WindowKey,
 			Task:       m.Task,

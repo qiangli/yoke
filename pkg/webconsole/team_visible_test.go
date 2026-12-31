@@ -3,6 +3,7 @@
 package webconsole
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -61,6 +62,25 @@ func TestTeamVisible(t *testing.T) {
 	if strings.Contains(body, "red flowers") || strings.Contains(get(path, false), "red flowers") || !strings.Contains(get(path, true), "red flowers") {
 		t.Fatal("preview access")
 	}
+	// The chat opens the newest work, so the one to ask is that work's boss,
+	// not the boss of the more urgent work that gives the status.
+	next := c
+	next.ID, next.Sprint, next.LogPath, next.Joined = "oneshot-next", 28, "", time.Now().Format(time.RFC3339)
+	if err := room.Join(next); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Members []teamMemberView `json:"members"`
+	}
+	if err := json.Unmarshal([]byte(get("/api/team", true)), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range got.Members {
+		if m.Name == "yara-tm" && (m.State != "quiet" || m.ReportsTo != "conductor:28" || m.Window == key) {
+			t.Errorf("two background jobs: %+v", m)
+		}
+	}
+	room.Leave(next.ID)
 	// A one-shot member's log is JSON event lines, not a terminal: text in it
 	// that looks like a question (here "Continue? (y/n)") must never turn
 	// into "waits for you" — only working or quiet apply. Because yara-tm is on

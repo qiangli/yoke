@@ -94,13 +94,25 @@ func (m *Member) applyActivity(c room.Card, waits map[string]string, now time.Ti
 }
 
 // Work groups the inventory by lasting identity. The most urgent assignment
-// supplies the status, while chat follows the most recently joined window.
+// supplies the status. Chat follows the most recently joined window that takes
+// messages. A stopped window takes none now, and a one-shot, such as the turn that
+// answers the person right now, never does; they are chosen only without a better one.
 type Work struct {
 	Member
 	Sessions   []string
 	Newest     Member
 	Leased     bool
 	StopSprint int64
+}
+
+func chatRank(m Member) int {
+	switch {
+	case m.OneShot:
+		return 2
+	case m.Turn != nil: // set only while it is stopped, also when a question waits
+		return 1
+	}
+	return 0
 }
 
 func GroupWork(rows []Member) []Work {
@@ -123,7 +135,8 @@ func GroupWork(rows []Member) []Work {
 		}
 		if m.Session != "" && (m.Working() || m.WindowKey != "") {
 			w.Sessions = append(w.Sessions, m.Session)
-			if w.Newest.Session == "" || m.Joined.After(w.Newest.Joined) {
+			better := chatRank(m) - chatRank(w.Newest)
+			if w.Newest.Session == "" || better < 0 || better == 0 && m.Joined.After(w.Newest.Joined) {
 				w.Newest = m
 			}
 		}

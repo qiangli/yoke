@@ -25,7 +25,7 @@ func TestTeamVisibleBrowser(t *testing.T) {
  {"role":"worker","kind":"worker","member":"reed","name":"Reed","reports_to":"conductor:27","sprint":27,"running":true,"task":"Check the seed order"}],
  "members":[
  {"name":"lark","nick":"Lark","agent_key":"lark","sessions":2,"working":true,"leased":true,"state":"waiting_owner","sprint":27,"task":"Choose a planting date","since":"2026-12-30T08:40:00-08:00","last_output":"2026-12-30T09:14:00-08:00","window":"11111111111111111111111111111111"},
- {"name":"reed","nick":"Reed","agent_key":"reed","working":true,"leased":false,"one_shot":true,"starter":"Moss","state":"quiet","sprint":27,"task":"Check the seed order","since":"2026-12-30T08:44:00-08:00","last_output":"2026-12-30T09:01:00-08:00","window":"22222222222222222222222222222222"},
+ {"name":"reed","nick":"Reed","agent_key":"reed","working":true,"leased":false,"one_shot":true,"starter":"Someone else","reports_to":"conductor:27","state":"quiet","sprint":27,"task":"Check the seed order","since":"2026-12-30T08:44:00-08:00","last_output":"2026-12-30T09:01:00-08:00","window":"22222222222222222222222222222222"},
  {"name":"moss","nick":"Moss","agent_key":"moss","working":true,"leased":false,"state":"working","sprint":27,"task":"Plan the garden","since":"2026-12-30T08:30:00-08:00","last_output":"2026-12-30T09:19:00-08:00","window":"33333333333333333333333333333333"},
  {"name":"fern","nick":"Fern","agent_key":"44444444444444444444444444444444","state":"free"}]}`
 	var visitor atomic.Bool
@@ -61,7 +61,7 @@ func TestTeamVisibleBrowser(t *testing.T) {
 					io.WriteString(w, `{"ok":true}`)
 					return
 				}
-				io.WriteString(w, `{"can_start":true,"seats":[{"id":"session:old","name":"Lark","live":true,"agent_key":"old","session_key":"55555555555555555555555555555555"},{"id":"session:lark","name":"Lark","live":true,"agent_key":"lark","session_key":"11111111111111111111111111111111"}],"messages":[]}`)
+				io.WriteString(w, `{"can_start":true,"seats":[{"id":"session:old","name":"Lark","live":true,"agent_key":"old","session_key":"55555555555555555555555555555555"},{"id":"session:lark","name":"Lark","live":true,"agent_key":"lark","session_key":"11111111111111111111111111111111"},{"id":"manager:27","name":"Moss","live":true,"agent_key":"moss","session_key":"33333333333333333333333333333333"}],"messages":[]}`)
 			default:
 				next.ServeHTTP(w, r)
 			}

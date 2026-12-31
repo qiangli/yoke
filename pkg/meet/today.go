@@ -25,8 +25,11 @@ import (
 )
 
 type TodaySeat struct {
-	Notice     string `json:"notice,omitempty"`
-	RoleKey    string `json:"role_key,omitempty"`
+	Notice  string `json:"notice,omitempty"`
+	RoleKey string `json:"role_key,omitempty"`
+	// MemberKey is the member's own key on a window it opened itself, so a
+	// link to the member finds the window.
+	MemberKey  string `json:"member_key,omitempty"`
 	SessionKey string `json:"session_key,omitempty"`
 	Context    string `json:"context,omitempty"`
 	Stopped    string `json:"stopped,omitempty"`

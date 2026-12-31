@@ -17,6 +17,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/team"
 )
 
 // Each fake window has an actual local process, but never an agent or a socket.
@@ -322,6 +323,31 @@ func TestTodayWindowRoleKeys(t *testing.T) {
 	*cards = (*cards)[6:]
 	if remaining := keys(); remaining["supervisor:2"] != first["supervisor:2"] || remaining["supervisor:1"] == remaining["supervisor:2"] {
 		t.Errorf("survivor took over another conversation: %v -> %v", first, remaining)
+	}
+}
+
+// A link to a member finds its window, also while the window holds a role.
+func TestTodayWindowMemberKey(t *testing.T) {
+	cards := windowFixture(t)
+	(*cards)[0].Member, (*cards)[6].Member = "tm-moss", "tm-reed" // the manager of 19, and a free window
+	rows, err := TodaySeats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for member, id := range map[string]string{"tm-moss": (*cards)[0].ID, "tm-reed": (*cards)[6].ID} {
+		key, found := team.ConversationKey(member), 0
+		for _, s := range rows {
+			if s.AgentKey != key && s.MemberKey != key {
+				continue
+			}
+			found++
+			if s.card.ID != id {
+				t.Errorf("%s leads to %q", member, s.card.ID)
+			}
+		}
+		if found == 0 {
+			t.Errorf("no window of %s", member)
+		}
 	}
 }
 

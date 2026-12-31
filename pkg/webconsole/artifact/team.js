@@ -145,8 +145,7 @@
     const last = formatSince(m.last_output) || 'unknown';
     meta.append(node('span', 'tm-state', 'Since ' + when + (m.window ?
       ' · Last output ' + last : '')));
-    if (m.one_shot) meta.append(node('span', 'tm-state', m.starter ?
-      'One-shot · Contact ' + m.starter + ' to reply.' : 'One-shot · Starter unknown.'));
+    if (m.one_shot) meta.append(node('span', 'tm-state', 'Background work · takes no messages'));
   }
 
   function chatLink(m) {

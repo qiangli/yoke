@@ -84,6 +84,25 @@ func TestTeamVisibleGroupWork(t *testing.T) {
 	if len(rows) != 2 || rows[0].Session != "before" || rows[0].Newest.Session != "after" || len(rows[0].Sessions) != 2 || len(rows[1].Sessions) != 0 {
 		t.Fatal(rows)
 	}
+	// The turn that answers the person is newer, but takes no message. A member
+	// with one-shots only keeps the newest of them.
+	turn := Member{Name: "Lark", Session: "turn", State: "live", Activity: "working", OneShot: true, Joined: now.Add(time.Minute)}
+	for _, order := range [][]Member{{turn, latest, old}, {old, latest, turn}, {latest, turn, old}} {
+		if got := GroupWork(order)[0]; got.Newest.Session != "after" || len(got.Sessions) != 3 {
+			t.Fatalf("chat would open %q", got.Newest.Session)
+		}
+	}
+	stopped := Member{Name: "Lark", Session: "stopped", State: "live", Activity: "waiting_owner", Turn: &room.TurnStop{State: "limit"}, Joined: now.Add(time.Minute)}
+	for _, order := range [][]Member{{stopped, latest, turn}, {turn, latest, stopped}} {
+		if got := GroupWork(order)[0].Newest.Session; got != "after" {
+			t.Fatalf("a stopped session wins: %q", got)
+		}
+	}
+	first := turn
+	first.Session, first.Joined = "first", now
+	if got := GroupWork([]Member{first, turn})[0].Newest.Session; got != "turn" {
+		t.Fatalf("one-shots only: %q", got)
+	}
 	if room.TaskTodo("Sprint 27 todo #108 garden") != "108" || room.TaskTodo("todo 1 todo 2") != "" || room.TaskSprint("Sprint 27 Sprint 28") != 0 {
 		t.Fatal("ambiguous assignment")
 	}

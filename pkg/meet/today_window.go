@@ -104,6 +104,9 @@ func todayWindows(out []TodaySeat, cards, shells []room.Card, sprints []role.Spr
 			continue
 		}
 		s.SessionKey = windowKey(c)
+		if c.Member != "" && s.AgentKey != team.ConversationKey(c.Member) {
+			s.MemberKey = team.ConversationKey(c.Member)
+		}
 		s.instance = claims[c.ID]
 		if c.Turn != nil && c.Turn.State == "limit" && !c.Turn.Blocks(now) {
 			s.Notice = "plan limit reached earlier, may work again"

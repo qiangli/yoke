@@ -791,6 +791,7 @@
     active = '',
     view = {},
     members = [],
+    chain = [],
     agents = [],
     timer, epoch = 0,
     rendered = '',
@@ -852,7 +853,9 @@
   } catch {}
   function openWanted(focus = false) {
     const [role, number] = wanted.split(':');
-    const a = agents.find(a => role === 'window' ?
+    // A member's entry in the list can be its background work only. The session
+    // that takes messages goes first.
+    const a = role === 'member' && agents.find(a => a.running && (a.id === number || a.member_key === number)) || agents.find(a => role === 'window' ?
       a.session_key === number || a.one_shot && a.window === number : role === "member" ? a.id === number : a.seats.includes(wanted));
     wanted = '';
     try { sessionStorage.removeItem(opening) } catch {}
@@ -1286,7 +1289,8 @@
   }
   function showIdle(a) {
     idleText.textContent = a.stopped ? 'This session cannot be watched while it is stopped.' :
-      a.nick + ' has no running session, so there is no terminal to show.';
+      a.nick + (a.one_shot || a.busy ? ' is working in the background. That work has no terminal to show.' :
+      ' has no running session, so there is no terminal to show.');
     startSession.hidden = !(view.can_start && a.memberName && !a.busy && !a.stopped && !a.session_key);
     idle.hidden = false;
     marked();
@@ -1336,6 +1340,15 @@
   };
   window.addEventListener('pagehide', closeViewer);
 
+  // Who to ask about background work: the one it reports to, or the assistant,
+  // and only one that takes messages now.
+  function bossOf(a) {
+    const up = a.reports_to || '', name = up.startsWith('member:') ? up.slice(7) : chain.find(r => r.role === up)?.member;
+    const can = agents.filter(o => o !== a && o.running && !o.stopped);
+    return can.find(o => o.seats.includes(up.replace('conductor:', 'manager:')) || name && [o.name, o.memberName].includes(name)) ||
+      can.find(o => o.seats.includes('assistant'));
+  }
+
   function draw() {
     const a = current();
     if (!a) return;
@@ -1347,19 +1360,17 @@
     }
     assistantAction();
     const task = (a.task || '').trim().replace(/[.]+$/, '');
-    availability.textContent = a.one_shot ? 'This one-shot cannot take an answer. ' +
-      (a.starter ? 'Contact ' + a.starter + ' instead.' : 'Starter unknown.') : ended ? a.nick + "'s session has ended." : a.stopped ?
+    const boss = a.one_shot && bossOf(a);
+    availability.textContent = a.one_shot ? a.nick + ' is working in the background and takes no messages until this work ends.' +
+      (boss ? ' Contact ' + boss.nick + ' instead.' : '') : ended ? a.nick + "'s session has ended." : a.stopped ?
       'This session cannot take messages while stopped.' : a.busy ? a.nick + ' is busy with other work' + (task ? ': ' + task : '') +
       '.' :
       a.seat && !a.running && a.seat !== 'assistant' ? a.nick +
       "'s session has ended. Your message waits for the next one." : '';
-    if (a.one_shot && a.starter) {
-      const starter = agents.find(other => other !== a && [other.name,other.memberName,other.nick].includes(a.starter));
-      if (starter) {
-        const contact = button('starter','Chat with ' + starter.nick);
-        contact.onclick = () => choose(starter);
-        availability.append(' ', contact);
-      }
+    if (boss) {
+      const contact = button('starter','Chat with ' + boss.nick);
+      contact.onclick = () => choose(boss);
+      availability.append(' ', contact);
     }
     availability.hidden = !availability.textContent;
     agent.replaceChildren(...label(a, false));
@@ -1492,8 +1503,10 @@
       if (!account && data.can_start) {
         // Assignment and starting a session are separate owner actions.
         const team = await fetch('/api/team', {cache: 'no-store'}).catch(() => null);
-        members = team?.ok ? (await team.json()).members || [] : [];
-      } else members = [];
+        ({members = [], chain = []} = team?.ok ? await team.json() : {});
+        members ||= [];
+        chain ||= [];
+      } else members = chain = [];
       if (n !== epoch) return;
       roster();
       if (data.needs_assistant && account && current()?.seat === 'assistant') status(
