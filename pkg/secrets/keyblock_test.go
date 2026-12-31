@@ -16,22 +16,26 @@ import (
 	"time"
 )
 
-// maskShapes masks as for a reader away from the machine: with the rule for
-// key material that has no header. maskLocal masks as by default.
+// maskShapes masks as a caller does that does not say where its text goes:
+// with the rule for key material that has no header, as for a reader away
+// from the machine. maskLocal masks as a place at the machine that says so.
 func maskShapes(t *testing.T, text string) string {
-	t.Helper()
-	return string(shapeMasker(true).Redact([]byte(text)))
-}
-
-func maskLocal(t *testing.T, text string) string {
 	t.Helper()
 	return string(shapeMasker(false).Redact([]byte(text)))
 }
 
-func shapeMasker(blocks bool) *Redactor {
+func maskLocal(t *testing.T, text string) string {
+	t.Helper()
+	return string(shapeMasker(true).Redact([]byte(text)))
+}
+
+// shapeMasker with local false says nothing: SetLocal is not called at all.
+func shapeMasker(local bool) *Redactor {
 	r := NewRedactor()
 	_ = r.SetShapeMode(ShapeMask)
-	r.SetEncodedBlocks(blocks)
+	if local {
+		r.SetLocal(true)
+	}
 	return r
 }
 
@@ -93,15 +97,15 @@ func TestKeyBodyIsMasked(t *testing.T) {
 		if !strings.Contains(out, c.keep) {
 			t.Errorf("%s: want %q in\n%s", c.name, c.keep, out)
 		}
-		// A key under its header is masked the same by default; lines
-		// without a header are then left as they are.
+		// A key under its header is masked the same at the machine; lines
+		// without a header are left as they are there.
 		local := maskLocal(t, c.text)
 		if strings.Contains(c.keep, "key-or-encoded-block") {
 			if local != c.text {
-				t.Errorf("%s, by default: changed\n%s", c.name, local)
+				t.Errorf("%s, at the machine: changed\n%s", c.name, local)
 			}
 		} else if local != out {
-			t.Errorf("%s, by default: want the same as from away, got\n%s", c.name, local)
+			t.Errorf("%s, at the machine: want the same as from away, got\n%s", c.name, local)
 		}
 	}
 }
@@ -148,7 +152,7 @@ func TestKeyBlockFalseAlarms(t *testing.T) {
 		t.Errorf("picture in base64:\n%s", out)
 	}
 	if out := maskLocal(t, image); out != image {
-		t.Errorf("picture in base64, by default:\n%s", out)
+		t.Errorf("picture in base64, at the machine:\n%s", out)
 	}
 	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
@@ -160,18 +164,32 @@ func TestKeyBlockFalseAlarms(t *testing.T) {
 		t.Errorf("certificate:\n%s", out)
 	}
 	if out := maskLocal(t, cert); out != cert {
-		t.Errorf("certificate, by default:\n%s", out)
+		t.Errorf("certificate, at the machine:\n%s", out)
 	}
-	// What masks shell output and logs at the machine keeps both as well.
-	var shell bytes.Buffer
+	// A log at the machine says so itself and keeps both.
+	var shell, records bytes.Buffer
 	w := NewHostRedactingWriter(&shell)
 	w.Write([]byte(cert + image))
 	w.Close()
-	if shell.String() != cert+image || string(EnvValueRedactor(nil).Redact([]byte(cert))) != cert {
-		t.Errorf("certificate and picture in output at the machine:\n%s", shell.String())
+	NewHostRecordWriter(&records).Write([]byte(cert + image))
+	if shell.String() != cert+image || records.String() != cert+image {
+		t.Errorf("certificate and picture in a log at the machine:\n%s\n%s", shell.String(), records.String())
 	}
-	if found := DetectCredentialShapes([]byte(cert + image)); len(found) != 0 {
-		t.Errorf("certificate and picture reported as %d credential shapes", len(found))
+	if found := DetectLocalCredentialShapes([]byte(cert + image)); len(found) != 0 {
+		t.Errorf("certificate and picture reported at the machine as %d credential shapes", len(found))
+	}
+	// A caller that does not say which side it is on gets the stricter rule.
+	for name, out := range map[string]string{
+		"NewRedactor":       maskShapes(t, cert),
+		"EnvValueRedactor":  string(EnvValueRedactor(nil).Redact([]byte(cert))),
+		"RedactKnownValues": RedactKnownValues(cert),
+	} {
+		if out != "-----BEGIN CERTIFICATE-----\n[redacted:key-or-encoded-block]\n-----END CERTIFICATE-----\n" {
+			t.Errorf("%s, side not said:\n%s", name, out)
+		}
+	}
+	if found := DetectCredentialShapes([]byte(cert + image)); len(found) != 2 || found[0].Kind != "key-or-encoded-block" {
+		t.Errorf("certificate and picture, side not said: %d credential shapes", len(found))
 	}
 	_ = lines
 }
@@ -244,11 +262,11 @@ func TestKeyInAStreamIsMasked(t *testing.T) {
 			sizes = append(sizes, -split)
 		}
 		for _, size := range sizes {
-			for _, blocks := range []bool{true, false} {
-				if name == "context" && !blocks {
-					continue // no header: masked only for a reader away
+			for _, local := range []bool{false, true} {
+				if name == "context" && local {
+					continue // no header: left as it is at the machine
 				}
-				r := shapeMasker(blocks)
+				r := shapeMasker(local)
 				var out bytes.Buffer
 				w := r.Writer(&out)
 				if size < 0 { // two writes, divided at -size
@@ -296,7 +314,7 @@ func TestMaskingFiveMegabytes(t *testing.T) {
 		}
 	}
 	text := b.String()
-	r := shapeMasker(true)
+	r := shapeMasker(false)
 	best := time.Hour
 	var out []byte
 	for range 3 {

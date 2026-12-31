@@ -67,7 +67,7 @@ type Redactor struct {
 	secrets  []registeredSecret
 	matcher  *valueMatcher
 	shape    ShapeMode
-	blocks   bool
+	local    bool
 	reporter func(ShapeMatch)
 	host     *Redactor
 }
@@ -122,15 +122,17 @@ func (r *Redactor) SetShapeMode(mode ShapeMode) error {
 	return nil
 }
 
-// SetEncodedBlocks widens the shapes by key material that stands without a
-// header: two or more lines in a row of base64, named key-or-encoded-block.
-// It is off by default, because the body of a certificate and a picture or
-// archive written out in base64 have the same form, and a reader at the
-// machine wants to see them. A caller that answers somebody away from the
-// machine turns it on. A private key under its header is covered either way.
-func (r *Redactor) SetEncodedBlocks(on bool) {
+// SetLocal says that the masked text stays at the machine: shell output, a
+// log, a note. Key material that stands without a header (two or more lines
+// in a row of base64, named key-or-encoded-block) is then left as it is,
+// because the body of a certificate and a picture or archive written out in
+// base64 have the same form, and a reader at the machine wants to see them.
+// A Redactor that is not told is the strict one: its text may go to somebody
+// away from the machine, and such lines are masked. A private key under its
+// header is masked either way.
+func (r *Redactor) SetLocal(on bool) {
 	r.mu.Lock()
-	r.blocks = on
+	r.local = on
 	r.mu.Unlock()
 }
 
@@ -162,9 +164,15 @@ func (r *Redactor) Writer(w io.Writer) io.WriteCloser {
 // DetectCredentialShapes finds common credential shapes without returning the
 // matching text. Shape detection is intentionally a warning signal: callers
 // should expect false positives and should not silently alter output from this
-// function alone. Key material without a header is not looked for; see
-// SetEncodedBlocks.
+// function alone. It reads by the strict rule, as a Redactor does that was
+// not told where its text goes; see SetLocal.
 func DetectCredentialShapes(b []byte) []ShapeMatch {
+	return detectCredentialShapes(b, true)
+}
+
+// DetectLocalCredentialShapes is DetectCredentialShapes for text that stays
+// at the machine: key material without a header is not looked for.
+func DetectLocalCredentialShapes(b []byte) []ShapeMatch {
 	return detectCredentialShapes(b, false)
 }
 
@@ -221,7 +229,7 @@ func (r *Redactor) snapshot() redactorConfig {
 	return redactorConfig{
 		matcher:  matcher,
 		shape:    r.shape,
-		blocks:   r.blocks,
+		blocks:   !r.local,
 		reporter: r.reporter,
 		tailLen:  tailLen,
 	}

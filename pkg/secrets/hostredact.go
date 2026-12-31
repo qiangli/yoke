@@ -24,5 +24,7 @@ func RegisterHostSecret(name, value string) error { return hostRedactor.Register
 // Registration remains live after writer creation. Close flushes its held tail
 // without closing dst; callers must close it before closing their log file.
 func NewHostRedactingWriter(dst io.Writer) io.WriteCloser {
-	return EnvValueRedactor(os.Environ()).LiveWriter(dst)
+	r := EnvValueRedactor(os.Environ())
+	r.SetLocal(true) // a log at the machine
+	return r.LiveWriter(dst)
 }

@@ -13,9 +13,10 @@ import "bytes"
 //
 // What else has that form is masked too, and named honestly: the body of a
 // public certificate, and a picture or archive written out in base64. For
-// that reason the rule without a header is asked for (SetEncodedBlocks) by a
-// caller that answers somebody away from the machine; by default only the
-// key under its header is masked. What stays readable under the rule: one long line (a checksum in a lock file, a key in
+// that reason a place whose text stays at the machine (shell output, a log,
+// a note) says so with SetLocal and keeps lines without a header; every
+// other caller, and so every answer that leaves the machine, masks them.
+// What stays readable under the rule: one long line (a checksum in a lock file, a key in
 // authorized_keys form), lines of digits and one case of letters (a list of
 // hashes in hex), and lines that each end in "=" (a list of digests).
 
