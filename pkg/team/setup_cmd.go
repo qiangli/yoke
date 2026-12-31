@@ -70,10 +70,10 @@ func newSetupCmd(jsonOut *bool) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&apply, "apply", false, "apply the previewed plan, or confirm --undo / --benchmark")
+	cmd.Flags().BoolVar(&apply, "apply", false, "verified person only: apply the previewed plan, or confirm --undo / --benchmark")
 	cmd.Flags().StringVar(&planID, "plan-id", "", "the plan_id from a current preview; required with --apply")
 	cmd.Flags().StringVar(&undoID, "undo", "", "undo_id from a previous apply; use with --apply to confirm")
-	cmd.Flags().StringVar(&benchmarkAgent, "benchmark", "", "preview, or with --apply run, calibrated local benchmark packs for an agent")
+	cmd.Flags().StringVar(&benchmarkAgent, "benchmark", "", "preview costs; with --apply run supported calibrated packs for an agent (person only)")
 	cmd.Flags().StringVar(&leaderboardFile, "leaderboard", "", "offline attributed public leaderboard scores file for an estimate")
 	return cmd
 }
