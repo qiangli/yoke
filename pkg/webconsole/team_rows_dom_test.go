@@ -98,3 +98,41 @@ func TestTeamTaskDisplay(t *testing.T) {
 	}
 	assertNoJSErrors(t, "team tasks", errs())
 }
+
+func TestTeamHostDuties(t *testing.T) {
+	const data = `{"chain":[
+		{"role":"assistant","kind":"assistant","member":"fern","running":true},
+		{"role":"steward","kind":"steward","member":"oak","running":true}],
+		"members":[
+		{"name":"fern","nick":"Fern","agent_key":"fern","working":true,"state":"working","task":"20261231-125759.665051000"},
+		{"name":"oak","nick":"Oak","agent_key":"oak","working":true,"state":"working","task":"No task taken"},
+		{"name":"elm","nick":"Elm","agent_key":"elm","working":true,"state":"working"}]}`
+	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/team" {
+				io.WriteString(w, data)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	var rows map[string]string
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/team/"), chromedp.Click(`[data-view="work"]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`[data-key="work:fern"]`, chromedp.ByQuery),
+		chromedp.Evaluate(`Object.fromEntries([...document.querySelectorAll('#team-work-rows [data-key]')].map(row => [row.dataset.key, row.innerText]))`, &rows)); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string][]string{
+		"fern": {"Personal assistant", "Handles your requests"},
+		"oak":  {"Steward", "Coordinates sprint managers"},
+		"elm":  {"Sprint unknown", "No task given"},
+	} {
+		row := rows["work:"+id]
+		for _, word := range want {
+			if !strings.Contains(row, word) {
+				t.Errorf("%s missing %q in %q", id, word, row)
+			}
+		}
+	}
+	assertNoJSErrors(t, "host duties", errs())
+}
