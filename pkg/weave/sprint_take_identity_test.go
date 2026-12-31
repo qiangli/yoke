@@ -216,6 +216,7 @@ func TestGatewaySprintManagerRequest(t *testing.T) {
 }
 
 func TestGatewaySprintLeaseStaysLocal(t *testing.T) {
+	const checksum = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 	for _, verb := range []string{"take", "start"} {
 		t.Run(verb, func(t *testing.T) {
 			takeFixture(t, "painter")
@@ -227,6 +228,13 @@ func TestGatewaySprintLeaseStaysLocal(t *testing.T) {
 			token := readSprintLeaseToken(1, "painter")
 			if token == "" || strings.Contains(out, token) || strings.Contains(out, "save privately") {
 				t.Fatal("expected a locally saved lease only")
+			}
+			masked := gatewayResultText("sha256=" + checksum + "\nlease=" + token + "\n")
+			if strings.Contains(masked, token) || strings.Contains(masked, strings.ToUpper(token)) {
+				t.Fatalf("gateway result leaked store lease token: %q", masked)
+			}
+			if !strings.Contains(masked, checksum) {
+				t.Fatalf("gateway result masked unrelated checksum: %q", masked)
 			}
 		})
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/meet"
+	"github.com/qiangli/yoke/pkg/secrets"
 	shapestate "github.com/qiangli/yoke/pkg/shape/state"
 )
 
@@ -435,7 +437,55 @@ func (g *gatewayConductor) emit(ctx context.Context, id, kind string, payload an
 	return err
 }
 
+func maskSprintLeaseTokens(text string) string {
+	dir, err := sprintStoreDir()
+	if err != nil || strings.TrimSpace(dir) == "" {
+		return text
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return text
+	}
+	r := secrets.NewRedactor()
+	registered := false
+	for _, entry := range entries {
+		lower := strings.ToLower(entry.Name())
+		if !strings.HasSuffix(lower, ".token") && !strings.HasPrefix(lower, ".lease-token-") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(f, 512))
+		f.Close()
+		if readErr != nil {
+			continue
+		}
+		tok := strings.TrimSpace(string(data))
+		if tok == "" {
+			continue
+		}
+		if r.Register("sprint-lease-token", tok) == nil {
+			registered = true
+		}
+		if upper := strings.ToUpper(tok); upper != tok {
+			_ = r.Register("sprint-lease-token", upper)
+		}
+	}
+	if !registered {
+		return text
+	}
+	return string(r.Redact([]byte(text)))
+}
+
 func gatewayResultText(text string) string {
+	text = maskSprintLeaseTokens(text)
 	const hint = "\nOutput trimmed. Narrow the command (sprint board --column doing --brief or sprint status) or open the tool's pushed view."
 	limit, err := strconv.Atoi(os.Getenv("BASHY_GATEWAY_RESULT_BYTES"))
 	if err != nil || limit < len(hint) {
