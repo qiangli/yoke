@@ -419,6 +419,9 @@ func TestLooksLikeQuestionForm(t *testing.T) {
 	if !looksLikeQuestionForm("❯ Allow\r\n  - Deny\r\n  - Cancel\r\n• Enter to confirm\r\n") {
 		t.Error("the footer below listed options let input through")
 	}
+	if !looksLikeQuestionForm("❯ Allow\r\n  • Deny\r\n  • Cancel\r\n") {
+		t.Error("options with a dot let input through")
+	}
 	if !looksLikeQuestionForm("Theme\r\n❯ Dark\r\n  - Light\r\n  - System\r\n") {
 		t.Error("the cursor on a plain first choice not read as a form: an Enter would choose it")
 	}

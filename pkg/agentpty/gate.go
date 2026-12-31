@@ -354,7 +354,8 @@ var formCursorRow = regexp.MustCompile(`^\s*[❯›➤]\s*(\d+[.)]|[-•])?\s*\S
 // one of these before their own words and tool runs. So such a row right after
 // a mark on plain text makes it a message in the talk; read as a form, it held
 // all input for good. A mark on a numbered or listed option, or one with listed
-// options below it, stays a form: an Enter would answer it.
+// options below it, stays a form: an Enter would answer it. Only Codex, whose
+// mark is ›, puts • before its words; • under another mark is an option.
 var agentWordsRow = regexp.MustCompile(`^\s*[•▸⏺✻]\s`)
 
 // looksLikeQuestionForm reports whether the screen shows an open
@@ -366,10 +367,10 @@ var agentWordsRow = regexp.MustCompile(`^\s*[•▸⏺✻]\s`)
 // row, no option rows) is not a form.
 func looksLikeQuestionForm(tail string) bool {
 	screen := screenEnd(tail, trustDialogLines)
-	options, cursor, plain := 0, false, false
+	options, cursor, plain, codex := 0, false, false, false
 	for _, row := range strings.Split(screen, "\n") {
 		text := ScreenText(row)
-		words := agentWordsRow.MatchString(text)
+		words := agentWordsRow.MatchString(text) && (codex || !strings.HasPrefix(strings.TrimSpace(text), "•"))
 		if formOptionRow.MatchString(text) {
 			options++
 			plain = plain && words
@@ -377,6 +378,7 @@ func looksLikeQuestionForm(tail string) bool {
 		if m := formCursorRow.FindStringSubmatch(text); m != nil && !isComposerReadyRow(strings.ToLower(text)) {
 			cursor = true
 			plain = m[1] == ""
+			codex = strings.HasPrefix(strings.TrimSpace(text), "›")
 		} else if cursor && plain && words {
 			cursor = false
 		}
