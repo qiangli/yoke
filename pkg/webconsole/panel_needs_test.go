@@ -89,6 +89,27 @@ func TestBoardOverviewCarriesNeedsYou(t *testing.T) {
 	}
 }
 
+// The page service and a shell with the same BASHY_HOME see one list, also when
+// only the shell has a runtime directory.
+func TestBoardAndShellShareTheStoreOfBashyHome(t *testing.T) {
+	isolateNeedsStore(t)
+	t.Setenv(ask.DirEnv, "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	asked := raiseNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "Asked in a shell", Options: []ask.ApprovalOption{{ID: "yes"}}})
+
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	h, s := newBoardTestServer(t)
+	s.boards.mu.Lock()
+	s.boards.board, s.boards.at = fakeBoard(t), time.Now()
+	s.boards.mu.Unlock()
+	ns, _ := getJSON(t, h, "/api/sprint")["needs_you"].([]any)
+	if len(ns) != 1 || ns[0].(map[string]any)["id"] != asked.ID {
+		t.Fatalf("the page shows %v, want the request asked in the shell", ns)
+	}
+}
+
 func TestBoardAnswerSignedInOwner(t *testing.T) {
 	isolateNeedsStore(t)
 	t.Setenv("BASHY_HOME", t.TempDir())

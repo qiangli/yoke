@@ -48,10 +48,23 @@ const (
 // the best available home for a secret at rest), else ~/.bashy/ask, which is at
 // least per-user by construction. The home fallback IS on a journaled and possibly
 // backed-up filesystem; that is a real cost, stated in the docs rather than hidden.
+//
+// BASHY_HOME comes before both: whoever sets it asks for a bashy of its own, and
+// the page service and a shell with the same BASHY_HOME must see one list even
+// when only one of them has XDG_RUNTIME_DIR.
 func Dir() string {
 	if d := strings.TrimSpace(os.Getenv(DirEnv)); d != "" {
 		return d
 	}
+	if os.Getenv("BASHY_HOME") != "" {
+		return filepath.Join(bashyHome(), "ask")
+	}
+	return dirWithoutHome()
+}
+
+// dirWithoutHome is the store of a caller that sets no BASHY_HOME. Before the
+// store followed BASHY_HOME it was everybody's.
+func dirWithoutHome() string {
 	if rt := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); rt != "" {
 		return filepath.Join(rt, "bashy", "ask")
 	}
@@ -61,6 +74,38 @@ func Dir() string {
 	}
 	return filepath.Join(home, ".bashy", "ask")
 }
+
+// leftBehind names the store this caller had before the store followed
+// BASHY_HOME, when approvals still wait there. They are counted, never listed
+// or answered from here: reading both would join two stores that BASHY_HOME
+// keeps apart.
+func leftBehind(now time.Time) string {
+	old := dirWithoutHome()
+	if os.Getenv(DirEnv) != "" || filepath.Clean(old) == filepath.Clean(Dir()) {
+		return ""
+	}
+	entries, err := os.ReadDir(old)
+	if err != nil {
+		return ""
+	}
+	open := 0
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(old, e.Name(), requestFile))
+		var r Request
+		if err != nil || json.Unmarshal(b, &r) != nil || !r.IsApproval() || !r.Expires.IsZero() && now.After(r.Expires) {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(old, e.Name(), decisionFile)); os.IsNotExist(err) {
+			open++
+		}
+	}
+	if open == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d open in the folder used without BASHY_HOME; see them with: %s=%s bashy approve list", open, DirEnv, shellQuote(old))
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // ensureDir creates a directory owner-only and then VERIFIES it.
 //

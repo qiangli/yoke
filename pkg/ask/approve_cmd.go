@@ -198,6 +198,9 @@ func newApproveListCmd() *cobra.Command {
 				}
 				views = append(views, v)
 			}
+			if left := leftBehind(time.Now()); left != "" {
+				fmt.Fprintln(c.ErrOrStderr(), left)
+			}
 			w := c.OutOrStdout()
 			if asJSON {
 				return json.NewEncoder(w).Encode(map[string]any{

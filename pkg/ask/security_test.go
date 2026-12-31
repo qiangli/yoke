@@ -317,6 +317,7 @@ func TestNameValidation(t *testing.T) {
 // /tmp/x problem this package replaces.
 func TestDirIsNeverSharedTemp(t *testing.T) {
 	t.Setenv(DirEnv, "")
+	t.Setenv("BASHY_HOME", "")
 	t.Setenv("XDG_RUNTIME_DIR", "")
 	got := Dir()
 	if got == os.TempDir() || filepath.Dir(got) == os.TempDir() {
@@ -331,6 +332,7 @@ func TestDirIsNeverSharedTemp(t *testing.T) {
 // rest there never reaches persistent storage.
 func TestDirPrefersRuntimeDir(t *testing.T) {
 	t.Setenv(DirEnv, "")
+	t.Setenv("BASHY_HOME", "")
 	t.Setenv("XDG_RUNTIME_DIR", "/run/user/1000")
 	if got, want := Dir(), filepath.Join("/run/user/1000", "bashy", "ask"); got != want {
 		t.Errorf("Dir() = %q, want %q", got, want)
