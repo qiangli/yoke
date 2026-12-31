@@ -92,6 +92,7 @@ type cardCommandSession struct {
 	card        room.Card
 	timing      commandDeliveryTiming
 	warnings    io.Writer
+	system      bool // sent by bashy itself, not steered by the caller
 	preSendSize int64
 	sentAt      time.Time
 }
@@ -203,7 +204,11 @@ func (s *cardCommandSession) SendVerbatim(line string) error {
 		}
 	}
 	s.sentAt = time.Now()
-	if err := steerSend(s.card.CtlSock, agentpty.TextFrame(line)); err != nil {
+	send := steerSend
+	if s.system {
+		send = steerSystemSend
+	}
+	if err := send(s.card.CtlSock, agentpty.TextFrame(line)); err != nil {
 		return fmt.Errorf("chat: could not send command to %s: %w", s.card.ID, err)
 	}
 	return nil

@@ -36,6 +36,7 @@ import (
 	"github.com/qiangli/yoke/pkg/reduce"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/secrets"
+	"github.com/qiangli/yoke/pkg/teamrun"
 	"github.com/qiangli/yoke/pkg/telemetry"
 	"github.com/spf13/cobra"
 )
@@ -948,7 +949,8 @@ func agentChildEnvFor(ctx context.Context, instance string, notice io.Writer) []
 		strings.EqualFold(os.Getenv(SprintLeaseOwnerEnv), l.Nick)
 	base = slices.DeleteFunc(slices.Clone(base), func(pair string) bool {
 		name, _, _ := strings.Cut(pair, "=")
-		return name == SprintLeaseOwnerEnv || manager && name == sprintLeaseTokenEnv
+		// The parent's session is not the child's: a one-shot must not speak for it.
+		return name == SprintLeaseOwnerEnv || name == teamrun.SessionEnv || manager && name == sprintLeaseTokenEnv
 	})
 	env := secrets.WorkerEnv(instance, base, grants, names, aliases, notice)
 	// Give the child the same search path its launcher just used to find it.
@@ -1546,6 +1548,11 @@ func stdinIsTTY(cmd *cobra.Command) bool {
 
 // Invoke resolves the agent, builds the prompt, and runs it.
 func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
+	if !opt.DryRun {
+		if err := mayStart(); err != nil {
+			return Result{SchemaVersion: schemaVersion, Agent: opt.Agent, Role: opt.Role, ExitCode: 2}, err
+		}
+	}
 	if runner == nil {
 		var observe func(string)
 		if opt.Full {

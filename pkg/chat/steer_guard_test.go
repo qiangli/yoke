@@ -417,6 +417,10 @@ func TestSystemSteerCallers(t *testing.T) {
 	allowed := map[string]string{
 		"pkg/weave/sprint_review_loop.go:SteerSystem":     "a seat this handoff has just leased",
 		"pkg/meet/today.go:SteerAsPerson":                 "Today owner, write-granted paired phone or proven terminal person, fixed team seats only",
+		"pkg/teamctl/sessions.go:SteerSystem":             "team stop and pause: the right to order was checked (A-195)",
+		"pkg/teamctl/sessions.go:CommandSystem":           "team stop: exit, after the same check",
+		"pkg/teamctl/start.go:SteerSystem":                "team start: a session it has just started",
+		"pkg/teamctl/start.go:CommandSystem":              "team start: resume, in a session it has just started",
 		"pkg/webconsole/session_console.go:SteerAsPerson": "the signed-in owner at the console",
 	}
 	found := map[string]bool{}
@@ -428,7 +432,7 @@ func TestSystemSteerCallers(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for _, name := range []string{"SteerSystem", "SteerAsPerson"} {
+		for _, name := range []string{"SteerSystem", "SteerAsPerson", "CommandSystem"} {
 			if strings.Contains(string(src), "chat."+name) {
 				found["pkg/"+strings.TrimPrefix(filepath.ToSlash(path), "../")+":"+name] = true
 			}

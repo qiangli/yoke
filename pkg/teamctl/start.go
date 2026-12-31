@@ -1,0 +1,134 @@
+package teamctl
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/foreman"
+	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/teamrun"
+)
+
+const waitGoal = "This session is being restored. Do nothing and answer only: waiting. The next message tells you what to do."
+
+// bringBack starts one agent and puts its old conversation into the new
+// session. Without a conversation it goes on from its note.
+func bringBack(a teamrun.Agent) (string, error) {
+	first := waitGoal
+	if a.Conversation == "" {
+		first = welcome(a)
+	}
+	var out string
+	var err error
+	if a.Kind == "steward" {
+		args := []string{"steward", "start", "--agent", a.Name}
+		if a.Unsafe {
+			args = append(args, "--yolo")
+		}
+		out, err = self(a.Cwd, args...)
+	} else {
+		args := []string{"foreman", "start", "--detach", "--agent", a.Name, "--goal", cmp.Or(a.Task, "restored session")}
+		if a.Limit != "" {
+			args = append(args, "--max-runtime", a.Limit)
+		} else {
+			args = append(args, "--no-max-runtime")
+		}
+		if a.Unsafe {
+			args = append(args, "--yolo")
+		}
+		if a.Sandbox != "" {
+			args = append(args, "--sandbox", a.Sandbox)
+		}
+		for _, r := range a.Roots {
+			args = append(args, "--writable-root", r)
+		}
+		out, err = self(a.Cwd, args...)
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(out))
+	}
+	if a.Kind != "steward" {
+		// The service launches its agent with the first message.
+		id := foremanID.FindString(out)
+		if id == "" {
+			return "", fmt.Errorf("foreman start named no session: %s", strings.TrimSpace(out))
+		}
+		if err := tell(id, first); err != nil {
+			// An empty service left behind would look like the agent.
+			return "", errors.Join(err, foreman.Terminate("", id, "bashy team start: its agent did not start"))
+		}
+	}
+	if a.Conversation == "" {
+		return "started new, from its note", nil
+	}
+	c, err := newCard(a, out)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := chat.CommandSystem(ctx, c, "resume", a.Conversation); err != nil {
+		return "", fmt.Errorf("it runs, but its conversation could not be loaded: %w", err)
+	}
+	if _, err := chat.SteerSystem(c.ID, "bashy", welcome(a)); err != nil {
+		return "", fmt.Errorf("it runs, but could not be told to go on: %w", err)
+	}
+	return "asked to load its conversation as " + c.ID, nil
+}
+
+func welcome(a teamrun.Agent) string {
+	text := "You are back after bashy team stop, as " + a.Name + ". Check the state first (git status, claims, bashy inbox), then go on with your own work where you stopped; without any, wait"
+	if a.Task != "" {
+		text += ". You worked on: " + room.Brief(a.Task, 300)
+	}
+	if a.Note != "" {
+		text += ". Your note at the stop: " + a.Note
+	}
+	return text
+}
+
+// tell waits for the new service to listen: foreman start returns before that.
+var tell = func(id, text string) error {
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		_, err := foreman.Tell("", id, text)
+		notYet := errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
+		if !notYet || time.Now().After(end) {
+			return err
+		}
+	}
+}
+
+var foremanID = regexp.MustCompile(`\d{8}-\d{6}\.\d+`)
+
+// newCard waits for the live session of the agent that was just started.
+func newCard(a teamrun.Agent, out string) (room.Card, error) {
+	id := foremanID.FindString(out)
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(300 * time.Millisecond) {
+		cards, err := room.PeekMembers()
+		if err != nil {
+			return room.Card{}, err
+		}
+		pid := 0
+		if id != "" {
+			st, err := foreman.NewStore("", id).LoadState()
+			if err != nil {
+				continue
+			}
+			pid = st.ServePID
+		}
+		for _, c := range cards {
+			if c.CtlSock != "" && (pid != 0 && c.PID == pid || a.Kind == "steward" && c.Mode == "steward") {
+				return c, nil
+			}
+		}
+	}
+	return room.Card{}, fmt.Errorf("%s was started but its session did not appear within a minute; look with: bashy team status", a.Name)
+}

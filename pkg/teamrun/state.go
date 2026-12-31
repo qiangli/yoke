@@ -1,0 +1,187 @@
+// Package teamrun ends all agents of one computer in order and remembers who
+// was active. It holds the record and the rules; package teamctl reaches the
+// real sessions.
+package teamrun
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/qiangli/coreutils/pkg/lockfile"
+)
+
+const (
+	Running  = "running"  // agents may start
+	Stopping = "stopping" // a stop is counting down
+	Stopped  = "stopped"  // down until team start
+	Paused   = "paused"   // sessions stay, nothing new starts, until team resume
+)
+
+// Ranks give the order out. A manager outlives its workers.
+const (
+	Worker = iota
+	Manager
+	Steward
+	Assistant
+)
+
+func RankName(r int) string {
+	return [...]string{"worker", "manager", "steward", "assistant"}[min(max(r, Worker), Assistant)]
+}
+
+// What became of an agent.
+const (
+	Asked  = "asked"  // told to wrap up, no answer yet
+	Busy   = "busy"   // answered: needs more time
+	Ready  = "ready"  // answered: wrapped up
+	Ended  = "ended"  // left in order
+	Killed = "killed" // ended by force at its limit
+	Failed = "failed" // still there although it was ended
+)
+
+// Agent is one session that was active at the stop, with what a start
+// needs to bring it back.
+type Agent struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Rank         int    `json:"rank"`
+	Kind         string `json:"kind"` // interactive, foreman, steward, oneshot, ...
+	Tool         string `json:"tool,omitempty"`
+	Binding      string `json:"binding,omitempty"`
+	Task         string `json:"task,omitempty"`
+	Cwd          string `json:"cwd,omitempty"`
+	Foreman      string `json:"foreman,omitempty"`
+	Log          string `json:"log,omitempty"`
+	PID          int    `json:"pid"`
+	Start        string `json:"start,omitempty"` // the process's start time: the pid alone can be another process later
+	Conversation string `json:"conversation,omitempty"`
+	Note         string `json:"note,omitempty"`
+	// What the session was allowed; a start gives it back, never more.
+	Began    time.Time `json:"began,omitzero"`
+	Attended bool      `json:"attended,omitempty"` // the person opened it
+	Unsafe   bool      `json:"unsafe,omitempty"`
+	Limit    string    `json:"max_runtime,omitempty"` // of a foreman session; empty: none
+	Sandbox  string    `json:"sandbox,omitempty"`
+	Roots    []string  `json:"writable_roots,omitempty"`
+	Back     string    `json:"back,omitempty"` // what the last start did with it
+	State    string    `json:"state"`
+	Why      string    `json:"why,omitempty"`
+	Until    time.Time `json:"until,omitzero"`
+	Idle     bool      `json:"idle,omitempty"`
+	Empty    bool      `json:"empty,omitempty"` // a session service whose agent had already left
+}
+
+func (a Agent) Done() bool { return a.State == Ended || a.State == Killed || a.State == Failed }
+
+type State struct {
+	State       string    `json:"state"`
+	By          string    `json:"by,omitempty"`
+	Words       string    `json:"words,omitempty"`
+	Kept        string    `json:"kept,omitempty"` // the session that gave the order
+	Now         bool      `json:"now,omitempty"`
+	Began       time.Time `json:"began,omitzero"`
+	Max         time.Time `json:"max,omitzero"`
+	Finished    time.Time `json:"finished,omitzero"`
+	Driver      int       `json:"driver,omitempty"` // the process that counts down
+	DriverStart string    `json:"driver_start,omitempty"`
+	Approval    string    `json:"approval,omitempty"` // the owner's yes that was spent last
+	Agents      []Agent   `json:"agents,omitempty"`
+}
+
+// Path is the record, private to this account.
+func Path() (string, error) {
+	home := strings.TrimSpace(os.Getenv("BASHY_HOME"))
+	if home == "" {
+		h, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		home = filepath.Join(h, ".bashy")
+	}
+	return filepath.Join(home, "team", "run.json"), nil
+}
+
+// Load answers "running" when no stop was ever ordered. An unreadable
+// record is an error: guessing "running" would undo a stop.
+func Load() (State, error) {
+	path, err := Path()
+	if err != nil {
+		return State{}, err
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return State{State: Running}, nil
+	}
+	if err != nil {
+		return State{}, err
+	}
+	var st State
+	if err := json.Unmarshal(b, &st); err != nil {
+		return State{}, fmt.Errorf("read %s: %w", path, err)
+	}
+	return st, nil
+}
+
+// Update changes the record under a lock, so an answer and the countdown
+// never overwrite each other.
+func Update(change func(*State) error) (State, error) {
+	path, err := Path()
+	if err != nil {
+		return State{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return State{}, err
+	}
+	l, err := lockfile.AcquireWithin(path+".lock", 10*time.Second, lockfile.Holder{Intent: "team stop record"})
+	if err != nil {
+		return State{}, err
+	}
+	defer func() { _ = l.Release() }()
+	st, err := Load()
+	if err != nil {
+		return st, err
+	}
+	if err := change(&st); err != nil {
+		return st, err
+	}
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return st, err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".run-*") // mode 0600
+	if err != nil {
+		return st, err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(b)
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return st, err
+	}
+	return st, os.Rename(tmp.Name(), path)
+}
+
+// ErrDown refuses a new agent while the agents are stopped.
+var ErrDown = errors.New("the agents on this computer are stopped, so none can start; open again with: bashy team start")
+
+// ErrPaused refuses a new agent during a pause.
+var ErrPaused = errors.New("the agents on this computer are paused, so none can start; go on with: bashy team resume")
+
+// MayStart is asked by every launcher before it starts an agent.
+func MayStart() error {
+	st, err := Load()
+	if err != nil {
+		return fmt.Errorf("cannot tell whether the agents are stopped: %w; look with: bashy team status", err)
+	}
+	switch st.State {
+	case Stopping, Stopped:
+		return ErrDown
+	case Paused:
+		return ErrPaused
+	}
+	return nil
+}

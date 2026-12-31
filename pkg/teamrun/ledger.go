@@ -1,0 +1,167 @@
+package teamrun
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/room"
+)
+
+// The ledger holds one private file for each running session. A session that
+// leaves in order takes its file with it, so a file without its process is a
+// session that was cut off: a crash, a kill, an empty battery.
+
+// SessionEnv names the running session to the commands its agent runs.
+const SessionEnv = "BASHY_TEAM_SESSION"
+
+// lostFor bounds how old a cut-off session may be to come back.
+const lostFor = 7 * 24 * time.Hour
+
+func ledgerDir() (string, error) {
+	path, err := Path()
+	return filepath.Join(filepath.Dir(path), "sessions"), err
+}
+
+func ledgerKey(a Agent) string {
+	sum := sha256.Sum256([]byte(a.ID + "\x00" + a.Start))
+	return hex.EncodeToString(sum[:8])
+}
+
+func validKey(key string) bool {
+	b, err := hex.DecodeString(key)
+	return err == nil && len(b) == 8
+}
+
+// Track records a session at its start and returns the value of SessionEnv.
+func Track(a Agent) (string, error) {
+	if a.Start == "" {
+		a.Start, _ = room.PIDStart(a.PID)
+	}
+	dir, err := ledgerDir()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(a)
+	if err != nil {
+		return "", err
+	}
+	key := ledgerKey(a)
+	_ = os.Remove(filepath.Join(dir, key+".conversation"))
+	return key + ":" + a.Tool, os.WriteFile(filepath.Join(dir, key+".json"), b, 0o600)
+}
+
+// Untrack forgets a session that left in order.
+func Untrack(session string) {
+	key, _, _ := strings.Cut(session, ":")
+	if dir, err := ledgerDir(); err == nil && validKey(key) {
+		_ = os.Remove(filepath.Join(dir, key+".json"))
+		_ = os.Remove(filepath.Join(dir, key+".conversation"))
+	}
+}
+
+// conversationEnv is where a tool tells its commands the running conversation.
+// The tool is asked by name: an agent started by another one can see both.
+var conversationEnv = map[string][]string{
+	"claude": {"CLAUDE_CODE_SESSION_ID"},
+	"codex":  {"CODEX_THREAD_ID", "CODEX_SESSION_ID"},
+}
+
+func Conversation(tool string, getenv func(string) string) string {
+	for _, name := range conversationEnv[tool] {
+		if id := strings.TrimSpace(getenv(name)); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// NoteConversation keeps the conversation of the session this command runs in.
+// Every bashy command passes here, so it writes only when the id changed.
+func NoteConversation(getenv func(string) string) {
+	key, tool, ok := strings.Cut(getenv(SessionEnv), ":")
+	if !ok || !validKey(key) {
+		return
+	}
+	id := Conversation(tool, getenv)
+	if id == "" || len(id) > 128 {
+		return
+	}
+	dir, err := ledgerDir()
+	if err != nil {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(dir, key+".json")); err != nil {
+		return // not a session of this computer's ledger
+	}
+	path := filepath.Join(dir, key+".conversation")
+	if old, err := os.ReadFile(path); err == nil && string(old) == id {
+		return
+	}
+	_ = os.WriteFile(path, []byte(id), 0o600)
+}
+
+// Tracked lists the recorded sessions, running or not.
+func Tracked() ([]Agent, error) {
+	dir, err := ledgerDir()
+	if err != nil {
+		return nil, err
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	var out []Agent
+	var bad error
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if errors.Is(err, os.ErrNotExist) {
+			continue // it just left
+		}
+		var a Agent
+		if err == nil {
+			err = json.Unmarshal(b, &a)
+		}
+		if err != nil {
+			bad = errors.Join(bad, err)
+			continue
+		}
+		if c, err := os.ReadFile(strings.TrimSuffix(f, ".json") + ".conversation"); err == nil {
+			a.Conversation = string(c)
+		}
+		out = append(out, a)
+	}
+	return out, bad
+}
+
+// Forget drops the record of a session that was ended or brought back.
+func Forget(a Agent) { Untrack(ledgerKey(a)) }
+
+// Lost lists the sessions that were cut off.
+func Lost(now time.Time) ([]Agent, error) {
+	all, err := Tracked()
+	var out []Agent
+	for _, a := range all {
+		if start, ok := room.PIDStart(a.PID); room.PidAlive(a.PID) && ok && start == a.Start {
+			continue
+		}
+		if now.Sub(a.Began) > lostFor {
+			Forget(a)
+			continue
+		}
+		a.State, a.Why = Killed, "its session was cut off"
+		if a.Note == "" {
+			a.Note = "(written by bashy, not by the agent) the session ended without a note; look at what is uncommitted before you go on"
+		}
+		out = append(out, a)
+	}
+	return out, err
+}

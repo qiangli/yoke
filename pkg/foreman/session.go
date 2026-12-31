@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/teamrun"
 )
 
 type Options struct {
@@ -77,6 +78,9 @@ type Session struct {
 }
 
 func Start(ctx context.Context, opt Options) (*Session, error) {
+	if err := teamrun.MayStart(); err != nil {
+		return nil, fmt.Errorf("foreman: %w", err)
+	}
 	id := strings.TrimSpace(opt.ID)
 	if id == "" {
 		id = newID()

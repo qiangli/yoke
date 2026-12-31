@@ -21,6 +21,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/llmbudget"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/teamrun"
 )
 
 // A Session is a live agent you can talk to.
@@ -52,6 +53,7 @@ import (
 // able to say "stop, you're off the agenda" without killing the turn and losing
 // everything it had already said.
 type Session struct {
+	closing       atomic.Bool // bashy ends it, so it is not a crash
 	budgetMu      sync.Mutex
 	budgetWorks   []*budgetWork
 	budgetClosed  bool
@@ -240,6 +242,9 @@ func PreflightStart(agent string, opt SessionOptions) error {
 }
 
 func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, error) {
+	if err := mayStart(); err != nil {
+		return nil, err
+	}
 	// THE ACP RUNG, and the one line of Start that ACP added.
 	//
 	// It reports mine=false — having done nothing at all — for every launch that
@@ -458,6 +463,11 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 		return nil, budgetErr
 	}
 	s.budgetWorks = append(s.budgetWorks, budgetWork)
+	tracked := ""
+	if opt.RoomID == "" && (mode == "foreman" || mode == "steward") {
+		tracked = trackSession(card, opt.AllowUnsafe, opt.Sandbox, opt.WritableRoots, os.Stderr)
+	}
+	cmd.Env = withChildEnvKV(cmd.Env, teamrun.SessionEnv, tracked)
 	started := make(chan error, 1)
 	var startedOnce sync.Once
 	reportStarted := func(err error) {
@@ -532,6 +542,9 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 			},
 		})
 		reportStarted(err)
+		if exit == 0 || cmd.Process == nil || s.closing.Load() {
+			teamrun.Untrack(tracked) // left in order; anything else can be brought back
+		}
 		s.mu.Lock()
 		s.exit, s.killed, s.err = exit, killed, err
 		if cmd.Process == nil {
@@ -1072,6 +1085,7 @@ func (s *Session) quitSlash() string {
 // Quit is a control command, not a turn: it buys no model work, so it is never
 // gated. An exhausted budget must still be able to shut a session down.
 func (s *Session) Quit() error {
+	s.closing.Store(true)
 	// "/quit" / "/exit" is a TUI slash command, and an ACP agent has no TUI:
 	// sending it would buy a turn in which the agent dutifully explains that it
 	// cannot quit. The protocol's own shutdown is closing the connection.
@@ -1084,6 +1098,7 @@ func (s *Session) Quit() error {
 
 // Close ends the session now.
 func (s *Session) Close() {
+	s.closing.Store(true)
 	if s.acp != nil {
 		s.closeACP()
 		return

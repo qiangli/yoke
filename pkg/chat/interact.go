@@ -24,6 +24,7 @@ import (
 	"github.com/qiangli/yoke/pkg/llmbudget"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/teamrun"
 
 	"github.com/qiangli/yoke/pkg/secrets"
 )
@@ -106,6 +107,12 @@ var nativeHarnesses = map[string]bool{"ycode": true}
 // what they see — identical to running the tool directly, but with the selected
 // model, governed, and addressable (steer / interrupt / attach / observe).
 func Interact(ctx context.Context, agent string, opt InteractOptions) (int, error) {
+	if err := mayStart(); err != nil {
+		// The person at their own terminal can always open a session.
+		if caller, perr := proveCaller(); perr != nil || !caller.Person {
+			return 1, err
+		}
+	}
 	status := opt.Status
 	if status == nil {
 		status = os.Stderr
@@ -349,6 +356,8 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 		cmd.Env = withChildEnvKV(cmd.Env, "BASHY_AGENT", card.ID)
 	}
 	dialogs := interactiveTrust(cmd, l.ToolName, opt, status)
+	tracked := trackSession(card, opt.Unattended, "", nil, status)
+	cmd.Env = withChildEnvKV(cmd.Env, teamrun.SessionEnv, tracked)
 
 	card.LogPath = logPath
 	_ = room.Join(card) // update: we already hold this id
@@ -457,6 +466,9 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 		OnResize:   publishGeometry(card),
 		Dialogs:    dialogs,
 	})
+	if exit == 0 || cmd.Process == nil {
+		teamrun.Untrack(tracked) // left in order; anything else can be brought back
+	}
 	if opt.fix != nil {
 		opt.fix.started = cmd.Process != nil
 	}
