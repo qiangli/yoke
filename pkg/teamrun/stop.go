@@ -383,7 +383,10 @@ func (s State) Restore(lost, running []Agent) []Agent {
 	all := s
 	all.Agents = slices.Clone(s.Agents)
 	for _, l := range lost {
-		i := slices.IndexFunc(all.Agents, func(a Agent) bool { return a.same(l) })
+		i := len(all.Agents) - 1 // the newest entry: an older one was replaced by it
+		for i >= 0 && !all.Agents[i].same(l) {
+			i--
+		}
 		if i < 0 {
 			all.Agents = append(all.Agents, l)
 		} else if old := all.Agents[i]; old.Back != "" || !old.Done() { // it ran again after that stop

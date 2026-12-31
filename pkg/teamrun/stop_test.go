@@ -317,6 +317,9 @@ func TestLateArrivalComesBackOnce(t *testing.T) {
 	if st, err = Load(); err != nil || len(st.Back()) != 1 {
 		t.Fatalf("%+v %v", st.Back(), err)
 	}
+	if again := st.Restore(back, nil); len(again) != 1 { // also when it was cut off itself
+		t.Fatalf("%+v", again)
+	}
 }
 
 func TestStopKeepsWhoStillWaits(t *testing.T) {
