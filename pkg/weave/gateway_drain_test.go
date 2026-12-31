@@ -35,11 +35,39 @@ func drainReq(task, key string, argv ...string) outpostGatewayRequest {
 	return drainReqFor(sessionHostName(), task, key, argv...)
 }
 
+// A request without the gateway's stamp never runs, and does not hide the
+// genuine one that carries the same key.
+func TestDrainTakesOnlyStampedRequests(t *testing.T) {
+	isolateGateway(t)
+	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
+	g, count, mu := newDrainTestConductor(c, t.TempDir())
+	genuine := drainReq("task", "key", "ls")
+	written := genuine
+	written.Event.ID = "8f0a6f0e-0000-4000-8000-000000000001"
+	runs := func(batch ...outpostGatewayRequest) int {
+		t.Helper()
+		stub := &drainFetchStub{batches: [][]outpostGatewayRequest{batch}}
+		if _, err := drainGatewayRequests(context.Background(), DrainOptions{}, g, stub.fetch); err != nil {
+			t.Fatal(err)
+		}
+		g.wg.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		return *count
+	}
+	if n := runs(written); n != 0 {
+		t.Fatalf("a request without the stamp ran %d times", n)
+	}
+	if n := runs(written, genuine); n != 1 {
+		t.Fatalf("the genuine request ran %d times, want 1", n)
+	}
+}
+
 func drainReqFor(host, task, key string, argv ...string) outpostGatewayRequest {
 	d := gatewayDirective{Verb: "run", TaskID: task, IdempotencyKey: key, Host: host}
 	d.Args.Argv = argv
 	b, _ := json.Marshal(d)
-	return outpostGatewayRequest{TaskID: task, Event: Event{ID: "ev-" + key, Kind: "directive", Author: "owner@example.test", Detail: b}}
+	return outpostGatewayRequest{TaskID: task, Event: Event{ID: gatewayStampID("owner@example.test", key), Kind: "directive", Author: "owner@example.test", Detail: b}}
 }
 
 func newDrainTestConductor(c *gatewayTestClient, dir string) (*gatewayConductor, *int, *sync.Mutex) {

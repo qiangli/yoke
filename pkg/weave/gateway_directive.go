@@ -1430,6 +1430,12 @@ func (g *gatewayConductor) pollTask(ctx context.Context, task TaskSummary) error
 		if ev.Kind != "directive" {
 			continue
 		}
+		// The feed also holds what any client with write access to the task
+		// put there. Only the gateway stamps its directives, so a run or an
+		// approval without that stamp never reaches this machine's gate.
+		if !gatewayStamped(ev) {
+			continue
+		}
 		if err := g.apply(ctx, task.ID, ev); err != nil {
 			return err
 		}
