@@ -1,9 +1,13 @@
 package team
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"time"
 
@@ -48,9 +52,71 @@ var CalibrationLookup = func() ([]PackCalibration, string, error) {
 // safely be treated as estimates for a certificate run.
 var BenchmarkCostLookup = benchmarkHistoryCost
 
+type benchmarkDurationRecord struct {
+	Binding  string `json:"binding"`
+	Pack     string `json:"pack"`
+	Protocol string `json:"protocol"`
+	K        int    `json:"k"`
+	WallMS   int64  `json:"wall_ms"`
+}
+
+func benchmarkDurationPath() string {
+	return filepath.Join(capability.Dir(), "setup-benchmark-duration.jsonl")
+}
+
+func readBenchmarkDurations() ([]benchmarkDurationRecord, error) {
+	data, err := os.ReadFile(benchmarkDurationPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var records []benchmarkDurationRecord
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		var r benchmarkDurationRecord
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			return nil, err
+		}
+		records = append(records, r)
+	}
+	return records, nil
+}
+
+var recordBenchmarkDuration = func(r benchmarkDurationRecord) error {
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if err = os.MkdirAll(filepath.Dir(benchmarkDurationPath()), 0700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(benchmarkDurationPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	n, writeErr := f.Write(data)
+	if writeErr == nil && n != len(data) {
+		writeErr = io.ErrShortWrite
+	}
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
+}
+
 func benchmarkHistoryCost(agent string, packs []string) (SetupCost, error) {
 	c := SetupCost{TokensBasis: "not_known", MoneyBasis: "not_known", DurationBasis: "not_known"}
 	records, err := capability.ReadLedger()
+	if err != nil {
+		return c, err
+	}
+	durations, err := readBenchmarkDurations()
 	if err != nil {
 		return c, err
 	}
@@ -86,6 +152,14 @@ func benchmarkHistoryCost(agent string, packs []string) (SetupCost, error) {
 				}
 			}
 		}
+		for _, r := range durations {
+			if r.Binding == agent && r.Pack == pack && r.Protocol == "agent-bench-certify-v1" && r.K == 1 && r.WallMS > 0 {
+				nd++
+				if r.WallMS > bestMS {
+					bestMS = r.WallMS
+				}
+			}
+		}
 		samples = append(samples, fmt.Sprintf("%s: tokens=%d wall=%d verified_usd=%d", pack, nt, nd, nm))
 		tokOK = tokOK && nt > 0
 		timeOK = timeOK && nd > 0
@@ -101,7 +175,7 @@ func benchmarkHistoryCost(agent string, packs []string) (SetupCost, error) {
 	}
 	if timeOK {
 		c.Duration = (time.Duration(ms) * time.Millisecond).String()
-		c.DurationBasis = basis + " (wall time)"
+		c.DurationBasis = strings.Replace(basis, "local eval ledger", "local eval ledger and setup benchmark duration history", 1) + " (wall time)"
 	}
 	if moneyOK {
 		usd := float64(micro) / 1e6
@@ -213,8 +287,26 @@ func ApplySetupBenchmark(agent, planID string) (SetupRecord, error) {
 	if len(calibrated) == 0 {
 		return SetupRecord{}, refuse("bashy team setup --benchmark "+agent, "no calibrated pack is available; an uncalibrated pack gives no certificate")
 	}
+	cat := setupFleetCatalog()
+	a, tool, model, err := cat.Binding(agent)
+	if err != nil {
+		return rec, err
+	}
+	a.Tool, a.Model = tool.Name, model.Name
+	binding := a.MatrixKey()
+	started := time.Now()
 	if err := runBenchmarkCertify(agent, calibrated); err != nil {
 		return rec, refuse("bashy team setup --benchmark "+agent+" --apply", "benchmark run: %v", err)
+	}
+	// A combined wall time is attributable to a pack only when exactly one ran.
+	if len(calibrated) == 1 {
+		ms := time.Since(started).Milliseconds()
+		if ms < 1 {
+			ms = 1
+		}
+		if err := recordBenchmarkDuration(benchmarkDurationRecord{binding, calibrated[0], "agent-bench-certify-v1", 1, ms}); err != nil {
+			rec.Warnings = append(rec.Warnings, fmt.Sprintf("benchmark completed, but duration history could not be recorded: %v", err))
+		}
 	}
 	rec.Status = StatusApplied
 	rec.Seats[0].Action = ActionApply

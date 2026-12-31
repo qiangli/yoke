@@ -2,6 +2,7 @@ package team
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -232,5 +233,56 @@ func TestBenchmarkCommandTreeAndJSONWithFakeExecutable(t *testing.T) {
 	var rec SetupRecord
 	if err = json.Unmarshal([]byte(out), &rec); err != nil || rec.Status != StatusApplied {
 		t.Fatalf("invalid JSON %q: %v", out, err)
+	}
+}
+
+func TestBenchmarkDurationProducedByConfirmedExecution(t *testing.T) {
+	fixture(t)
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	fakeSetupPerson(t)
+	setupFleetFixture(t, []setupFleetAgent{{name: "solo", active: true}})
+	old := runBenchmarkCertify
+	runBenchmarkCertify = func(string, []string) error { return nil }
+	t.Cleanup(func() { runBenchmarkCertify = old })
+	preview, err := PreviewSetupBenchmark("solo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(benchmarkDurationPath()); !os.IsNotExist(err) {
+		t.Fatalf("preview wrote history: %v", err)
+	}
+	if _, err := ApplySetupBenchmark("solo", preview.PlanID); err != nil {
+		t.Fatal(err)
+	}
+	records, err := readBenchmarkDurations()
+	if err != nil || len(records) != 1 || records[0].Binding != "fakecli:solo-model" || records[0].Pack != "steer" || records[0].Protocol != "agent-bench-certify-v1" || records[0].K != 1 || records[0].WallMS < 1 {
+		t.Fatalf("record: %+v %v", records, err)
+	}
+	next, err := PreviewSetupBenchmark("solo")
+	if err != nil || next.Cost.Duration == "" || next.Cost.Tokens != nil || next.Cost.Money != nil {
+		t.Fatalf("history: %+v %v", next.Cost, err)
+	}
+	setupFleetFixture(t, []setupFleetAgent{{name: "solo", active: false}})
+	changed, err := PreviewSetupBenchmark("solo")
+	if err != nil || changed.Cost.Duration != "" {
+		t.Fatalf("changed binding: %+v %v", changed.Cost, err)
+	}
+}
+
+func TestBenchmarkHistoryFailureAfterExecutionIsWarning(t *testing.T) {
+	fixture(t)
+	fakeSetupPerson(t)
+	setupFleetFixture(t, []setupFleetAgent{{name: "solo", active: true}})
+	oldRun, oldRecord := runBenchmarkCertify, recordBenchmarkDuration
+	t.Cleanup(func() { runBenchmarkCertify, recordBenchmarkDuration = oldRun, oldRecord })
+	runBenchmarkCertify = func(string, []string) error { return nil }
+	recordBenchmarkDuration = func(benchmarkDurationRecord) error { return fmt.Errorf("disk error") }
+	preview, err := PreviewSetupBenchmark("solo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := ApplySetupBenchmark("solo", preview.PlanID)
+	if err != nil || rec.Status != StatusApplied || !warningContains(rec, "benchmark completed, but duration history") {
+		t.Fatalf("result: %+v %v", rec, err)
 	}
 }
