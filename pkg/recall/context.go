@@ -360,24 +360,33 @@ func renderContext(w io.Writer, res ContextResult) {
 		return
 	}
 	for _, b := range res.Blocks {
-		// The one origin label (story 6cda7aa26efd). An outside block first
-		// stands behind its fixed line, then the whole line is quoted — no
-		// line of it can pass for an instruction.
-		confirmed := b.Confirmed != nil && *b.Confirmed
-		tag := kb.OriginTagFor(b.Origin, confirmed)
-		notice := ""
+		// The one origin label (story 6cda7aa26efd). Blocks without an origin
+		// (memory, relation, fold) stay byte-unchanged with no label; non-outside
+		// kb pages add the label without quoting; only outside blocks stand
+		// behind their fixed line and get the "> " quote prefix.
+		prefix := ""
+		tag := ""
 		text := b.Text
+		if b.Origin != "" {
+			confirmed := b.Confirmed != nil && *b.Confirmed
+			tag = kb.OriginTagFor(b.Origin, confirmed) + " "
+		}
 		if b.Origin == kb.OriginOutside {
-			notice, text, _ = strings.Cut(text, "\n")
-			fmt.Fprintln(w, notice)
+			if notice, rest, ok := strings.Cut(text, "\n"); ok {
+				fmt.Fprintln(w, notice)
+				text = rest
+			} else {
+				fmt.Fprintln(w, kb.OriginNotice(b.Confirmed != nil && *b.Confirmed))
+			}
+			prefix = "> "
 		}
 		text = strings.ReplaceAll(text, "\n", " ")
 		if b.Retrieval != nil {
 			// New-path blocks label their token count as an estimate
 			// right in the prompt-ready text; legacy lines are untouched.
-			fmt.Fprintf(w, "%s- [%s/%s] %s %s  (%s, ~%d tokens estimate)\n", "> ", b.Ring, b.Form, tag, text, b.Ref, b.Tokens)
+			fmt.Fprintf(w, "%s- [%s/%s] %s%s  (%s, ~%d tokens estimate)\n", prefix, b.Ring, b.Form, tag, text, b.Ref, b.Tokens)
 			continue
 		}
-		fmt.Fprintf(w, "%s- [%s/%s] %s %s  (%s)\n", "> ", b.Ring, b.Form, tag, text, b.Ref)
+		fmt.Fprintf(w, "%s- [%s/%s] %s%s  (%s)\n", prefix, b.Ring, b.Form, tag, text, b.Ref)
 	}
 }

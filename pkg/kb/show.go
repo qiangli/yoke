@@ -382,8 +382,10 @@ func runShowSlug(c *cobra.Command, slug, dir, ring, form string, jsonOut bool) e
 	// readers that take a page on stdin. An outside page is the exception:
 	// the fixed line first, every line quoted, on stdout. The file itself is never touched.
 	confirmed := Confirmed(p)
+	title := p.Title
 	content := string(b)
 	if IsOutside(p) {
+		title = OriginNotice(confirmed) + "\n" + QuoteLines(p.Title)
 		content = OutsideDisplay(p)
 	}
 	life := pageLifecycle(c, store, p)
@@ -391,7 +393,7 @@ func runShowSlug(c *cobra.Command, slug, dir, ring, form string, jsonOut bool) e
 	if jsonOut {
 		return showSuccess(c, true, showResult{
 			Outcome: OutcomeFound, Ref: "kb:" + p.Slug, Kind: "kb", ID: p.Slug,
-			Title: p.Title, Status: p.Status, Origin: OriginOf(p), Confirmed: &confirmed,
+			Title: title, Status: p.Status, Origin: OriginOf(p), Confirmed: &confirmed,
 			Content: content, Lifecycle: life, Proposal: prop,
 		})
 	}
@@ -524,13 +526,15 @@ func runShowKBNode(c *cobra.Command, n ref.Node, dir, ring, form string, jsonOut
 	// (story 6cda7aa26efd): raw bytes on stdout for a page that is not
 	// outside, the origin label on stderr.
 	confirmed := Confirmed(p)
+	title := n.Title
 	content := string(b)
 	if IsOutside(p) {
+		title = OriginNotice(confirmed) + "\n" + QuoteLines(n.Title)
 		content = OutsideDisplay(p)
 	}
 	res := showResult{
 		Outcome: OutcomeFound, Ref: n.Ref, Kind: string(n.Kind), ID: n.ID,
-		Title: n.Title, Status: n.Status, Origin: OriginOf(p), Confirmed: &confirmed,
+		Title: title, Status: n.Status, Origin: OriginOf(p), Confirmed: &confirmed,
 		Where: n.Where, Open: n.Open,
 		Content: content, Lifecycle: pageLifecycle(c, store, p), Proposal: pageProposal(c, store, p),
 	}

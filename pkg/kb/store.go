@@ -212,6 +212,15 @@ func (s *Store) Write(p *Page, op string) error {
 	if p.Slug == "" {
 		return fmt.Errorf("kb: page has no slug")
 	}
+	// Only `kb confirm` may introduce a person's confirmation evidence into a
+	// store (story 6cda7aa26efd). Any other writer (import, transfer, update,
+	// supersede, or callers outside pkg/kb) may at most carry an existing one
+	// along unchanged.
+	if op != "confirm" && strings.HasPrefix(strings.TrimSpace(p.Evidence), "person ") {
+		if existing, err := s.Load(p.Slug); err != nil || existing.Evidence != p.Evidence {
+			p.Evidence = ""
+		}
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	if p.Created == "" {
 		p.Created = now
