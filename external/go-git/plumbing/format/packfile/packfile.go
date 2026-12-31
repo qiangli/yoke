@@ -5,7 +5,9 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"sync/atomic"
 
 	billy "github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -112,7 +114,89 @@ func (p *Packfile) GetSizeByOffset(o int64) (size int64, err error) {
 	if err != nil {
 		return 0, err
 	}
-	return p.getObjectSize(h)
+	size, err = p.getObjectSize(h)
+	if limit := LoadLimit.Load(); err == nil && limit > 0 {
+		load, err := p.loadSize(o)
+		if err != nil {
+			return 0, err
+		}
+		if load > limit {
+			return load, nil
+		}
+	}
+	return size, err
+}
+
+// LoadLimit is set by a caller that weighs an object by GetSizeByOffset
+// before it reads it. An object is produced from its entry and, for a
+// delta, from every base below it, and each of them states a length of its
+// own. When the largest of these lengths is above a positive LoadLimit, the
+// size lookup answers with it instead of the size of the object, so that
+// the one comparison of the caller also holds for what a read would unpack
+// on the way. Zero, the default, leaves every answer as it was.
+var LoadLimit atomic.Int64
+
+// maxLoadChain is more bases than git ever puts below one object.
+const maxLoadChain = 4096
+
+// loadSize returns the largest length stated on the way to the object at
+// offset o: by its entry, by its delta for the base and for the result, and
+// so on down the chain of bases. A chain that does not end counts as larger
+// than everything.
+func (p *Packfile) loadSize(o int64) (int64, error) {
+	var most int64
+	for range maxLoadChain {
+		if _, err := p.s.SeekFromStart(o); err != nil {
+			return 0, err
+		}
+		h, err := p.nextObjectHeader()
+		if err != nil {
+			return 0, err
+		}
+		most = max(most, h.Length)
+		switch h.Type {
+		case plumbing.OFSDeltaObject:
+			o = h.OffsetReference
+		case plumbing.REFDeltaObject:
+			if o, err = p.FindOffset(h.Reference); err != nil {
+				return most, nil // no base in this pack: nothing is unpacked
+			}
+		default:
+			return most, nil
+		}
+		rc, err := p.s.ReadObject()
+		if err != nil {
+			return 0, err
+		}
+		var head [2 * binary.MaxVarintLen64]byte
+		n, err := io.ReadFull(rc, head[:])
+		rc.Close()
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return 0, err
+		}
+		base, rest, err := decodeLEB128(head[:n])
+		if err != nil {
+			return 0, err
+		}
+		result, _, err := decodeLEB128(rest)
+		if err != nil {
+			return 0, err
+		}
+		if base > math.MaxInt64 || result > math.MaxInt64 {
+			return math.MaxInt64, nil
+		}
+		most = max(most, int64(base), int64(result))
+	}
+	return math.MaxInt64, nil
+}
+
+// inflate reads the content of the entry whose header was just read. The
+// length that header states bounds it: an entry that unpacks to more is
+// refused where it passes that length, not after it was all read.
+func (p *Packfile) inflate(w io.Writer, declared int64) error {
+	p.s.pendingObject = &ObjectHeader{Length: declared}
+	_, _, err := p.s.NextObject(w)
+	return err
 }
 
 func (p *Packfile) objectHeaderAtOffset(offset int64) (*ObjectHeader, error) {
@@ -242,7 +326,7 @@ func (p *Packfile) getNextObject(h *ObjectHeader, hash plumbing.Hash) (plumbing.
 		buf := sync.GetBytesBuffer()
 		defer sync.PutBytesBuffer(buf)
 
-		if _, _, err := p.s.NextObject(buf); err != nil {
+		if err := p.inflate(buf, h.Length); err != nil {
 			return nil, err
 		}
 
@@ -380,7 +464,7 @@ func (p *Packfile) fillRegularObjectContent(obj plumbing.EncodedObject) (err err
 
 	defer ioutil.CheckClose(w, &err)
 
-	_, _, err = p.s.NextObject(w)
+	err = p.inflate(w, obj.Size())
 	p.cachePut(obj)
 
 	return err
@@ -390,8 +474,7 @@ func (p *Packfile) fillREFDeltaObjectContent(obj plumbing.EncodedObject, ref plu
 	buf := sync.GetBytesBuffer()
 	defer sync.PutBytesBuffer(buf)
 
-	_, _, err := p.s.NextObject(buf)
-	if err != nil {
+	if err := p.inflate(buf, obj.Size()); err != nil {
 		return err
 	}
 
@@ -434,8 +517,7 @@ func (p *Packfile) fillOFSDeltaObjectContent(obj plumbing.EncodedObject, offset 
 	buf := sync.GetBytesBuffer()
 	defer sync.PutBytesBuffer(buf)
 
-	_, _, err := p.s.NextObject(buf)
-	if err != nil {
+	if err := p.inflate(buf, obj.Size()); err != nil {
 		return err
 	}
 
