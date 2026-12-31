@@ -152,3 +152,34 @@ func TestStewardStatusKeptSeatAndStartOutcome(t *testing.T) {
 		t.Fatalf("status code=%d body=%s err=%v", w.Code, w.Body.String(), err)
 	}
 }
+
+// Host-only comparison data must survive the subprocess JSON boundary but not
+// be sent to the browser, even to the local owner.
+func TestStewardStatusHostComparisonJSON(t *testing.T) {
+	dmEnv(t)
+	const wire = `{"seat":"vacant","epoch":0,"authority":{"holder":{"kind":"agent","name":"prior","episode":"run-1"},"epoch":0,"vacant":true},"bindings":{"member":"tool:model"}}`
+	var host fakeStewardHost
+	if err := json.Unmarshal([]byte(wire), &host.status); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(host.status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var round StewardStatus
+	if err := json.Unmarshal(data, &round); err != nil || round.Authority == nil || !round.Authority.Vacant || round.Authority.Holder.Episode != "run-1" || round.Bindings["member"] != "tool:model" {
+		t.Fatalf("round trip: %+v, %v", round, err)
+	}
+	installFakeStewardHost(t, &host)
+	w := meetAPIRequest(t, newServeHandler(context.Background(), MountOptions{}), http.MethodGet, "/api/steward", "")
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("response: %s, %v", w.Body.String(), err)
+	}
+	if _, ok := body["authority"]; ok {
+		t.Fatal("authority exposed")
+	}
+	if _, ok := body["bindings"]; ok {
+		t.Fatal("bindings exposed")
+	}
+}

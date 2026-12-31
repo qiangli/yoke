@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/steward"
 )
 
 // StewardAgentOption is one agent the steward can run on, as the Steward
@@ -59,6 +60,9 @@ type StewardStatus struct {
 	// model, so it cannot answer that for a named member. An agent too weak
 	// for the seat is absent. Nil means the host does not say.
 	Members map[string]string `json:"members,omitempty"`
+	// Authority and Bindings are host-only comparison data, stripped from browser responses.
+	Authority *steward.Authority `json:"authority,omitempty"`
+	Bindings  map[string]string  `json:"bindings,omitempty"`
 }
 
 // The answers in StewardStatus.Members.
@@ -95,6 +99,42 @@ type StewardHostControl interface {
 	Status(ctx context.Context) (StewardStatus, error)
 	Start(ctx context.Context, req StewardStartRequest, replyRoom string) (string, error)
 	Stop(ctx context.Context, replyRoom string) (string, error)
+}
+
+// StewardConditionalChange describes the exact question the owner answered.
+// Origin and RequestID are audit identifiers, not credentials.
+type StewardConditionalChange struct {
+	Agent     string
+	Binding   string
+	Action    string
+	Authority steward.Authority
+	Origin    string
+	RequestID string
+	Owner     string
+	ExpiresAt time.Time
+}
+
+// StewardConditionalHost must enforce every condition at the final operation.
+// A preliminary status check alone is insufficient.
+type StewardConditionalHost interface {
+	ChangeConditional(context.Context, StewardConditionalChange, string) (string, error)
+}
+
+// ChangeStewardConditional is for an answer authenticated in this process.
+// Hosts without an atomic conditional operation must refuse the change.
+func ChangeStewardConditional(ctx context.Context, human string, req StewardConditionalChange) (string, error) {
+	if !isHostHuman(human) {
+		return "", errors.New("only this computer's owner can change the steward")
+	}
+	if strings.TrimSpace(req.Agent) == "" || strings.TrimSpace(req.Binding) == "" ||
+		req.Owner != human || req.ExpiresAt.IsZero() || !time.Now().Before(req.ExpiresAt) || strings.TrimSpace(req.Action) == "" || strings.TrimSpace(req.Origin) == "" || strings.TrimSpace(req.RequestID) == "" {
+		return "", errors.New("incomplete conditional steward request")
+	}
+	host, ok := StewardHost.(StewardConditionalHost)
+	if !ok {
+		return "", errors.New("this host cannot enforce a conditional steward change; ask again when supported")
+	}
+	return host.ChangeConditional(ctx, req, stewardReplyRoom(human))
 }
 
 // StewardHost is nil until a host that runs stewards installs one. With no
@@ -150,6 +190,8 @@ func handleStewardStatus(w http.ResponseWriter, r *http.Request) {
 	if st.Agents == nil {
 		st.Agents = []StewardAgentOption{}
 	}
+	st.Authority = nil
+	st.Bindings = nil
 	writeJSON(w, http.StatusOK, st)
 }
 

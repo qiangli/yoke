@@ -317,6 +317,11 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 
 	now := time.Now()
 	needs := needsForBoard(now)
+	if coopauth.ArrivedViaCloud(r) {
+		for i := range needs {
+			needs[i].StewardRelay = needs[i].StewardQuestion
+		}
+	}
 	asking := map[string]bool{}
 	for _, n := range needs {
 		asking[n.From] = true

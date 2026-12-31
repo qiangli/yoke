@@ -91,8 +91,13 @@ func (s *Store) MintUntil(user string, until time.Time) (string, error) {
 		return "", errSeparatorInUser
 	}
 	exp := strconv.FormatInt(until.Unix(), 10)
-	sig := s.sign(user + "|" + exp)
-	return cookieVersion + "|" + base64.RawURLEncoding.EncodeToString([]byte(user)) + "|" + exp + "|" + sig, nil
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	id := base64.RawURLEncoding.EncodeToString(nonce[:])
+	sig := s.sign(user + "|" + exp + "|" + id)
+	return "v2|" + base64.RawURLEncoding.EncodeToString([]byte(user)) + "|" + exp + "|" + id + "|" + sig, nil
 }
 
 // Validate returns the user owning the cookie if signature checks pass
@@ -108,8 +113,8 @@ func (s *Store) Validate(cookie string) (string, bool) {
 	if gone {
 		return "", false
 	}
-	parts := strings.SplitN(cookie, "|", 4)
-	if len(parts) != 4 || parts[0] != cookieVersion {
+	parts := strings.Split(cookie, "|")
+	if !(len(parts) == 4 && parts[0] == cookieVersion) && !(len(parts) == 5 && parts[0] == "v2") {
 		// Wrong shape — including every pre-v1 `user|exp|sig` cookie.
 		return "", false
 	}
@@ -117,10 +122,14 @@ func (s *Store) Validate(cookie string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	user, expStr, sig := string(raw), parts[2], parts[3]
+	user, expStr, sig := string(raw), parts[2], parts[len(parts)-1]
 	// The MAC covers the DECODED subject: swapping the encoding changes the
 	// subject and therefore the MAC input, so it cannot slip past.
-	want := s.sign(user + "|" + expStr)
+	payload := user + "|" + expStr
+	if parts[0] == "v2" {
+		payload += "|" + parts[3]
+	}
+	want := s.sign(payload)
 	// Constant-time compare to avoid timing leaks of the signature.
 	if !hmac.Equal([]byte(want), []byte(sig)) {
 		return "", false
@@ -161,3 +170,19 @@ var errSeparatorInUser = mintError("user name may not contain '|'")
 type mintError string
 
 func (e mintError) Error() string { return string(e) }
+
+// AuditID returns the public random identifier of a valid sign-in.
+func (s *Store) AuditID(cookie string) (string, bool) {
+	if _, ok := s.Validate(cookie); !ok {
+		return "", false
+	}
+	parts := strings.Split(cookie, "|")
+	if len(parts) != 5 || parts[0] != "v2" {
+		return "", false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[3])
+	if err != nil || len(raw) != 16 {
+		return "", false
+	}
+	return parts[3], true
+}
