@@ -173,6 +173,8 @@
     gap: .5rem;
     min-width: 0;
   }
+  .tm-who { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem .6rem; min-width:0 }
+  .tm-who > .tm-badge { align-self:center }
   .tm-name {
     font-weight: 600;
     font-size: 1rem;
@@ -231,7 +233,6 @@
   }
   .tm-work { display:grid; align-items:center; gap:.65rem; padding:.8rem; border-bottom:1px solid var(--border); overflow-wrap:anywhere }
   .tm-work > * { min-width:0 }
-  .tm-work .agent-badge { display:flex; margin-top:.3rem }
   .tm-work .tm-badge { justify-self:start; align-self:center }
   .tm-work small { display:block; color:var(--muted-foreground); margin-top:.25rem }
   .tm-work:first-child { font-size:.85rem; font-weight:600; color:var(--muted-foreground) }
@@ -305,6 +306,7 @@
       <button id="team-add-btn" class="tm-btn primary" type="button" hidden>Add a member</button>
     </div>
   </div>
+  <div id="team-legend" hidden></div>
   <nav id="team-views" aria-label="Team view" hidden>
     <button class="tm-btn" data-view="chain">Organization</button>
     <button class="tm-btn" data-view="work">Assignments</button>

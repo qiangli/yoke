@@ -85,24 +85,27 @@ func TestAgentBadgeOnTeamPage(t *testing.T) {
 		})
 	})
 	const read = `[...document.querySelectorAll(%q)].filter(n => n.offsetWidth).map(n => [n.dataset.role || '-', (d => (d.includes('l') ? '★' + (d.split('M').length - 2) : d.split('M').length - 1))(n.querySelector('.ab-level path')?.getAttribute('d') || ''), n.dataset.how, n.innerText.replace(/\s+/g, ' ')].join('|')).join('\n')`
-	const wantChain = "assistant|★2|estimate|L5 estimate\nsteward|0|unknown|– Level not known\nmanager|★1|measured|L4 measured\nmanager|3|estimate|L3 estimate\nworker|2|estimate|L2 estimate"
-	const wantMembers = "assistant|★2|estimate|Personal assistant L5 estimate\nmanager|★1|measured|Sprint manager L4 measured\nmanager|3|estimate|Sprint manager L3 estimate\nworker|2|estimate|Worker L2 estimate\n-|1|estimate|L1 estimate\n-|★1|with help|X4 with help"
+	const wantChain = "assistant|★2|estimate|\nsteward|0|unknown|–\nmanager|★1|measured|\nmanager|3|estimate|\nworker|2|estimate|"
+	const wantMembers = "assistant|★2|estimate|\nmanager|★1|measured|\nmanager|3|estimate|\nworker|2|estimate|\n-|1|estimate|\n-|★1|with help|X"
+	const wantLegend = "Assistant Steward Manager Worker Level: L5 L4 L3 L2 L1 – not known, 9 marks"
 	const card = `(() => { const c = document.querySelector('#agent-card'); if (!c || c.hidden) return ''; const r = c.getBoundingClientRect(); return (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight ? 'CUT OFF ' : '') + c.innerText.replace(/\s+/g, ' '); })()`
 	const overflow = `document.documentElement.scrollWidth > innerWidth`
 	badgeOf := func(role string) string { return `[data-role="` + role + `"] button.agent-badge` }
 	for _, width := range []int64{1280, 390} {
 		for _, theme := range []string{"light", "dark"} {
 			name := fmt.Sprintf("%d-%s", width, theme)
-			var inChain, inMembers, inWork, choice, two, below, outside, closed, label, expanded, colour string
+			var legend, inChain, inMembers, inWork, choice, two, below, outside, closed, label, expanded, colour string
 			var wide [3]bool
 			if err := chromedp.Run(ctx, themed(theme), chromedp.EmulateViewport(width, 900), chromedp.Navigate(base+"/team/"), chromedp.Click(`[data-view="chain"]`, chromedp.ByQuery),
 				chromedp.WaitVisible("#team-chain-rows button.agent-badge", chromedp.ByQuery),
+				chromedp.Evaluate(`(n => n.innerText.trim().replace(/\s+/g, ' ') + ', ' + n.querySelectorAll('path').length + ' marks')(document.querySelector('#team-legend'))`, &legend),
 				chromedp.Evaluate(fmt.Sprintf(read, "#team-chain-rows .agent-badge"), &inChain), chromedp.Evaluate(overflow, &wide[0]), badgeShot("chain-"+name),
 				chromedp.Evaluate(`document.querySelector('`+badgeOf("assistant")+`').getAttribute('aria-label')`, &label),
 				chromedp.Evaluate(`getComputedStyle(document.querySelector('`+badgeOf("assistant")+` .ab-role')).color`, &colour),
 				chromedp.Click(badgeOf("assistant"), chromedp.ByQuery), chromedp.Evaluate(card, &two),
 				chromedp.Click(badgeOf("conductor:28"), chromedp.ByQuery), chromedp.Evaluate(card, &below), badgeShot("card-"+name),
 				chromedp.Evaluate(`document.querySelector('`+badgeOf("conductor:28")+`').getAttribute('aria-expanded')`, &expanded),
+				chromedp.KeyEvent(kb.Escape), // the open card may lie over the next badge
 				chromedp.Click(badgeOf("steward"), chromedp.ByQuery), chromedp.Evaluate(card, &outside),
 				chromedp.KeyEvent(kb.Escape), chromedp.Evaluate(card, &closed),
 				chromedp.Click(`[data-role="steward"] .tm-btn`, chromedp.ByQuery), chromedp.WaitVisible(".tm-choice .agent-badge", chromedp.ByQuery),
@@ -112,8 +115,11 @@ func TestAgentBadgeOnTeamPage(t *testing.T) {
 			); err != nil {
 				t.Fatal(name, err)
 			}
-			if inChain != wantChain || inMembers != wantMembers || inWork != wantMembers || choice != "-|★1|with help|X4 with help" {
+			if inChain != wantChain || inMembers != wantMembers || inWork != wantMembers || choice != "-|★1|with help|X" {
 				t.Errorf("%s:\n chain\n%s\n members\n%s\n work\n%s\n choice %s", name, inChain, inMembers, inWork, choice)
+			}
+			if legend != wantLegend {
+				t.Errorf("%s: legend %q", name, legend)
 			}
 			if wide != [3]bool{} {
 				t.Errorf("%s: a view is wider than the window: %v", name, wide)

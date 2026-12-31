@@ -49,6 +49,11 @@
     .agent-badge .ab-role { color:var(--ab); }
     .agent-badge .ab-level svg { height:1.2em; } .agent-badge .ab-level path { fill:currentColor; fill-rule:evenodd; }
     .agent-badge .ab-how { font-size:.72rem; font-weight:400; color:var(--muted-foreground); }
+    .ab-legend { display:flex; flex-wrap:wrap; gap:.35rem 1.6rem; margin:0 0 1rem; font-size:.82rem; color:var(--foreground); }
+    .ab-legend > span { display:inline-flex; flex-wrap:wrap; align-items:center; gap:.3rem .8rem; }
+    .ab-legend > span > span { display:inline-flex; align-items:center; gap:.3rem; white-space:nowrap; }
+    .ab-legend svg { flex:none; width:1.2em; height:1.2em; }
+    .ab-legend > span + span path { fill:currentColor; fill-rule:evenodd; }
     #agent-card { position:fixed; inset:auto; z-index:50; box-sizing:border-box; margin:0; width:min(22rem,calc(100vw - 16px)); padding:.8rem .9rem; border:1px solid var(--border); border-radius:.8rem; color:var(--foreground); background:var(--card); box-shadow:0 8px 30px #0003; font-size:.88rem; line-height:1.45; overflow-wrap:anywhere; }
     #agent-card dl { display:grid; grid-template-columns:auto 1fr; gap:.25rem .8rem; margin:.5rem 0 0; }
     #agent-card dt { color:var(--muted-foreground); }
@@ -112,12 +117,40 @@
     svg.append(line);
     return svg;
   }
+  function levelMark(n) {
+    // One to three bars, then stars cut out of a plate, like a shoulder board:
+    // nobody counts past three, and no loose star looks like a favourite.
+    const stars = n > 3, count = stars ? n - 3 : n, step = stars ? 18 : 9;
+    const wide = count * step + (stars ? 6 : 0);
+    let path = stars ? "M3 0h" + (wide - 6) + "a3 3 0 0 1 3 3v18a3 3 0 0 1-3 3h-" + (wide - 6) + "a3 3 0 0 1-3-3v-18a3 3 0 0 1 3-3z" : "";
+    for (let i = 0; i < count; i++) path += stars ? "M" + (12 + i * step) + " 4l2.3 5.3 5.7.5-4.3 3.9 1.3 5.6-5-3-5 3 1.3-5.6-4.3-3.9 5.7-.5z" : "M" + (2 + i * step) + " 3h5v18h-5z";
+    const mark = drawing(path, "0 0 " + wide + " 24", 0);
+    mark.style.width = wide / 24 * 1.2 + "em";
+    return mark;
+  }
+  // The words for the short marks, once at the top of a page.
+  function badgeLegend() {
+    const n = el("p", "ab-legend");
+    const part = (mark, word) => { const e = el("span"); e.append(mark, word); return e; };
+    const roles = el("span"), levels = el("span");
+    for (const [role, word] of [["assistant", "Assistant"], ["steward", "Steward"], ["manager", "Manager"], ["worker", "Worker"]]) {
+      const e = part(drawing(ROLE_MARKS[role], "0 0 24 24", 2), word);
+      e.style.color = "var(--ab-" + role + ")";
+      roles.append(e);
+    }
+    levels.append("Level:");
+    for (let i = 5; i; i--) levels.append(part(levelMark(i), "L" + i));
+    levels.append(part(el("span", "", "–"), "not known"));
+    n.append(roles, levels);
+    return n;
+  }
   const cardLines = b => [["Roles", b.roles?.join(", ")], ["Expect", b.expect], ["Take care", b.care],
     ["Runs on", b.about || "Not known"], ["Our record", b.record]].filter(([, text]) => text);
 
   // still: inside another button, where a second control is not allowed. Its
   // card is the tooltip then. word: false where the text beside it says the role.
-  function agentBadge(b, {still = false, word = true} = {}) {
+  // short: marks only, on a page that shows the legend.
+  function agentBadge(b, {still = false, word = true, short = false} = {}) {
     const n = el(still ? "span" : "button", "agent-badge");
     n.agent = b;
     n.dataset.level = b.level;
@@ -127,21 +160,18 @@
       const role = el("span", "ab-role");
       role.style.setProperty("--ab", "var(--ab-" + b.role + ")");
       role.append(drawing(ROLE_MARKS[b.role], "0 0 24 24", 2));
-      if (word) role.append(el("span", "ab-word", b.role_word));
+      if (word && !short) role.append(el("span", "ab-word", b.role_word));
       n.append(role);
     }
     const level = el("span", "ab-level");
     if (b.level) {
-      // One to three bars, then stars cut out of a plate, like a shoulder board:
-      // nobody counts past three, and no loose star looks like a favourite.
-      const stars = b.level > 3, count = stars ? b.level - 3 : b.level, step = stars ? 18 : 9;
-      const wide = count * step + (stars ? 6 : 0);
-      let path = stars ? "M3 0h" + (wide - 6) + "a3 3 0 0 1 3 3v18a3 3 0 0 1-3 3h-" + (wide - 6) + "a3 3 0 0 1-3-3v-18a3 3 0 0 1 3-3z" : "";
-      for (let i = 0; i < count; i++) path += stars ? "M" + (12 + i * step) + " 4l2.3 5.3 5.7.5-4.3 3.9 1.3 5.6-5-3-5 3 1.3-5.6-4.3-3.9 5.7-.5z" : "M" + (2 + i * step) + " 3h5v18h-5z";
-      const mark = drawing(path, "0 0 " + wide + " 24", 0);
-      mark.style.width = wide / 24 * 1.2 + "em";
-      level.append(mark, el("span", "", b.level_text), el("span", "ab-how", b.how));
-    } else level.append(el("span", "", "–"), el("span", "ab-how", b.level_word));
+      level.append(levelMark(b.level));
+      if (!short) level.append(el("span", "", b.level_text), el("span", "ab-how", b.how));
+      else if (b.how === "with help") level.append(el("span", "", "X"));
+    } else {
+      level.append(el("span", "", "–"));
+      if (!short) level.append(el("span", "ab-how", b.level_word));
+    }
     n.append(level);
     if (still) {
       n.title = [b.level_word, ...cardLines(b).map(line => line.join(": ")), b.note].filter(Boolean).join("\n");
@@ -699,7 +729,7 @@
   }
 
   window.bashyBoard = {
-    el, dur, agentBadge, agentName, conversationLink, meetHref, renderNeeds,
+    el, dur, agentBadge, badgeLegend, agentName, conversationLink, meetHref, renderNeeds,
     publish,
     rows(board, id) {
       const panel = board.panels?.find(p => p.id === id);

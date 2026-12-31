@@ -108,8 +108,15 @@
 
   // Shown through dhnt.io the page has no shared parts. The same record in plain
   // words stands in: role, level and where the level comes from.
-  const badge = (b, how) => window.bashyBoard?.agentBadge(b, how) ??
+  const badge = (b, how) => window.bashyBoard?.agentBadge(b, { short: true, ...how }) ??
     node('small', 'tm-state', [b.role_word, b.level ? b.level_text + ' ' + b.how : b.level_word].filter(Boolean).join(' · '));
+  // One line says who it is: the name, the marks and what the agent does now.
+  function nameLine(name, b, how) {
+    const line = node('div', 'tm-who');
+    line.append(name);
+    if (b) line.append(badge(b, how));
+    return line;
+  }
   const agentName = (b, label) => window.bashyBoard?.agentName(b, label) ?? (b ? [b.name, b.about].filter(Boolean).join(' · ') : label);
 
   // One mark for a member and for a role: a shape and a word, never colour alone.
@@ -240,6 +247,9 @@
   }
 
   const views = document.getElementById('team-views');
+  // The rows show marks only; what they mean stands once at the top.
+  const legend = document.getElementById('team-legend');
+  if (window.bashyBoard) legend.append(window.bashyBoard.badgeLegend());
   const work = document.getElementById('team-work');
   const workRows = document.getElementById('team-work-rows');
   let selected = '';
@@ -271,14 +281,14 @@
       const row = node('div','tm-work');
       row.dataset.state = stateOf(m);
       row.dataset.key = 'work:' + m.name;
-      const name = node('strong','',m.nick || m.name);
+      const name = node('div');
+      name.append(nameLine(node('strong','',m.nick || m.name), m.badge));
       if (m.sessions > 1) name.append(node('small','',m.sessions + ' sessions'));
       const since = node('span','tm-since',formatSince(m.since) || (m.working ? 'Unknown' : '—'));
       if (workedText(m)) since.append(node('small','', workedText(m) + ' so far'));
       if (m.working) since.append(node('small','', 'Last output ' + (formatSince(m.last_output) || 'unknown')));
       const task = node('span','',m.working ? taskText(m, chain) : '—');
       if (m.todo) task.append(node('small','','Todo #' + m.todo));
-      if (m.badge) name.append(badge(m.badge));
       row.append(mark(row.dataset.state, 0, heldWord(m, members, row.dataset.state)), name, node('span','',m.sprint ? 'Sprint #' + m.sprint : m.working ? 'Sprint unknown' : '—'), task, since, chatLink(m));
       workRows.append(row);
     };
@@ -335,14 +345,14 @@
         main.dataset.roleEntry = r.role;
         const meta = node('div', 'tm-meta');
         if (roles.length === 1) meta.append(node('span', 'tm-role', roleTitle(r)));
-        if ((roles.length === 1 || r === roles[0]) && r.name) meta.append(node('span', 'tm-name', agentName(r.badge, r.name)));
-        if (r.badge && (roles.length === 1 || r === roles[0])) meta.append(badge(r.badge, { word: false }));
+        const line = (roles.length === 1 || r === roles[0]) && r.name ? nameLine(node('span', 'tm-name', agentName(r.badge, r.name)), r.badge, { word: false }) : null;
+        if (line) meta.append(line);
         if ((roles.length === 1 || r === roles[0]) && r.badge?.note) meta.append(node('span', 'tm-state', r.badge.note));
         if ((roles.length === 1 || r === roles[0]) && r.kind !== 'owner' && r.name) {
           // Nobody here knows whether a holder outside the team is free.
           if (r.member || r.running) {
             row.dataset.state = stateOf(members.find(function (m) { return r.member && m.name === r.member; }), r.running);
-            meta.append(mark(row.dataset.state));
+            line.append(mark(row.dataset.state));
             details(meta, members.find(m => m.name === r.member), roles.length > 1 || !r.task && !r.sprint_title, rows);
           }
         }
@@ -403,8 +413,7 @@
         item.dataset.member = o.name;
         item.dataset.key = 'option:' + o.name;
         const meta = node('div', 'tm-meta');
-        meta.append(node('span', 'tm-name', agentName(o.badge, o.label)));
-        if (o.badge) meta.append(badge(o.badge));
+        meta.append(nameLine(node('span', 'tm-name', agentName(o.badge, o.label)), o.badge));
         if (o.reason) meta.append(node('span', 'tm-state', o.reason));
         item.append(meta);
         if (!o.reason) {
@@ -463,8 +472,7 @@
       nameEl.className = 'tm-name';
       nameEl.textContent = agentName(c.badge, c.label || c.nick || c.name);
       nameRow.append(nameEl);
-      meta.append(nameRow);
-      if (c.badge) meta.append(badge(c.badge));
+      meta.append(nameLine(nameRow, c.badge));
 
       const choose = document.createElement('button');
       choose.type = 'button';
@@ -547,8 +555,9 @@
         appEl.textContent = m.app;
         nameRow.append(appEl);
       }
-      meta.append(nameRow);
-      if (m.badge) meta.append(badge(m.badge));
+      const line = nameLine(nameRow, m.badge);
+      line.append(mark(stateKey));
+      meta.append(line);
 
       const stateText = document.createElement('div');
       stateText.className = 'tm-state';
@@ -587,7 +596,6 @@
       }
 
       if (workedText(m)) meta.append(node('span', 'tm-state', 'Worked ' + workedText(m) + ' so far'));
-      meta.insertBefore(mark(stateKey), stateText);
       if (readOnly && m.sprint && !m.state) meta.append(document.createTextNode('Sprint #' + m.sprint));
       if (readOnly) {
         card.append(meta);
@@ -653,7 +661,7 @@
           countEl.hidden = true;
           renderChain([], []);
           workRows.replaceChildren();
-          views.hidden = work.hidden = true;
+          views.hidden = work.hidden = legend.hidden = true;
           return;
         }
         setStatus((data && data.error) || 'Could not load your team right now.');
@@ -677,6 +685,7 @@
       };
       drawLists();
       views.hidden = false;
+      legend.hidden = !legend.firstChild;
       if (!selected) {
         try { selected = sessionStorage.getItem('team.view'); sessionStorage.removeItem('team.view'); } catch {}
       }
@@ -696,7 +705,7 @@
     };
     return;
   }
-  for (const b of document.querySelectorAll('.tm-change-roles')) b.onclick = () => switchView('chain');
+  for (const b of document.querySelectorAll('.tm-change-roles')) b.onclick = () => { switchView('chain'); scrollTo(0, 0); }; // the tabs stay in sight
   for (const b of views.querySelectorAll('[data-view]')) b.onclick = () => switchView(b.dataset.view);
   sortEl.onchange = () => {
     try { localStorage.setItem('team.sort', sortEl.value); } catch {}
