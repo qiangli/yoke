@@ -142,6 +142,11 @@ func ApplySetup(actor caller, planID string) (SetupRecord, error) {
 	if rec.PlanID != planID {
 		return SetupRecord{}, refuse("bashy team setup", "plan %s is stale (current proposal is %s); re-run `bashy team setup` and approve the new preview", planID, rec.PlanID)
 	}
+	for _, seat := range rec.Seats {
+		if seat.Role == "assistant" && seat.Action == ActionApply && len(r.Holds) != 0 {
+			return SetupRecord{}, refuse("bashy team show", "assistant has an active hold")
+		}
+	}
 	existed := map[string]bool{}
 	for k := range r.Roles {
 		existed[k] = true
