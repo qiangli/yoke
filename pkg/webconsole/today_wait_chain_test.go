@@ -254,6 +254,8 @@ func TestWaitGoesUpToTheAssistant(t *testing.T) {
 		{"on a sprint, starter not recorded", team.Member{Name: "builder", Sprint: 7}, running, true},
 		{"nobody above runs", team.Member{Name: "builder", Starter: "manager", Sprint: 7}, resting, false},
 		{"the person started it", team.Member{Name: "helper", Starter: "the-person"}, running, false},
+		// Whoever is on a sprint reports to its manager.
+		{"the person started it on a sprint", team.Member{Name: "helper", Starter: "the-person", Sprint: 7}, running, true},
 		{"nothing is known about it", team.Member{Name: "helper"}, running, false},
 		{"the assistant itself", team.Member{Name: "assistant", State: "live", Sprint: 7}, running, false},
 	} {
