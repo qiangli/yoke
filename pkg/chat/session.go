@@ -91,6 +91,7 @@ type Session struct {
 	allowPremium bool
 
 	mu         sync.Mutex
+	screen     *taskCapture
 	buf        strings.Builder
 	mark       int       // end of the last Turn
 	reported   string    // the answer the tool ASSERTED on its event channel
@@ -391,8 +392,7 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 
 	// Join the host room so a Session — the primitive foreman/meet/coach steer
 	// through — is a discoverable, steerable member like any other instance. Left
-	// when the run goroutine ends. (No LogPath: a Session captures in memory, so it
-	// is steer/observe-able via the ctlsock, not `chat attach`.)
+	// when the run goroutine ends. Meeting sessions keep their transcript private.
 	mode := strings.TrimSpace(opt.Mode)
 	if mode == "" {
 		mode = "session"
@@ -416,6 +416,15 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 	}
 	if opt.RoomID != "" {
 		card.Caps = nil
+	}
+	handedOff := false
+	if opt.RoomID == "" {
+		s.captureScreen(&card)
+		defer func() {
+			if !handedOff {
+				s.closeScreen()
+			}
+		}()
 	}
 	if tail != nil {
 		card.EventsPath = tail.path
@@ -476,9 +485,11 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 	}
 
 	var openingDelivered atomic.Bool
+	handedOff = true
 	go func() {
 		defer cancel()
 		defer close(s.done)
+		defer s.closeScreen()
 		defer room.Leave(card.ID)
 		defer func() { _ = releaseInbox() }()
 		var login *whodb.Handle
@@ -506,6 +517,7 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 		}()
 		exit, killed, err := agentpty.Run(cmd, io.MultiWriter(output, watch), agentpty.Options{
 			OnGateRouted:     onGate,
+			OnResize:         publishGeometry(card),
 			CtlSock:          sock,
 			Capture:          true, // the caller records this; the human watches via observe
 			MaxRuntime:       opt.Timeout,
@@ -1221,7 +1233,11 @@ func (w *sessionWriter) Write(p []byte) (int, error) {
 	w.s.mu.Lock()
 	w.s.buf.Write(p)
 	w.s.lastWrite = time.Now()
+	c := w.s.screen
 	w.s.mu.Unlock()
+	if c != nil {
+		_, _ = c.Write(p)
+	}
 	return len(p), nil
 }
 

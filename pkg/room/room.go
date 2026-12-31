@@ -128,6 +128,9 @@ const CapInboxStream = "inbox-stream-v1"
 // steering them still works, keyboard control requires a restart.
 const CapKeyboardControl = "keyboard-control-v1"
 
+// CapReplyText identifies an answer stream without a tool terminal.
+const CapReplyText = "reply-text-v1"
+
 // HasCapability reports an exact capability advertised by a room member.
 func HasCapability(c Card, capability string) bool {
 	for _, candidate := range c.Caps {

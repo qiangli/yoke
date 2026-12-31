@@ -12,6 +12,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentlaunch"
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/room"
 )
 
 // TestFakeACPAgentHelper is the FAKE ACP AGENT — a real subprocess speaking
@@ -175,7 +176,18 @@ func TestACPSessionIsDrivenOverTheProtocol(t *testing.T) {
 		t.Errorf("Stream = %q, want the agent's text", got)
 	}
 
+	card, ok := room.PeekMember(s.Card())
+	if !ok || !room.HasCapability(card, room.CapReplyText) || room.HasCapability(card, room.CapKeyboardControl) {
+		t.Fatal("wrong ACP screen capabilities")
+	}
+	b, err := os.ReadFile(card.LogPath)
+	if err != nil || string(b) != s.Output() {
+		t.Fatalf("reply stream mismatch: %v", err)
+	}
 	s.Close()
+	if _, err := os.Stat(card.LogPath); !os.IsNotExist(err) {
+		t.Fatal("ACP capture survived close")
+	}
 	if s.Live() {
 		t.Error("session still live after Close")
 	}

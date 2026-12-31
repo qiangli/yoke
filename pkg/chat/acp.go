@@ -283,6 +283,9 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 	}
 	if opt.RoomID != "" {
 		card.Caps = nil
+	} else {
+		s.captureScreen(&card)
+		card.Caps = append(card.Caps, room.CapReplyText)
 	}
 	_ = room.Join(card)
 	s.acpCard = card.ID
@@ -514,6 +517,7 @@ func (s *Session) Rung() agentlaunch.Rung {
 // subprocess, record what the conversation spent, and leave the room.
 func (s *Session) closeACP() {
 	s.acp.closeOnce.Do(func() {
+		defer s.closeScreen()
 		if s.acp.control != nil {
 			_ = s.acp.control.Close()
 			_ = os.Remove(s.CtlSock)

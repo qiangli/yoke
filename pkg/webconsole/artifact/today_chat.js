@@ -793,7 +793,7 @@
   let machine = '',
     active = '',
     view = {},
-    members = [],
+    members = [], background = [],
     chain = [],
     agents = [],
     timer, epoch = 0,
@@ -1128,6 +1128,17 @@
       if (seat.id.startsWith('manager:')) a.work = seat.task;
       map.set(id, a);
     }
+    for (const task of background || []) {
+      const member = members.find(m => m.name === task.name);
+      if (!member || map.has(task.window)) continue;
+      if (member.window === task.window) assigned.add(member);
+      map.set(task.window, {
+        id: task.window, window: task.window, terminal: task.terminal,
+        nick: member.nick || member.name, name: member.name, memberName: member.name,
+        seats: [], one_shot: true, busy: true, running: false,
+        reports_to: task.reports_to, starter: task.starter
+      });
+    }
     for (const m of members) {
       const id = m.one_shot && m.window || m.agent_key || m.name;
       if (!assigned.has(m) && !map.has(id)) map.set(id, {
@@ -1280,6 +1291,8 @@
     marked();
   }
   marked();
+  // A background window is a viewer address only, never a chat destination.
+  const screenKey = a => a.one_shot ? a.window : a.running && a.session_key;
   function terminalButton(a) {
     if (terminalOff) {
       // The tab stays for an agent with a running session; choosing it
@@ -1295,13 +1308,13 @@
     const local = !account && view.can_terminal && window.watchAgentTerminal;
     // A member can remain on the team after its launch disappears. Keep
     // that last screen until an explicit switch or another launch.
-    const same = a.session_key ? a.session_key === watchingKey : a.id === watchingAgent && !a.running;
+    const same = screenKey(a) ? screenKey(a) === watchingKey : a.id === watchingAgent && !a.running;
     if (terminalView && (!local || !same)) closeViewer();
     terminal.hidden = !local && !terminalView;
     if (terminal.hidden && !idle.hidden) closeViewer();
-    const screen = a.session_key && a.terminal && a.running;
+    const screen = screenKey(a) && a.terminal;
     terminal.disabled = !terminalView && !!screen && !a.terminal.watch;
-    terminal.title = terminal.disabled ? a.terminal.reason || 'No capture available' : '';
+    terminal.title = screen ? a.terminal.reason || (terminal.disabled ? 'Unavailable. No capture available.' : '') : '';
     if (idle.hidden) return;
     if (screen && !terminal.disabled) return watch(a);
     showIdle(a);
@@ -1310,13 +1323,14 @@
     idleText.textContent = a.stopped ? 'This session cannot be watched while it is stopped.' :
       a.nick + (a.one_shot || a.busy ? ' is working in the background. That work has no terminal to show.' :
       ' has no running session, so there is no terminal to show.');
+    idleText.textContent = 'Unavailable. ' + idleText.textContent;
     startSession.hidden = !(view.can_start && a.memberName && !a.busy && !a.stopped && !a.session_key);
     idle.hidden = false;
     marked();
   }
   function watch(a) {
     idle.hidden = true;
-    watchingKey = a.session_key;
+    watchingKey = screenKey(a);
     watchingAgent = a.id;
     viewer.hidden = false;
     terminalView = window.watchAgentTerminal(viewer, watchingKey);
@@ -1354,7 +1368,7 @@
     }
     if (terminalView || !idle.hidden) return;
     closeMenus();
-    if (a.session_key && a.terminal && a.running) watch(a);
+    if (screenKey(a) && a.terminal?.watch) watch(a);
     else showIdle(a);
   };
   window.addEventListener('pagehide', closeViewer);
@@ -1386,6 +1400,7 @@
       '.' :
       a.seat && !a.running && a.seat !== 'assistant' ? a.nick +
       "'s session has ended. Your message waits for the next one." : '';
+    if (terminal.disabled && !terminal.hidden) availability.append(' ', terminal.title);
     if (boss) {
       const contact = button('starter','Chat with ' + boss.nick);
       contact.onclick = () => choose(boss);
@@ -1523,10 +1538,10 @@
       if (!account && data.can_start) {
         // Assignment and starting a session are separate owner actions.
         const team = await fetch('/api/team', {cache: 'no-store'}).catch(() => null);
-        ({members = [], chain = []} = team?.ok ? await team.json() : {});
+        ({members = [], chain = [], background = []} = team?.ok ? await team.json() : {});
         members ||= [];
         chain ||= [];
-      } else members = chain = [];
+      } else members = background = chain = [];
       if (n !== epoch) return;
       roster();
       if (data.needs_assistant && account && current()?.seat === 'assistant') status(

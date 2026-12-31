@@ -69,7 +69,7 @@ func (m *Member) applyActivity(c room.Card, waits map[string]string, now time.Ti
 			// A one-shot member's log is JSON event lines, not a terminal
 			// screen: help text inside a tool's output can match as a
 			// question, so its text is never read as one.
-			if m.Working() && m.Activity != "stopped" && !m.OneShot && now.Sub(last) >= 3*time.Second {
+			if m.Working() && m.Activity != "stopped" && !m.OneShot && !room.HasCapability(c, room.CapReplyText) && now.Sub(last) >= 3*time.Second {
 				if tail, err := agentpty.ReadWaitTail(c.LogPath); err == nil {
 					if _, ok := agentpty.ParseWait(agentpty.WaitScreen(tail, c.Cols, c.Rows)); ok {
 						m.Activity = "waiting_owner"
