@@ -880,15 +880,23 @@ func sprintOwnerSeatEnv(env, parent []string, l Launch) []string {
 // agent that launched it has a name, a conversation and a claim of its own; with
 // those in its shell, the new one's mail, claims and commits went out as the
 // launcher's.
-func ownSeatEnv(env []string, l Launch) []string {
+func ownSeatEnv(env []string, l Launch, opt SessionOptions) []string {
+	if opt.RoomID != "" || opt.Mode != "foreman" && opt.Mode != "steward" {
+		return env
+	}
+	named := toAgentLaunch(l).Named()
 	env = slices.DeleteFunc(slices.Clone(env), func(pair string) bool {
-		switch name, _, _ := strings.Cut(pair, "="); name {
+		switch name, value, _ := strings.Cut(pair, "="); name {
+		case "BASHY_AGENT_ID", "BASHY_AGENT_BINDING": // a named launch has just set its own
+			return !named
+		case "BASHY_PRINCIPAL":
+			return !named && strings.HasPrefix(value, "dhnt:agent/")
 		case "BASHY_AGENT", "WEAVE_AGENT", agentlaunch.InstanceEnv, agentlaunch.InstanceUUIDEnv, agentlaunch.InstanceFamilyEnv, agentlaunch.InstanceLabelEnv, agentlaunch.SessionClaimEnv:
 			return true
 		}
 		return false
 	})
-	if toAgentLaunch(l).Named() {
+	if named {
 		env = append(env, "BASHY_AGENT="+l.Nick)
 	}
 	return env

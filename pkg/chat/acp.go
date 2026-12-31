@@ -211,6 +211,7 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 	// Same trust preseed as the pty path: an ACP agent that stops to ask about
 	// trust on stdio would deadlock the protocol rather than merely stall a TUI.
 	cmd := agentCommand(withLaunch(ctx, l), l.Tool, l.Args, cwd)
+	cmd.Env = ownSeatEnv(cmd.Env, l, opt)
 	if p, ok := agentctl.ProfileFor(l.ToolName); ok && p.Preseed != "" {
 		_ = agentctl.ApplyTrustPreseed(cmd.Dir, p.Preseed)
 	}

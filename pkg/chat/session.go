@@ -468,9 +468,7 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 		tracked = trackSession(card, opt.AllowUnsafe, opt.ReadOnly, opt.Sandbox, opt.WritableRoots, os.Stderr)
 	}
 	cmd.Env = withChildEnvKV(cmd.Env, teamrun.SessionEnv, tracked)
-	if opt.RoomID == "" && (mode == "foreman" || mode == "steward") {
-		cmd.Env = ownSeatEnv(cmd.Env, l)
-	}
+	cmd.Env = ownSeatEnv(cmd.Env, l, opt)
 	started := make(chan error, 1)
 	var startedOnce sync.Once
 	reportStarted := func(err error) {

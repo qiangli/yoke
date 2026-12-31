@@ -21,7 +21,15 @@ func TestMemberAtWorkKeepsItsMailAfterItsSprintsEnded(t *testing.T) {
 	if to, _, err := sprintForward("orchid"); err == nil {
 		t.Fatalf("mail to nobody went to %q", to)
 	}
-	if err := room.Join(room.Card{ID: "orchid-1", Nick: "orchid", PID: os.Getpid(), CtlSock: "sock"}); err != nil {
+	card := room.Card{ID: "orchid-1", Nick: "orchid", PID: os.Getpid(), CtlSock: "sock"}
+	if err := room.Join(card); err != nil {
+		t.Fatal(err)
+	}
+	if to, _, err := sprintForward("orchid"); err == nil {
+		t.Fatalf("a meeting session took the mail: %q", to)
+	}
+	card.Caps = []string{room.CapInboxDelivery}
+	if err := room.Join(card); err != nil {
 		t.Fatal(err)
 	}
 	if to, _, err := sprintForward("orchid"); err != nil || to != "orchid" {

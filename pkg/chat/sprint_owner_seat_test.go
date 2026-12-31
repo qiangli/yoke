@@ -144,7 +144,18 @@ func TestStandingSessionSpeaksUnderItsOwnName(t *testing.T) {
 		t.Setenv(name, "launcher")
 	}
 	l := ownerLaunch("claude")
-	env := ownSeatEnv(agentChildEnv(withLaunch(context.Background(), l)), l)
+	standing := SessionOptions{Mode: "foreman"}
+	bare := ownSeatEnv([]string{"BASHY_AGENT_ID=launcher", "BASHY_AGENT_BINDING=launcher", "BASHY_PRINCIPAL=dhnt:agent/launcher", "BASHY_AGENT=launcher"}, Launch{}, standing)
+	if len(bare) != 0 {
+		t.Errorf("a session without a name got the launcher's: %v", bare)
+	}
+	if got := ownSeatEnv([]string{"BASHY_PRINCIPAL=dhnt:person/kim"}, Launch{}, standing); len(got) != 1 {
+		t.Error("the person was dropped")
+	}
+	if got := ownSeatEnv([]string{"BASHY_AGENT=launcher"}, l, SessionOptions{Mode: "session"}); envValue(got, "BASHY_AGENT") != "launcher" {
+		t.Error("a helper session no longer works for its launcher")
+	}
+	env := ownSeatEnv(agentChildEnv(withLaunch(context.Background(), l)), l, standing)
 	for _, kv := range env {
 		if strings.HasSuffix(kv, "=launcher") {
 			t.Errorf("the session got the launcher's identity: %s", kv)

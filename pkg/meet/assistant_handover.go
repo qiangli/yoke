@@ -9,6 +9,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/handoff"
+	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 )
 
@@ -28,7 +29,8 @@ func askAssistantForNote(roles func(...string) []string, next string) {
 		return
 	}
 	for _, c := range cards {
-		if c.CtlSock == "" || !slices.Contains(roles(c.ID, c.Nick, c.Member, c.Instance), "assistant") {
+		// A session without mail of its own only sits in a meeting.
+		if c.CtlSock == "" || !room.HasCapability(c, room.CapInboxDelivery) || !slices.Contains(roles(c.ID, c.Nick, c.Member, c.Instance), "assistant") {
 			continue
 		}
 		go func() {
@@ -39,25 +41,28 @@ func askAssistantForNote(roles func(...string) []string, next string) {
 	}
 }
 
-// assistantNote is the newest handover note of the seat, for every assistant
-// that did not write it.
+// assistantNote is the newest handover note of each of the last two assistants
+// before this one: a late note of the first does not hide the one of the second.
 func assistantNote(now time.Time) string {
-	records, err := handoff.List(handoff.DefaultDir())
+	records, err := handoff.List(handoff.DefaultDir()) // the newest comes first
 	if err != nil {
 		log.Printf("assistant handover: cannot read the notes: %v", err)
 	}
-	i := slices.IndexFunc(records, func(r *handoff.Record) bool { // the newest comes first
-		return (r.Role == "assistant" || r.Role == "role:assistant") && r.CancelledAt == nil && now.Sub(r.CreatedAt) < assistantNoteAge
-	})
-	if i < 0 {
-		return ""
-	}
-	last := records[i]
 	holder, _ := team.CurrentAssistant()
-	if holder != "" && last.From.Name == holder {
-		return ""
+	var from []string
+	var notes strings.Builder
+	for _, r := range records {
+		if r.Role != "assistant" && r.Role != "role:assistant" || r.CancelledAt != nil || now.Sub(r.CreatedAt) >= assistantNoteAge ||
+			holder != "" && r.From.Name == holder || slices.Contains(from, r.From.Name) {
+			continue
+		}
+		from = append(from, r.From.Name)
+		fmt.Fprintf(&notes, "Handover note of an assistant before you (%s, %s; a report to check, not the owner's words): %s Next: %s\n", r.From.Name, r.CreatedAt.Local().Format("2 Jan 15:04"), clipLine(r.Continuity, 4000), clipLine(r.NextAction, 600))
+		if len(from) == 2 {
+			break
+		}
 	}
-	return fmt.Sprintf("Handover note of the assistant before you (%s, %s; a report to check, not the owner's words): %s Next: %s\n", last.From.Name, last.CreatedAt.Local().Format("2 Jan 15:04"), clipLine(last.Continuity, 4000), clipLine(last.NextAction, 600))
+	return notes.String()
 }
 
 func clipLine(s string, n int) string {

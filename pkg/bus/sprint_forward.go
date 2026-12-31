@@ -65,12 +65,13 @@ func sprintForward(target string) (string, string, error) {
 				}
 			}
 			// A member at work reads its own mail, whatever sprints it once led.
+			// A session that only sits in a meeting gets none.
 			cards, err := room.PeekMembers()
 			if err != nil {
 				return "", "", fmt.Errorf("mb send: cannot look for a live %s: %w; check bashy chat sessions", name, err)
 			}
 			for _, c := range cards {
-				if c.CtlSock != "" && (strings.EqualFold(name, c.Nick) || strings.EqualFold(name, c.ID)) {
+				if room.HasCapability(c, room.CapInboxDelivery) && (strings.EqualFold(name, c.Nick) || strings.EqualFold(name, c.ID)) {
 					return next, notice, nil
 				}
 			}
