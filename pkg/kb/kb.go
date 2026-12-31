@@ -19,6 +19,7 @@
 package kb
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -195,6 +196,7 @@ phrase it as "what + WHEN this applies" with trigger keywords.`,
 	cmd.AddCommand(newTransferCmd(&dir, resolved))
 	cmd.AddCommand(newListCmd(&dir, resolved))
 	cmd.AddCommand(newIndexCmd(&dir, resolved))
+	cmd.AddCommand(newPrepareCmd(&dir, resolved))
 	cmd.AddCommand(newLogCmd(&dir, resolved))
 	cmd.AddCommand(newBacklinksCmd(&dir, resolved))
 	cmd.AddCommand(newDoctorCmd(&dir, resolved))
@@ -217,16 +219,22 @@ func newSearchCmd(dir, ring *string) *cobra.Command {
 		useWeight      float64
 		retireAfter    time.Duration
 		form, typ      string
+		mode           string
 	)
 	cmd := &cobra.Command{
 		Use:   "search <term>...",
 		Short: "Find relevant pages (run this BEFORE starting a task)",
-		Long: `Deterministic ranked search over the page index: substring terms scored
-against title/description/tags/body, filtered by activation scope
-(repo/os), weighted by the validation ladder (validated > candidate >
-stale; superseded excluded). Output is token-lean and capped small on
-purpose — open a page with 'kb show <slug>' only when its description
-matches the task.
+		Long: `Ranked search over the page index by words and meaning:
+  --mode auto     (default) join words and meaning when the local model is ready;
+                  otherwise words only with a one-line notice naming 'bashy kb prepare'
+  --mode lexical  words only (BM25 over title/description/tags/body; no model)
+  --mode semantic meaning only (requires prepared local model)
+  --mode hybrid   join words and meaning (requires prepared local model)
+
+Filtered by activation scope (repo/os), weighted by the validation ladder
+(validated > candidate > stale; superseded excluded). Output is token-lean
+and capped small on purpose — open a page with 'kb show <slug>' only when
+its description matches the task.
 
 --federate additionally reads the CURRENT repo's rings read-only: the
 graph contribution log (.agents/bashy/graph/contrib.jsonl) and the weave
@@ -240,19 +248,22 @@ campaign memory (~/.bashy/weave/...). No terms lists everything (use
 			if typ != "" && !ValidType(typ) {
 				return fmt.Errorf("kb: invalid type %q (lesson|gotcha|runbook|decision|fact)", typ)
 			}
+			if !validSearchMode(mode) {
+				return fmt.Errorf("kb: invalid mode %q (auto|lexical|semantic|hybrid)", mode)
+			}
 			store := openRing(*dir, *ring)
 			pages, err := store.List()
 			if err != nil {
 				return err
 			}
 			pages = WithDefaults(pages)
-			pages = filterType(filterForm(pages, form), typ)
 			// A forgotten page is hidden from search, --all included.
 			tombs, err := store.Tombstones()
 			if err != nil {
 				return err
 			}
-			pages = HideForgotten(pages, tombs, time.Now())
+			syncPages := HideForgotten(pages, tombs, time.Now())
+			pages = filterType(filterForm(syncPages, form), typ)
 			if repo == "" {
 				if cwd, err := os.Getwd(); err == nil {
 					if root := repoRootOf(cwd); root != "" {
@@ -260,10 +271,11 @@ campaign memory (~/.bashy/weave/...). No terms lists everything (use
 					}
 				}
 			}
+			rawQuery := strings.Join(args, " ")
 			// Tokenize the raw CLI args through the shared Terms() tokenizer
 			// (as transfer.go does) so quoted task-shaped queries — "how do I
 			// gate a merge" — match per word instead of as one 5-word term.
-			terms := Terms(strings.Join(args, " "))
+			terms := Terms(rawQuery)
 			q := Query{Terms: terms, Repo: repo, OS: goos, Tags: tags, K: k, All: all, MinCoverage: minCov}
 			if retireAfter > 0 {
 				q.RetireUnopenedAfter = retireAfter
@@ -276,7 +288,19 @@ campaign memory (~/.bashy/weave/...). No terms lists everything (use
 				// Opt-in: rank partly by what READERS have opened before.
 				q.Use, q.UseWeight = store.UseHistory(), useWeight
 			}
-			hits := Search(pages, q)
+			sctx := c.Context()
+			if sctx == nil {
+				sctx = context.Background()
+			}
+			sres, err := SearchWithMode(sctx, store, pages, q, SemanticSearchOptions{
+				Mode:      mode,
+				RawQuery:  rawQuery,
+				SyncPages: syncPages,
+			})
+			if err != nil {
+				return err
+			}
+			hits := sres.Hits
 			var rel []Relation
 			if form == FormRelation {
 				live, err := store.LiveRelations()
@@ -304,7 +328,18 @@ campaign memory (~/.bashy/weave/...). No terms lists everything (use
 			}
 
 			if jsonOut {
-				return writeSearchJSON(out, hits, rel, fed, rep, jsonResolution(brief, full), terms)
+				return writeSearchJSONMeta(out, hits, rel, fed, rep, jsonResolution(brief, full), terms, searchMetaJSON{
+					Mode:       sres.Mode,
+					Fallback:   sres.Fallback,
+					Notice:     sres.Notice,
+					StalePages: sres.StalePages,
+				})
+			}
+			if sres.Fallback && sres.Notice != "" {
+				fmt.Fprintln(c.ErrOrStderr(), sres.Notice)
+			}
+			if sres.StalePages > 0 {
+				fmt.Fprintf(c.ErrOrStderr(), "kb search: %d page(s) not up to date in vector index; run 'bashy kb prepare' to finish\n", sres.StalePages)
 			}
 			if empty {
 				fmt.Fprint(out, rep.Text())
@@ -336,6 +371,7 @@ campaign memory (~/.bashy/weave/...). No terms lists everything (use
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&mode, "mode", ModeAuto, "search mode: auto|lexical|semantic|hybrid (auto joins words and meaning when prepared, else words only)")
 	cmd.Flags().StringVar(&repo, "repo", "", "filter to pages applicable to this repo basename (default: current repo)")
 	cmd.Flags().StringVar(&goos, "os", runtime.GOOS, "filter to pages applicable to this OS")
 	cmd.Flags().StringSliceVar(&tags, "tags", nil, "require at least one of these tags")
@@ -459,13 +495,35 @@ type searchReportJSON struct {
 	Vocab    []string         `json:"vocab,omitempty"`
 }
 
+type searchMetaJSON struct {
+	Mode       string
+	Fallback   bool
+	Notice     string
+	StalePages int
+}
+
 func writeSearchJSON(w io.Writer, hits []Hit, rel []Relation, fed []FedHit, rep *Report, res Resolution, terms []string) error {
+	return writeSearchJSONMeta(w, hits, rel, fed, rep, res, terms, searchMetaJSON{})
+}
+
+func writeSearchJSONMeta(w io.Writer, hits []Hit, rel []Relation, fed []FedHit, rep *Report, res Resolution, terms []string, meta searchMetaJSON) error {
 	payload := struct {
-		Pages     []searchHitJSON   `json:"pages"`
-		Relations []relationHitJSON `json:"relations,omitempty"`
-		Federated []FedHit          `json:"federated,omitempty"`
-		Report    *searchReportJSON `json:"report,omitempty"`
-	}{Pages: []searchHitJSON{}, Federated: fed}
+		Mode       string            `json:"mode,omitempty"`
+		Fallback   bool              `json:"fallback,omitempty"`
+		Notice     string            `json:"notice,omitempty"`
+		StalePages int               `json:"stale_pages,omitempty"`
+		Pages      []searchHitJSON   `json:"pages"`
+		Relations  []relationHitJSON `json:"relations,omitempty"`
+		Federated  []FedHit          `json:"federated,omitempty"`
+		Report     *searchReportJSON `json:"report,omitempty"`
+	}{
+		Mode:       meta.Mode,
+		Fallback:   meta.Fallback,
+		Notice:     meta.Notice,
+		StalePages: meta.StalePages,
+		Pages:      []searchHitJSON{},
+		Federated:  fed,
+	}
 	if rep != nil {
 		r := &searchReportJSON{
 			Total: rep.Total, Eligible: rep.Eligible,

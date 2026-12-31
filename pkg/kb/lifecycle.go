@@ -2,6 +2,7 @@ package kb
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -125,6 +126,10 @@ func (s *Store) Forget(p *Page, reason string, at time.Time) (kblife.Tombstone, 
 	if err := s.RebuildIndex(); err != nil {
 		return kblife.Tombstone{}, err
 	}
+	// Best-effort physical deletion of any indexed vectors for this page.
+	// Never loads the embedding model and never blocks forgetting if no vector
+	// index exists.
+	_ = removePageVectors(context.Background(), bashyIndexHome(), s, p.Slug)
 	s.gitSnapshot("kb: forget " + p.Slug)
 	return tomb, nil
 }
