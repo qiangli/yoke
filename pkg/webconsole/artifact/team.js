@@ -21,6 +21,7 @@
   let pendingAction = null;
   let openRole = '';
   let lastAddable = [];
+  let lastMembers = [];
   let drawLists = function () {}; // both lists again from the last answer
 
   function setStatus(text) {
@@ -168,6 +169,8 @@
   }
 
   function chatLink(m) {
+    // A duplicate one-shot must not hide an interactive session.
+    m = lastMembers.find(x => x.name === m.name && x.window && !x.one_shot) || m;
     const label = 'Open chat with ' + (m.nick || m.name);
     const link = window.bashyBoard.conversationLink('dm', m.name, label);
     link.classList.add('tm-chat');
@@ -491,15 +494,26 @@
     // keeps the order inside each group.
     const order = STATES;
     const count = Object.fromEntries(order.map(function (k) { return [k, 0]; }));
-    const shown = members.map(function (m) {
+    const groups = new Map();
+    for (const m of members) {
+      const key = m.agent_key || m.name;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(m);
+    }
+    const shown = [...groups.values()].map(function (entries) {
+      entries.sort(function (a, b) {
+        const aTime = Date.parse(a.since), bTime = Date.parse(b.since);
+        return (Number.isFinite(aTime) ? aTime : Infinity) - (Number.isFinite(bTime) ? bTime : Infinity) || 0;
+      });
+      const m = entries[0];
       const role = chain.find(function (r) { return r.running && r.member === m.name; });
-      return { m: m, role: role, stateKey: stateOf(m, !!role) };
+      return { m: m, entries: entries, role: role, stateKey: stateOf(m, !!role) };
     }).sort(function (a, b) { return order.indexOf(a.stateKey) - order.indexOf(b.stateKey); });
     for (const g of arrange(shown, chain)) {
       if (g.title) listEl.append(groupTitle(g));
       for (const r of g.rows) drawCard(r);
     }
-    function drawCard({ m, role, stateKey }) {
+    function drawCard({ m, entries, role, stateKey }) {
       count[stateKey]++;
       const card = document.createElement('div');
       card.className = 'tm-card';
@@ -548,6 +562,17 @@
       }
       if (readOnly && m.since) meta.append(node('span','tm-state','Since ' + (formatSince(m.since) || 'unknown')));
       meta.append(stateText);
+      const sessions = Math.max(entries.length, ...entries.map(e => e.sessions || 0));
+      if (sessions > 1) meta.append(node('span', 'tm-state', sessions + ' sessions'));
+      if (entries.length > 1 || sessions > 1) {
+        for (const entry of entries.slice(1)) {
+          if (entry.task) meta.append(node('span', 'tm-state', entry.task));
+        }
+        for (const seat of chain.filter(r => entries.some(e => e.name === r.member))) {
+          const boss = chain.find(r => r.role === seat.reports_to);
+          meta.append(node('span', 'tm-state', roleTitle(seat) + (boss ? ' · Reports to ' + (boss.name || roleTitle(boss)) : '')));
+        }
+      }
 
       if (workedText(m)) meta.append(node('span', 'tm-state', 'Worked ' + workedText(m) + ' so far'));
       meta.insertBefore(mark(stateKey), stateText);
@@ -631,7 +656,8 @@
         setStatus('Phone codes, app passes, shaping and terminal access stay on your computer.');
       }
       lastAddable = Array.isArray(data.addable) ? data.addable : [];
-      renderChain(data.chain || [], data.members || []);
+      lastMembers = data.members || [];
+      renderChain(data.chain || [], lastMembers);
       const members = data.members || [];
       drawLists = function () {
         renderMembers(members.filter(m => !m.outside), data.read_only, data.chain || []);
