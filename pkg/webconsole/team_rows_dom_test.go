@@ -12,7 +12,7 @@ import (
 )
 
 func TestTeamOneRowPerAgent(t *testing.T) {
-	const data = `{"chain":[{"role":"owner","kind":"owner","name":"You"},{"role":"conductor:27","kind":"manager","member":"moss","name":"Moss","sprint":27,"reports_to":"owner"},{"role":"conductor:31","kind":"manager","member":"moss","name":"Moss","sprint":31,"reports_to":"owner"}],"members":[{"name":"moss","nick":"Moss","agent_key":"moss","working":true,"state":"working","sprint":27,"sessions":2}]}`
+	const data = `{"chain":[{"role":"owner","kind":"owner","name":"You"},{"role":"conductor:27","kind":"manager","member":"moss","name":"Moss","sprint":27,"can_change":true,"reports_to":"owner"},{"role":"conductor:31","kind":"manager","member":"moss","name":"Moss","sprint":31,"can_change":true,"reports_to":"owner"}],"members":[{"name":"moss","nick":"Moss","agent_key":"moss","working":true,"state":"working","sprint":27,"sessions":2}]}`
 	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/team" {
@@ -22,13 +22,13 @@ func TestTeamOneRowPerAgent(t *testing.T) {
 			next.ServeHTTP(w, r)
 		})
 	})
-	var members, roles int
+	var members, roles, names, changes int
 	var memberText, roleText string
-	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/team/"), chromedp.WaitReady("#team-list .tm-card", chromedp.ByQuery), chromedp.Evaluate(`document.querySelectorAll('#team-list .tm-card[data-member="moss"]').length`, &members), chromedp.Evaluate(`document.querySelector('#team-list').innerText`, &memberText), chromedp.Evaluate(`[...document.querySelectorAll('#team-chain-rows > li')].filter(e=>e.textContent.includes('Moss')).length`, &roles), chromedp.Evaluate(`document.querySelector('#team-chain-rows').innerText`, &roleText)); err != nil {
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/team/"), chromedp.WaitReady("#team-list .tm-card", chromedp.ByQuery), chromedp.Evaluate(`document.querySelectorAll('#team-list .tm-card[data-member="moss"]').length`, &members), chromedp.Evaluate(`document.querySelector('#team-list').innerText`, &memberText), chromedp.Evaluate(`[...document.querySelectorAll('#team-chain-rows > li')].filter(e=>e.textContent.includes('Moss')).length`, &roles), chromedp.Evaluate(`document.querySelector('#team-chain-rows').innerText`, &roleText), chromedp.Evaluate(`[...document.querySelectorAll('#team-chain-rows .tm-name')].filter(e => e.textContent === 'Moss').length`, &names), chromedp.Evaluate(`document.querySelectorAll('#team-chain-rows button[aria-label^="Change:"]').length`, &changes)); err != nil {
 		t.Fatal(err)
 	}
-	if members != 1 || roles != 1 {
-		t.Fatalf("members=%d roles=%d; members %q; organization %q", members, roles, memberText, roleText)
+	if members != 1 || roles != 1 || names != 1 || changes != 2 {
+		t.Fatalf("members=%d roles=%d names=%d changes=%d; members %q; organization %q", members, roles, names, changes, memberText, roleText)
 	}
 	for _, label := range []string{"27", "31"} {
 		if !strings.Contains(roleText, "Sprint "+label) {
@@ -69,4 +69,32 @@ func TestTeamDuplicateSessionsMembers(t *testing.T) {
 		t.Errorf("chat target = %q, want interactive window", chat)
 	}
 	assertNoJSErrors(t, "duplicate sessions", errs())
+}
+
+func TestTeamTaskDisplay(t *testing.T) {
+	const data = `{"chain":[{"role":"conductor:27","kind":"manager","member":"moss","name":"Moss","sprint":27,"running":true},{"role":"w","kind":"worker","member":"reed","name":"Reed","task":"sprint-27-manager"}],"members":[{"name":"moss","nick":"Moss","agent_key":"moss","working":true,"state":"working","sprint":27,"task":"20261231-101531.150083000"},{"name":"reed","nick":"Reed","agent_key":"reed","working":true,"state":"working","task":"Task unknown","goal":"Write the report"},{"name":"lark","nick":"Lark","agent_key":"lark","working":true,"state":"working","task":"sprint-99-manager"}]}`
+	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/team" {
+				io.WriteString(w, data)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	var text string
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/team/"), chromedp.WaitReady("#team-list .tm-card", chromedp.ByQuery), chromedp.Evaluate(`document.body.innerText`, &text)); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Manages Sprint 27", "Write the report", "No task given"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in %q", want, text)
+		}
+	}
+	for _, bad := range []string{"20261231-101531.150083000", "sprint-99-manager", "sprint-27-manager", "Task unknown"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("raw task %q in %q", bad, text)
+		}
+	}
+	assertNoJSErrors(t, "team tasks", errs())
 }

@@ -133,6 +133,16 @@
     return (m && m.working) || running ? 'working' : 'free';
   }
 
+  function taskText(m, chain) {
+    const task = (m?.task || '').trim();
+    const raw = !task || /^task unknown$/i.test(task) || /^\d{8}-\d{6}(?:\.\d+)?$/.test(task) || /^sprint-\d+-manager$/i.test(task);
+    if (!raw) return task;
+    const manager = (chain || []).find(r => r.kind === 'manager' && r.member === m?.name && (!m.sprint || r.sprint === m.sprint));
+    if (manager) return 'Manages Sprint ' + manager.sprint;
+    const goal = (m?.goal || '').trim();
+    return goal ? goal.split(/\r?\n/)[0] : 'No task given';
+  }
+
   function roleTitle(r) {
     switch (r.kind) {
       case 'owner': return 'You';
@@ -140,7 +150,7 @@
       case 'steward': return 'Steward, looks after this computer';
       case 'deputy': return 'Stands in for the steward';
       case 'manager': return 'Manager of Sprint ' + r.sprint + (r.sprint_title ? ': ' + r.sprint_title : '');
-      case 'worker': return (r.sprint ? 'Worker on Sprint ' + r.sprint : 'Team member') + (r.task ? ': ' + r.task : '');
+      case 'worker': return (r.sprint ? 'Worker on Sprint ' + r.sprint : 'Team member') + (r.task ? ': ' + taskText(r, []) : '');
       default: return r.role;
     }
   }
@@ -158,9 +168,9 @@
     return n;
   }
 
-  function details(meta, m, showTask) {
+  function details(meta, m, showTask, chain) {
     if (!m?.working || !m.state) return;
-    if (showTask) meta.append(node('span', 'tm-state', m.task || 'Task unknown'));
+    if (showTask) meta.append(node('span', 'tm-state', taskText(m, chain)));
     const when = formatSince(m.since) || 'unknown';
     const last = formatSince(m.last_output) || 'unknown';
     meta.append(node('span', 'tm-state', 'Since ' + when + (m.window ?
@@ -266,7 +276,7 @@
       const since = node('span','tm-since',formatSince(m.since) || (m.working ? 'Unknown' : '—'));
       if (workedText(m)) since.append(node('small','', workedText(m) + ' so far'));
       if (m.working) since.append(node('small','', 'Last output ' + (formatSince(m.last_output) || 'unknown')));
-      const task = node('span','',m.task || (m.working ? 'Task unknown' : '—'));
+      const task = node('span','',m.working ? taskText(m, chain) : '—');
       if (m.todo) task.append(node('small','','Todo #' + m.todo));
       if (m.badge) name.append(badge(m.badge));
       row.append(mark(row.dataset.state, 0, heldWord(m, members, row.dataset.state)), name, node('span','',m.sprint ? 'Sprint #' + m.sprint : m.working ? 'Sprint unknown' : '—'), task, since, chatLink(m));
@@ -324,35 +334,37 @@
         const main = node('div', 'tm-row-main');
         main.dataset.roleEntry = r.role;
         const meta = node('div', 'tm-meta');
-        meta.append(node('span', 'tm-role', roleTitle(r)));
-        if (r.name) meta.append(node('span', 'tm-name', agentName(r.badge, r.name)));
-        if (r.badge) meta.append(badge(r.badge, { word: false }));
-        if (r.badge?.note) meta.append(node('span', 'tm-state', r.badge.note));
-        if (r.kind !== 'owner' && r.name) {
+        if (roles.length === 1) meta.append(node('span', 'tm-role', roleTitle(r)));
+        if ((roles.length === 1 || r === roles[0]) && r.name) meta.append(node('span', 'tm-name', agentName(r.badge, r.name)));
+        if (r.badge && (roles.length === 1 || r === roles[0])) meta.append(badge(r.badge, { word: false }));
+        if ((roles.length === 1 || r === roles[0]) && r.badge?.note) meta.append(node('span', 'tm-state', r.badge.note));
+        if ((roles.length === 1 || r === roles[0]) && r.kind !== 'owner' && r.name) {
           // Nobody here knows whether a holder outside the team is free.
           if (r.member || r.running) {
             row.dataset.state = stateOf(members.find(function (m) { return r.member && m.name === r.member; }), r.running);
             meta.append(mark(row.dataset.state));
-            details(meta, members.find(m => m.name === r.member), !r.task && !r.sprint_title);
+            details(meta, members.find(m => m.name === r.member), roles.length > 1 || !r.task && !r.sprint_title, rows);
           }
         }
         const state = roleState(r);
-        if (state) meta.append(node('span', 'tm-state', state));
+        if (state && (roles.length === 1 || r === roles[0])) meta.append(node('span', 'tm-state', state));
         if (r.kind === 'steward' && !r.name && !r.can_change) {
           meta.append(node('span', 'tm-state', 'Change this on your computer.'));
         }
         main.append(meta);
         const member = members.find(m => m.name === r.member);
         if (member && r === roles[0] && member.sessions > 1) meta.append(node('span', 'tm-state', member.sessions + ' sessions'));
-        if (member) main.append(chatLink(member));
-        row.append(main);
+        if (member && (roles.length === 1 || r === roles[0])) main.append(chatLink(member));
+        if (roles.length === 1 || r === roles[0]) row.append(main);
+        const seat = roles.length === 1 ? main : node('div', 'tm-row-main');
+        if (roles.length > 1) { seat.dataset.roleEntry = r.role; seat.append(node('span', 'tm-role', roleTitle(r))); row.append(seat); }
         if (r.can_change) {
           const change = node('button', 'tm-btn', r.name ? 'Change' : 'Choose');
           change.type = 'button';
           change.setAttribute('aria-label', change.textContent + ': ' + roleTitle(r));
           change.setAttribute('aria-expanded', 'false');
           change.addEventListener('click', function () { openChoices(r, row, change); });
-          main.append(change);
+          seat.append(change);
         }
       }
     }
@@ -541,7 +553,7 @@
       const stateText = document.createElement('div');
       stateText.className = 'tm-state';
       if (m.state && m.working && m.state !== 'stopped') {
-        stateText.textContent = [m.sprint && 'Sprint #' + m.sprint, m.task ? (m.state === 'working' ? 'Working on: ' : '') + m.task : (m.window ? 'Task unknown' : '')].filter(Boolean).join(' · ');
+        stateText.textContent = [m.sprint && 'Sprint #' + m.sprint, (m.state === 'working' ? 'Working on: ' : '') + taskText(m, chain)].filter(Boolean).join(' · ');
 
       } else if (m.stop_state === 'limit') {
         const until = formatSince(m.stop_reset);
@@ -551,7 +563,7 @@
       } else if (m.stop_state) {
         stateText.textContent = 'Stopped: ' + (m.stop_reason || 'it ran into a problem');
       } else if (m.working) {
-        const taskPart = m.task ? m.task : 'a task';
+        const taskPart = taskText(m, chain);
         const sincePart = formatSince(m.since);
         stateText.textContent = sincePart
           ? 'Working on: ' + taskPart + ', since ' + sincePart
@@ -566,7 +578,7 @@
       if (sessions > 1) meta.append(node('span', 'tm-state', sessions + ' sessions'));
       if (entries.length > 1 || sessions > 1) {
         for (const entry of entries.slice(1)) {
-          if (entry.task) meta.append(node('span', 'tm-state', entry.task));
+          meta.append(node('span', 'tm-state', taskText(entry, chain)));
         }
         for (const seat of chain.filter(r => entries.some(e => e.name === r.member))) {
           const boss = chain.find(r => r.role === seat.reports_to);
