@@ -67,6 +67,43 @@ func waitAgentName(seat meet.TodaySeat) string {
 	return "Agent"
 }
 
+// startersByName picks, per member name, the row that best answers "is this
+// name running right now": a working row when one exists, else any row (its
+// Starter still names who to ask next if this name is not it).
+func startersByName(members []team.Member) map[string]team.Member {
+	out := map[string]team.Member{}
+	for _, m := range members {
+		if m.Name == "" {
+			continue
+		}
+		if cur, ok := out[m.Name]; !ok || !cur.Working() && m.Working() {
+			out[m.Name] = m
+		}
+	}
+	return out
+}
+
+// heldByRunningStarter walks the chain of starters above a member: if the
+// starter still runs, it holds this wait and the owner does not see it yet.
+// If the starter is gone, its own starter is asked in turn. A cycle or an
+// unknown name ends the walk with nobody above running, so the owner gets
+// it, as today.
+func heldByRunningStarter(starter string, byName map[string]team.Member) bool {
+	seen := map[string]bool{}
+	for starter != "" && !seen[starter] {
+		seen[starter] = true
+		m, ok := byName[starter]
+		if !ok {
+			return false
+		}
+		if m.Working() {
+			return true
+		}
+		starter = m.Starter
+	}
+	return false
+}
+
 // Both Needs reads apply the same terminal rights before exposing a
 // terminal wait, including its session key and light summary.
 func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]bool) []needView {
@@ -79,6 +116,7 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 			work[m.WindowKey] = m
 		}
 	}
+	byName := startersByName(members)
 	handed := handedQuestions(now) // these show as their own request
 	has := func(id string) bool { _, ok := handed[id]; return ok && id != "" }
 	for _, w := range waits {
@@ -92,6 +130,13 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 			continue
 		}
 		if m, ok := work[w.SessionKey]; ok {
+			// A permission question is for the person alone: a running
+			// starter cannot grant it, so the chain of command never
+			// holds one back.
+			if w.WaitKind != string(agentpty.WaitKindPermission) && heldByRunningStarter(m.Starter, byName) {
+				delete(work, w.SessionKey)
+				continue
+			}
 			if w.WaitKind == "quiet" && m.Activity != "quiet" {
 				continue
 			}
@@ -114,6 +159,9 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 			}
 			// An approval already has its own answer controls and count.
 			if m.Activity == "waiting_owner" && (asking[m.Session] || asking[m.Name] || m.Nick != "" && asking[m.Nick]) {
+				continue
+			}
+			if heldByRunningStarter(m.Starter, byName) {
 				continue
 			}
 			c, ok := room.PeekMember(m.Session)

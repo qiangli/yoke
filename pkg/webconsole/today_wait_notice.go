@@ -15,6 +15,7 @@ import (
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/team"
 )
 
 // WaitNotice shows one short text on this computer's desktop. The host sets
@@ -150,10 +151,26 @@ func (s *server) openQuestions(now time.Time) []waitQuestion {
 			out = append(out, waitQuestion{ids: []string{r.ID}, agent: name, pid: pids[from], created: r.Created})
 		}
 	}
+	members, _ := team.PeekMembers()
+	byName := startersByName(members)
+	work := map[string]team.Member{}
+	for _, m := range members {
+		if m.WindowKey != "" && m.Working() {
+			work[m.WindowKey] = m
+		}
+	}
 	for _, w := range s.seatWaits(seats, now) {
 		card, ok := cards[w.SessionKey]
 		if !ok || w.WaitKind == "quiet" || !terminalAccess(card).Control {
 			continue
+		}
+		// A question the running starter still holds does not reach the
+		// desktop either: the chain of command holds it up the same way
+		// it holds up the board, unless it has already been handed over.
+		if w.WaitKind != string(agentpty.WaitKindPermission) {
+			if m, ok := work[w.SessionKey]; ok && heldByRunningStarter(m.Starter, byName) {
+				continue
+			}
 		}
 		if w.WaitKind == string(agentpty.WaitKindPermission) {
 			i, handed := asked[card.ID]

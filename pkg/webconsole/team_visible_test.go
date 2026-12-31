@@ -61,14 +61,17 @@ func TestTeamVisible(t *testing.T) {
 	if strings.Contains(body, "red flowers") || strings.Contains(get(path, false), "red flowers") || !strings.Contains(get(path, true), "red flowers") {
 		t.Fatal("preview access")
 	}
-	for _, tc := range []struct{ screen, title string }{{"Checking red flowers", "quiet since"}, {"Continue? (y/n)", "waits for your answer"}} {
+	// A one-shot member's log is JSON event lines, not a terminal: text in it
+	// that looks like a question (here "Continue? (y/n)") must never turn
+	// into "waits for you" — only working or quiet apply.
+	for _, tc := range []struct{ screen, title string }{{"Checking red flowers", "quiet since"}, {"Continue? (y/n)", "quiet since"}} {
 		if err := os.WriteFile(log, []byte(tc.screen), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chtimes(log, old, old); err != nil {
 			t.Fatal(err)
 		}
-		if needs := get("/api/sprint/needs", true); !strings.Contains(needs, tc.title) || !strings.Contains(needs, `"count":1`) {
+		if needs := get("/api/sprint/needs", true); !strings.Contains(needs, tc.title) || strings.Contains(needs, "waits for your answer") || !strings.Contains(needs, `"count":1`) {
 			t.Fatal(needs)
 		}
 		if needs := get("/api/sprint/needs", false); strings.Contains(needs, tc.title) {

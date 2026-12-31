@@ -55,11 +55,13 @@ func TestTeamVisible(t *testing.T) {
 	if m.Activity != "waiting_owner" {
 		t.Fatal(m.Activity)
 	}
+	// A one-shot member's log is JSON event lines, not a terminal: help text
+	// that looks like a question must never turn into "waits for you".
 	if err := os.WriteFile(log, []byte("Continue? (y/n)"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m.applyActivity(c, nil, now.Add(time.Hour))
-	if m.Activity != "waiting_owner" {
+	if m.Activity != "quiet" {
 		t.Fatal(m.Activity)
 	}
 	lines, err := Reporting()
