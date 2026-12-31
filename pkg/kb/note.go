@@ -52,7 +52,7 @@ func newNoteAddCmd(dir, ring *string) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				dTitle, dBody := tr.Distill()
+				dTitle, dBody := tr.distill(strings.TrimSpace(*ring) == "agent")
 				if strings.TrimSpace(title) == "" {
 					title = dTitle
 				}

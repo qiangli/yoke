@@ -61,7 +61,13 @@ func readTranscript(c io.Reader, path string) (*Transcript, error) {
 }
 
 // Distill returns the deterministic (title, body) for the transcript.
-func (t *Transcript) Distill() (title, body string) {
+// The text may go into a store that is committed or shared, so it is masked
+// by the strict rule.
+func (t *Transcript) Distill() (title, body string) { return t.distill(false) }
+
+// distill with local true makes the text of a note that stays with the
+// agent at the machine.
+func (t *Transcript) distill(local bool) (title, body string) {
 	pick := func(role string) string {
 		for _, m := range t.Messages {
 			if (role == "" || m.Role == role) && strings.TrimSpace(m.Content) != "" {
@@ -74,7 +80,7 @@ func (t *Transcript) Distill() (title, body string) {
 	if first == "" {
 		first = pick("")
 	}
-	title = truncateRunes(maskDistilled(strings.Join(strings.Fields(first), " ")), transcriptTitleCap)
+	title = truncateRunes(maskDistilled(strings.Join(strings.Fields(first), " "), local), transcriptTitleCap)
 
 	var sb strings.Builder
 	for _, m := range t.Messages {
@@ -87,17 +93,19 @@ func (t *Transcript) Distill() (title, body string) {
 		}
 		sb.WriteString(m.Role + ": " + content)
 	}
-	body = truncateRunes(maskDistilled(sb.String()), transcriptBodyCap)
+	body = truncateRunes(maskDistilled(sb.String(), local), transcriptBodyCap)
 	return title, body
 }
 
 // maskDistilled scrubs host identity, then masks credential shapes.
 // pkg/execlog.MaskSecrets would cycle (execlog imports kb), so the shared
-// pkg/secrets shape masker is used instead.
-func maskDistilled(s string) string {
+// pkg/secrets shape masker is used instead. Only a note that stays with the
+// agent at the machine (local) keeps lines of base64 that stand without a
+// key header; in every other ring the strict rule holds.
+func maskDistilled(s string, local bool) string {
 	s = redact.FromHost().String(s)
 	r := secrets.NewRedactor()
 	_ = r.SetShapeMode(secrets.ShapeMask)
-	r.SetLocal(true) // a note at the machine
+	r.SetLocal(local)
 	return string(r.Redact([]byte(s)))
 }

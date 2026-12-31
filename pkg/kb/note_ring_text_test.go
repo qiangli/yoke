@@ -1,6 +1,7 @@
 package kb
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -29,14 +30,36 @@ func TestNoteFromTranscriptByRing(t *testing.T) {
 		{Role: "user", Content: "what is in the file"},
 		{Role: "tool", Content: "lines 5 to 9:\n" + strings.Join(lines, "\n") + "\nend"},
 	}})
-	for _, ring := range []string{"agent", "repo", "host"} {
-		dir := t.TempDir()
-		out, err := run(t, dir, string(in), "--ring", ring, "note", "add", "--candidate", "--json", "--transcript", "-")
-		if err != nil {
-			t.Fatalf("ring %s: %v %s", ring, err, out)
+	// Each ring gets a place of its own for this test; "dir" is a store
+	// named by its folder, which may be a committed one.
+	work := t.TempDir()
+	if err := os.Mkdir(filepath.Join(work, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(work)
+	host, agent, named := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("BASHY_KB_DIR", host)
+	t.Setenv(AgentDataDirEnv, agent)
+	for _, c := range []struct {
+		ring, root string
+		args       []string
+	}{
+		{"agent", agent, []string{"--ring", "agent"}},
+		{"repo", work, []string{"--ring", "repo"}},
+		{"host", host, []string{"--ring", "host"}},
+		{"dir", named, []string{"--dir", named}},
+	} {
+		cmd := NewKBCmd()
+		var out, errOut bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		cmd.SetIn(bytes.NewReader(in))
+		cmd.SetArgs(append(c.args, "note", "add", "--candidate", "--json", "--transcript", "-"))
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("ring %s: %v %s", c.ring, err, &errOut)
 		}
-		stored := out
-		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		stored := ""
+		_ = filepath.WalkDir(c.root, func(path string, d fs.DirEntry, err error) error {
 			if err == nil && d.Type().IsRegular() {
 				b, _ := os.ReadFile(path)
 				stored += string(b)
@@ -44,11 +67,16 @@ func TestNoteFromTranscriptByRing(t *testing.T) {
 			return nil
 		})
 		if !strings.Contains(stored, "lines 5 to 9:") {
-			t.Fatalf("ring %s: the note is not in what was read: %s", ring, out)
+			t.Fatalf("ring %s: the note is not in its store: %s", c.ring, &out)
 		}
-		shown := strings.Contains(stored, lines[2])
-		if keep := ring == "agent"; shown != keep {
-			t.Errorf("ring %s: encoded lines shown = %v, want %v", ring, shown, keep)
+		shown := strings.Contains(stored+out.String(), lines[2])
+		if keep := c.ring == "agent"; shown != keep {
+			t.Errorf("ring %s: encoded lines shown = %v, want %v", c.ring, shown, keep)
 		}
+	}
+
+	tr := &Transcript{Messages: []TranscriptMessage{{Role: "tool", Content: strings.Join(lines, "\n")}}}
+	if _, body := tr.Distill(); strings.Contains(body, lines[2]) {
+		t.Error("Distill, which is not told where the text goes, kept the encoded lines")
 	}
 }
