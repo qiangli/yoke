@@ -89,7 +89,10 @@ func TestPhoneSignInLastsAsLongAsThePairing(t *testing.T) {
 	if len(devices) != 1 {
 		t.Fatalf("%d devices", len(devices))
 	}
-	if want := devices[0].Expires.Unix(); len(parts) != 4 || parts[2] != itoa64(want) {
+	if len(parts) != 5 || parts[0] != "v2" || parts[3] == "" {
+		t.Fatal("expected a v2 sign-in with a session ID")
+	}
+	if want := devices[0].Expires.Unix(); parts[2] != itoa64(want) {
 		t.Fatalf("the sign-in ends at %v, the pairing at %d", parts[2], want)
 	}
 	// The owner's own sign-in keeps its shorter life.
