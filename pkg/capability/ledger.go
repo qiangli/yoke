@@ -84,6 +84,12 @@ type RunRecord struct {
 	VerifyExit *int   `json:"verify_exit,omitempty"`
 	Review     string `json:"review_verdict,omitempty"`
 
+	// Benchmark metadata is required to compare eval records with a certify plan.
+	BenchPack       string `json:"bench_pack,omitempty"`
+	BenchProtocol   string `json:"bench_protocol,omitempty"`
+	BenchK          int    `json:"bench_k,omitempty"`
+	CostUSDVerified bool   `json:"cost_usd_verified,omitempty"`
+
 	WallMS    int64 `json:"wall_ms,omitempty"`
 	CostMicro int64 `json:"cost_micro,omitempty"`
 	TokensIn  int64 `json:"tokens_in,omitempty"`

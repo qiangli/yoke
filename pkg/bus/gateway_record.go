@@ -145,3 +145,12 @@ func sameGatewayFile(a, b string) bool {
 	y, err := os.Stat(b)
 	return err == nil && os.SameFile(x, y)
 }
+
+// MCPAncestor identifies the local MCP server even when a shell separates it
+// from a command. Its terminal ancestry does not authenticate the requester.
+func MCPAncestor() bool {
+	return NearestAncestor(func(pid int) bool {
+		_, args := processCommand(pid)
+		return len(args) >= 3 && args[1] == "mcp" && args[2] == "serve"
+	}) != 0
+}

@@ -426,6 +426,11 @@ func openRings(root string) []Reader {
 	if isDir(kbDir) {
 		rs = append(rs, HostRing{Store: kb.Open(kbDir)})
 	}
+	if root == "" {
+		if d, ok := defaultsReader(kb.Open(kbDir)); ok {
+			rs = append(rs, d)
+		}
+	}
 	if isDir(craftDir) {
 		rs = append(rs, CapabilityRing{Folds: craft.OpenFolds(craftDir, redact.New())})
 	}
