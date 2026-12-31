@@ -1,7 +1,12 @@
 package team
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
+
+	"github.com/qiangli/yoke/pkg/capability"
 	"testing"
 
 	"github.com/qiangli/yoke/pkg/bus"
@@ -27,7 +32,7 @@ func TestSetupBenchmarkPreviewWarnsUncalibratedPacksAndCostNotKnown(t *testing.T
 		t.Fatal("floor and steer are calibrated and must not be warned about")
 	}
 	seat, ok := seatFor(rec, "benchmark")
-	if !ok || seat.Member != "solo" || !strings.Contains(seat.Reason, "floor") || !strings.Contains(seat.Reason, "steer") {
+	if !ok || seat.Member != "solo" || !strings.Contains(seat.Reason, "steer") {
 		t.Fatalf("benchmark seat should name the calibrated floor and steer packs: %+v", seat)
 	}
 }
@@ -83,8 +88,8 @@ func TestSetupBenchmarkApplyRunsOnlyCalibratedPacksViaFakeRunner(t *testing.T) {
 	if rec.Status != StatusApplied {
 		t.Fatalf("expected an applied status, got %q", rec.Status)
 	}
-	if gotAgent != "solo" || len(gotPacks) != 2 || gotPacks[0] != "floor" || gotPacks[1] != "steer" {
-		t.Fatalf("expected the fake runner to be called with solo and exactly [floor steer], got %q %v", gotAgent, gotPacks)
+	if gotAgent != "solo" || len(gotPacks) != 1 || gotPacks[0] != "steer" {
+		t.Fatalf("expected the fake runner to be called with solo and exactly [steer], got %q %v", gotAgent, gotPacks)
 	}
 }
 
@@ -161,5 +166,71 @@ func TestSetupBenchmarkBindsCostPacksAndQueriesOnce(t *testing.T) {
 	calls = 0
 	if _, err := ApplySetupBenchmark("solo", preview.PlanID); err != nil || !ran || calls != 1 {
 		t.Fatalf("apply: %v, ran %v, lookups %d", err, ran, calls)
+	}
+}
+
+func TestBenchmarkHistoryComparableAndIncomplete(t *testing.T) {
+	fixture(t)
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	records := []capability.RunRecord{
+		{Agent: "tool:model", Source: capability.SourceEval, BenchPack: "steer", BenchProtocol: "agent-bench-certify-v1", BenchK: 1, TokensIn: 100, TokensOut: 20, WallMS: 2000, CostMicro: 300000, CostUSDVerified: true},
+		{Agent: "tool:model", Source: capability.SourceEval, BenchPack: "steer", BenchProtocol: "agent-bench-certify-v1", BenchK: 1, TokensIn: 150, TokensOut: 50, WallMS: 1000, CostMicro: 900000},
+		{Agent: "other:model", Source: capability.SourceEval, BenchPack: "steer", BenchProtocol: "agent-bench-certify-v1", BenchK: 1, TokensIn: 9999, WallMS: 9999},
+		{Agent: "tool:model", Source: capability.SourceEval, TokensIn: 9999, WallMS: 9999},
+	}
+	for _, r := range records {
+		if err := capability.Append(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := benchmarkHistoryCost("tool:model", []string{"steer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Tokens == nil || *c.Tokens != 200 || c.Duration != "2s" || c.Money == nil || *c.Money != 0.3 || !strings.Contains(c.MoneyBasis, "verified USD") {
+		t.Fatalf("unexpected cost: %+v", c)
+	}
+	c, err = benchmarkHistoryCost("tool:model", []string{"steer", "l1"})
+	if err != nil || c.Tokens != nil || c.Money != nil || c.Duration != "" {
+		t.Fatalf("incomplete history: %+v %v", c, err)
+	}
+}
+
+func TestBenchmarkCommandTreeAndJSONWithFakeExecutable(t *testing.T) {
+	fixture(t)
+	fakeSetupPerson(t)
+	setupFleetFixture(t, []setupFleetAgent{{name: "solo", band: 3, bandSource: "declared", active: true}})
+	cert, _, err := capability.NewLeaderboardCmd().Find([]string{"certify"})
+	if err != nil || cert.Name() != "certify" {
+		t.Fatalf("certify command: %v", err)
+	}
+	if err := cert.Flags().Parse([]string{"--agent", "solo", "--packs", "steer"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ pack, want string }{{"floor", "unsupported pack"}, {"steer", "agent-bench checkout absent"}} {
+		cmd := capability.NewLeaderboardCmd()
+		cmd.SetArgs([]string{"certify", "--agent", "solo", "--packs", tc.pack, "--bench", filepath.Join(t.TempDir(), "missing"), "--dry-run"})
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("pack %s: %v", tc.pack, err)
+		}
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\n[ \"$1\" = leaderboard ] && [ \"$2\" = certify ] && [ \"$3\" = --agent ] && [ \"$4\" = solo ] && [ \"$5\" = --packs ] && [ \"$6\" = steer ] || exit 42\necho runner-output\n"
+	if err := os.WriteFile(filepath.Join(dir, "bashy"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	preview, err := PreviewSetupBenchmark("solo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := invoke("--json", "setup", "--benchmark", "solo", "--apply", "--plan-id", preview.PlanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec SetupRecord
+	if err = json.Unmarshal([]byte(out), &rec); err != nil || rec.Status != StatusApplied {
+		t.Fatalf("invalid JSON %q: %v", out, err)
 	}
 }

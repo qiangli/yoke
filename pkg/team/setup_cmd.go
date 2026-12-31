@@ -95,7 +95,7 @@ func renderSetup(w io.Writer, rec SetupRecord) {
 	}
 	if rec.Cost != nil {
 		c := rec.Cost
-		fmt.Fprintf(w, "cost: tokens=%s (%s) money=%s (%s) quota_percent=%s duration=%s (%s)\n",
+		fmt.Fprintf(w, "cost: tokens=%s (%s) money_usd=%s (%s) quota_percent=%s duration=%s (%s)\n",
 			optInt64(c.Tokens), orNotKnown(c.TokensBasis), optFloat(c.Money), orNotKnown(c.MoneyBasis), optFloat(c.QuotaPercent), orDash(c.Duration), orNotKnown(c.DurationBasis))
 	}
 	for _, e := range rec.Evidence {

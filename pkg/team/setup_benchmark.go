@@ -5,6 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/capability"
 	"strings"
 )
 
@@ -25,6 +28,7 @@ var DefaultCalibration = []PackCalibration{
 	{Pack: "floor", Calibrated: true, Note: "calibrated (baseline floor)"},
 	{Pack: "l1", Calibrated: false, Note: "self-checked (references pass, naive answers fail); calibration run pending"},
 	{Pack: "l2", Calibrated: false, Note: "needs calibration (development data until golden l2/l1 separation is recorded)"},
+	{Pack: "l3", Calibrated: false, Note: "no calibration status in the referenced table"},
 	{Pack: "steer", Calibrated: true, Note: "calibrated (separates steerable agents on golden set)"},
 	{Pack: "review", Calibrated: false, Note: "self-checked (reference passes; approve-all/reject-all/flag-everything fail); calibration run pending"},
 	{Pack: "manager", Calibrated: false, Note: "self-checked (reference 10.0; naive l3-style 0.5); calibration run pending"},
@@ -39,12 +43,72 @@ var CalibrationLookup = func() ([]PackCalibration, string, error) {
 	return DefaultCalibration, "agent-bench/README.md calibration table, read 2026-12-30 (Sprint 1014)", nil
 }
 
-// BenchmarkCostLookup estimates tokens, money and duration for running packs
-// on agent, from comparable ledger history. Tests override it; the default
-// has no history to read from yet and reports "not known" throughout rather
-// than guessing.
-var BenchmarkCostLookup = func(agent string, packs []string) (SetupCost, error) {
-	return SetupCost{TokensBasis: "not_known", MoneyBasis: "not_known", DurationBasis: "not_known"}, nil
+// BenchmarkCostLookup uses only explicitly tagged comparable eval records.
+// Older ledger rows lack pack/protocol and verified USD provenance and cannot
+// safely be treated as estimates for a certificate run.
+var BenchmarkCostLookup = benchmarkHistoryCost
+
+func benchmarkHistoryCost(agent string, packs []string) (SetupCost, error) {
+	c := SetupCost{TokensBasis: "not_known", MoneyBasis: "not_known", DurationBasis: "not_known"}
+	records, err := capability.ReadLedger()
+	if err != nil {
+		return c, err
+	}
+	if len(packs) == 0 {
+		return c, nil
+	}
+	var tokens, ms, micro int64
+	tokOK, timeOK, moneyOK := true, true, true
+	var samples []string
+	for _, pack := range packs {
+		var bestTokens, bestMS, bestMoney int64
+		var nt, nd, nm int
+		for _, r := range records {
+			if r.Source != capability.SourceEval || r.Agent != agent || r.BenchPack != pack || r.BenchProtocol != "agent-bench-certify-v1" || r.BenchK != 1 {
+				continue
+			}
+			if r.TokensIn >= 0 && r.TokensOut >= 0 && r.TokensIn+r.TokensOut > 0 {
+				nt++
+				if r.TokensIn+r.TokensOut > bestTokens {
+					bestTokens = r.TokensIn + r.TokensOut
+				}
+			}
+			if r.WallMS > 0 {
+				nd++
+				if r.WallMS > bestMS {
+					bestMS = r.WallMS
+				}
+			}
+			if r.CostUSDVerified && r.CostMicro > 0 {
+				nm++
+				if r.CostMicro > bestMoney {
+					bestMoney = r.CostMicro
+				}
+			}
+		}
+		samples = append(samples, fmt.Sprintf("%s: tokens=%d wall=%d verified_usd=%d", pack, nt, nd, nm))
+		tokOK = tokOK && nt > 0
+		timeOK = timeOK && nd > 0
+		moneyOK = moneyOK && nm > 0
+		tokens += bestTokens
+		ms += bestMS
+		micro += bestMoney
+	}
+	basis := "local eval ledger; same tool:model, pack, agent-bench-certify-v1, k=1; sum of per-pack maxima; samples " + strings.Join(samples, "; ")
+	if tokOK {
+		c.Tokens = &tokens
+		c.TokensBasis = basis + " (input + output tokens)"
+	}
+	if timeOK {
+		c.Duration = (time.Duration(ms) * time.Millisecond).String()
+		c.DurationBasis = basis + " (wall time)"
+	}
+	if moneyOK {
+		usd := float64(micro) / 1e6
+		c.Money = &usd
+		c.MoneyBasis = basis + " (verified USD)"
+	}
+	return c, nil
 }
 
 // runBenchmarkCertify executes the confirmed run. It shells to the installed
@@ -54,14 +118,14 @@ var BenchmarkCostLookup = func(agent string, packs []string) (SetupCost, error) 
 // never called in a unit test.
 var runBenchmarkCertify = func(agent string, packs []string) error {
 	cmd := exec.Command("bashy", "leaderboard", "certify", "--agent", agent, "--packs", strings.Join(packs, ","))
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	return cmd.Run()
 }
 
 func calibratedPacks(table []PackCalibration) []string {
 	out := make([]string, 0, len(table))
 	for _, p := range table {
-		if p.Calibrated {
+		if p.Calibrated && p.Pack == "steer" {
 			out = append(out, p.Pack)
 		}
 	}
@@ -92,7 +156,12 @@ func previewSetupBenchmark(agent string) (SetupRecord, []string, error) {
 		return SetupRecord{}, nil, err
 	}
 	calibrated := calibratedPacks(table)
-	cost, err := BenchmarkCostLookup(agent, calibrated)
+	a, tool, model, bindingErr := cat.Binding(agent)
+	if bindingErr != nil {
+		return SetupRecord{}, nil, bindingErr
+	}
+	a.Tool, a.Model = tool.Name, model.Name
+	cost, err := BenchmarkCostLookup(a.MatrixKey(), calibrated)
 	if err != nil {
 		return SetupRecord{}, nil, err
 	}
@@ -106,6 +175,9 @@ func previewSetupBenchmark(agent string) (SetupRecord, []string, error) {
 		Reason: fmt.Sprintf("would run calibrated packs: %s", strings.Join(calibrated, ",")),
 	})
 	for _, p := range table {
+		if p.Pack == "floor" {
+			rec.Warnings = append(rec.Warnings, "pack floor is a calibrated baseline only; leaderboard certify does not support it")
+		}
 		if !p.Calibrated {
 			rec.Warnings = append(rec.Warnings, fmt.Sprintf("pack %s is not calibrated (%s): running it gives no certificate", p.Pack, p.Note))
 		}
@@ -115,10 +187,6 @@ func previewSetupBenchmark(agent string) (SetupRecord, []string, error) {
 	}
 	rec.NextSteps = append(rec.NextSteps, fmt.Sprintf(
 		"confirm with `bashy team setup --benchmark %s --apply --plan-id <this plan>` — separate consent; runs only the calibrated packs listed above", agent))
-	_, _, model, bindingErr := cat.Binding(agent)
-	if bindingErr != nil {
-		return SetupRecord{}, nil, bindingErr
-	}
 	rec.PlanID = setupPlanID(struct {
 		Record        SetupRecord
 		Packs         []string
