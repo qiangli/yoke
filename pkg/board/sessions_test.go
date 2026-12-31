@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,16 +26,16 @@ func TestSessionsPanelRoomIDsAndAssignments(t *testing.T) {
 	for _, card := range []room.Card{
 		{ID: "main", Tool: "codex", Mode: "interactive", LogPath: log, PID: pid},
 		{ID: task, Mode: "weave", Task: "#4 build", Cwd: dir, PID: pid},
-		{ID: "instance:abc", Nick: "review", Mode: "pool", Tool: "claude", PID: pid},
+		{ID: "instance:abc", Nick: "review", Mode: "pool", Tool: "claude", Binding: "claude:/private/key=secret", PID: pid},
 	} {
 		if err := room.Join(card); err != nil {
 			t.Fatal(err)
 		}
 	}
 	b := &Board{
-		Agents:  []Agent{{Name: "main", Model: "example", Band: 4, Task: "planning", State: "conducting"}},
+		Agents:  []Agent{{Name: "wren", Model: "example", Band: 4}, {Name: "main", Model: "example", Band: 4, Task: "planning", State: "conducting"}},
 		Sprints: []Sprint{{ID: 12, Column: "doing", LeaseHolder: "main", Reviewer: "review"}},
-		Runs:    []Run{{ID: 4, Workspace: "other", SprintID: 90}, {ID: 4, Workspace: dir, State: "working", SprintID: 12}},
+		Runs:    []Run{{ID: 4, Workspace: "other", SprintID: 90}, {ID: 4, Workspace: dir, State: "working", SprintID: 12, Agent: "wren", Model: "another-model", Band: 3}},
 	}
 	cards, err := room.PeekMembers()
 	if err != nil {
@@ -42,6 +43,15 @@ func TestSessionsPanelRoomIDsAndAssignments(t *testing.T) {
 	}
 	b.dashboard.cards = cards
 	v := sessionsPanel().Build(b)
+	for _, badge := range v.Badges {
+		if text := fmt.Sprintf("%+v", *badge); strings.Contains(text, "private") || strings.Contains(text, "abc") {
+			t.Errorf("a badge shows an identifier: %s", text)
+		}
+	}
+	// The run says another model than the member's own, so its level counts.
+	if i := slices.IndexFunc(v.Rows, func(r []string) bool { return r[0] == task }); v.Badges[i].Level != 3 {
+		t.Errorf("the level of the member's own model shows: %+v", *v.Badges[i])
+	}
 	rows := map[string][]string{}
 	for _, row := range v.Rows {
 		rows[row[0]] = row

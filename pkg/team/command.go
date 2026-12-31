@@ -262,7 +262,8 @@ func newShowCmd(jsonOut *bool) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "show", Short: "Show roles, point totals and members by scope", Args: argsExactly(0),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			g, err := loadGraph(time.Now())
+			now := time.Now()
+			g, err := loadGraph(now)
 			if err != nil {
 				return err
 			}
@@ -303,8 +304,11 @@ func newShowCmd(jsonOut *bool) *cobra.Command {
 			if err != nil {
 				out.Unavailable = err.Error()
 			}
+			// The roles still help when the chain cannot be read.
+			chain, _ := reporting(g, rows, now)
 			for _, m := range rows {
 				if m.inScope(scope, out.Roles) {
+					m.Badge = MemberBadge(m, chain)
 					out.Members = append(out.Members, m)
 				}
 			}
@@ -325,8 +329,13 @@ func newShowCmd(jsonOut *bool) *cobra.Command {
 			for _, scope := range sortedLabels(out.BudgetTotals) {
 				fmt.Fprintf(w, "%s budget total: %d points\n", scope, out.BudgetTotals[scope])
 			}
+			estimate := false
 			for _, m := range out.Members {
-				fmt.Fprintln(w, m.line())
+				fmt.Fprintln(w, m.Badge.Text()+"  "+m.line())
+				estimate = estimate || m.Badge.How == badgeEstimate
+			}
+			if estimate {
+				fmt.Fprintln(w, "~ estimate, not measured")
 			}
 			if out.Unavailable != "" {
 				fmt.Fprintln(w, "members unavailable: "+out.Unavailable)

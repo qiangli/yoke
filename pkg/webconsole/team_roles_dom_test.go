@@ -63,7 +63,7 @@ func TestTeamChainInBrowser(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	run("rows", chromedp.Navigate(base+"/team/"), chromedp.Click(`[data-view="chain"]`, chromedp.ByQuery), chromedp.WaitVisible(at("assistant")+" button", chromedp.ByQuery),
+	run("rows", chromedp.Navigate(base+"/team/"), chromedp.Click(`[data-view="chain"]`, chromedp.ByQuery), chromedp.WaitVisible(at("assistant")+" .tm-btn", chromedp.ByQuery),
 		chromedp.Text("#team-chain", &text, chromedp.ByQuery))
 	for _, want := range []string{"You", currentOSUser(), "Personal assistant", "Nobody has this role.", "Steward", "Manager of Sprint 12: Private garden plan"} {
 		if !strings.Contains(text, want) {
@@ -77,15 +77,15 @@ func TestTeamChainInBrowser(t *testing.T) {
 	}
 
 	// One who cannot be chosen stays, with the reason and no button.
-	run("manager choices", chromedp.Click(at("conductor:12")+" button", chromedp.ByQuery),
+	run("manager choices", chromedp.Click(at("conductor:12")+" .tm-btn", chromedp.ByQuery),
 		wait(`document.querySelectorAll('.tm-choice').length === 2`),
-		wait(`(r => r.innerText.includes("Checks this sprint's work") && !r.querySelector('button'))(document.querySelector('.tm-choice[data-member="silas-tm"]'))`))
+		wait(`(r => r.innerText.includes("Checks this sprint's work") && !r.querySelector('.tm-btn'))(document.querySelector('.tm-choice[data-member="silas-tm"]'))`))
 	shot("team-manager-choices")
 
 	// Nothing changes before the answer to the question.
-	run("assistant", chromedp.Click(at("assistant")+" button", chromedp.ByQuery),
+	run("assistant", chromedp.Click(at("assistant")+" .tm-btn", chromedp.ByQuery),
 		wait(`document.querySelectorAll('.tm-choice').length === 2 && !!document.querySelector('`+at("assistant")+` .tm-choice')`),
-		chromedp.Click(`.tm-choice[data-member="yara-tm"] button`, chromedp.ByQuery),
+		chromedp.Click(`.tm-choice[data-member="yara-tm"] .tm-btn`, chromedp.ByQuery),
 		chromedp.WaitVisible("#team-confirm", chromedp.ByQuery))
 	if holder, _ := team.CurrentAssistant(); holder != "" {
 		t.Fatal("changed before the owner confirmed")
@@ -101,9 +101,9 @@ func TestTeamChainInBrowser(t *testing.T) {
 	shot("team-chain")
 
 	// The steward asks for the number first.
-	run("steward", chromedp.Click(at("steward")+" button", chromedp.ByQuery),
-		chromedp.WaitVisible(at("steward")+` .tm-choice[data-member="yara-tm"] button`, chromedp.ByQuery),
-		chromedp.Click(at("steward")+` .tm-choice[data-member="yara-tm"] button`, chromedp.ByQuery),
+	run("steward", chromedp.Click(at("steward")+" .tm-btn", chromedp.ByQuery),
+		chromedp.WaitVisible(at("steward")+` .tm-choice[data-member="yara-tm"] .tm-btn`, chromedp.ByQuery),
+		chromedp.Click(at("steward")+` .tm-choice[data-member="yara-tm"] .tm-btn`, chromedp.ByQuery),
 		wait(`document.querySelector('#team-confirm').innerText.includes('Type 4 to confirm')`))
 	shot("team-steward-confirm")
 	run("typed", chromedp.SendKeys("#team-confirm-input", "4", chromedp.ByQuery),
@@ -142,7 +142,7 @@ func TestTeamChoiceSurvivesRefresh(t *testing.T) {
 	}
 	const assistant, steward = `.tm-row[data-role="assistant"]`, `.tm-row[data-role="steward"]`
 	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/team/"), chromedp.Click(`[data-view="chain"]`, chromedp.ByQuery),
-		chromedp.WaitVisible(assistant+" button", chromedp.ByQuery),
+		chromedp.WaitVisible(assistant+" .tm-btn", chromedp.ByQuery),
 		// Hold every list from here until the page is told to go on.
 		chromedp.Evaluate(`(() => {
 			const real = window.fetch, held = new Promise(go => { window.letGo = go });
@@ -152,15 +152,15 @@ func TestTeamChoiceSurvivesRefresh(t *testing.T) {
 				return res;
 			};
 		})()`, nil),
-		chromedp.Click(assistant+" button", chromedp.ByQuery),
-		chromedp.Click(assistant+` .tm-choice[data-member="yara-tm"] button`, chromedp.ByQuery),
+		chromedp.Click(assistant+" .tm-btn", chromedp.ByQuery),
+		chromedp.Click(assistant+` .tm-choice[data-member="yara-tm"] .tm-btn`, chromedp.ByQuery),
 		chromedp.Click("#team-confirm-yes", chromedp.ByQuery),
 		wait(`window.waiting === true`),
-		chromedp.Click(steward+" button", chromedp.ByQuery),
+		chromedp.Click(steward+" .tm-btn", chromedp.ByQuery),
 		wait(`!!document.querySelector('`+steward+` .tm-choice')`),
 		chromedp.Evaluate(`window.letGo()`, nil),
 		wait(`document.querySelector('`+assistant+`').innerText.includes('Yara')`),
-		wait(`!!document.querySelector('`+steward+` .tm-choice[data-member="yara-tm"] button')`)); err != nil {
+		wait(`!!document.querySelector('`+steward+` .tm-choice[data-member="yara-tm"] .tm-btn')`)); err != nil {
 		t.Fatal(err)
 	}
 }

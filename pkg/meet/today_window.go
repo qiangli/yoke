@@ -150,7 +150,7 @@ func windowNick(c room.Card) string {
 
 // Use only display names from the catalog for models. A provider binding
 // can contain local paths or credentials.
-func windowLabel(cat *fleet.Catalog, s TodaySeat) fleet.AgentLabel {
+func windowLabel(cat *fleet.Catalog, labels func(string) fleet.AgentLabel, s TodaySeat) fleet.AgentLabel {
 	c := s.card
 	name := c.Member
 	if name == "" {
@@ -170,6 +170,11 @@ func windowLabel(cat *fleet.Catalog, s TodaySeat) fleet.AgentLabel {
 		label.Nick = s.Name
 	}
 	if a, ok := cat.Agent(name); ok {
+		// The member's level holds for its own model only.
+		known := labels(name)
+		if (model == "" || model == a.Model) && (label.Level == 0 || label.Level == known.Level) {
+			label.Level, label.Source = known.Level, known.Source
+		}
 		if nick := a.NickName(); nick != "" {
 			label.Nick = nick
 		}
@@ -179,9 +184,6 @@ func windowLabel(cat *fleet.Catalog, s TodaySeat) fleet.AgentLabel {
 		if model == "" {
 			model = a.Model
 		}
-		if label.Level == 0 {
-			label.Level = a.Band
-		}
 	}
 	if t, ok := cat.Tool(label.Tool); ok && t.Display != "" {
 		label.Tool = t.Display
@@ -189,8 +191,8 @@ func windowLabel(cat *fleet.Catalog, s TodaySeat) fleet.AgentLabel {
 	if model != "" {
 		if m, ok := cat.Model(model); ok {
 			label.Model = m.Display
-			if label.Level == 0 {
-				label.Level = m.Band
+			if label.Level == 0 || label.Level == m.Band && label.Source == "" {
+				label.Level, label.Source = m.Band, m.BandSource
 			}
 		}
 	}

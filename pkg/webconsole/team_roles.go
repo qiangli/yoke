@@ -30,10 +30,11 @@ type teamChainRow struct {
 // teamRoleOption is one member in the list behind Change. Reason says in plain
 // words why a member cannot be chosen; without one the member can be.
 type teamRoleOption struct {
-	Name    string `json:"name"`
-	Label   string `json:"label"`
-	Current bool   `json:"current,omitempty"`
-	Reason  string `json:"reason,omitempty"`
+	Name    string      `json:"name"`
+	Label   string      `json:"label"`
+	Current bool        `json:"current,omitempty"`
+	Reason  string      `json:"reason,omitempty"`
+	Badge   *team.Badge `json:"badge,omitempty"`
 }
 
 var (
@@ -135,7 +136,7 @@ func (s *server) teamRoleOptions(r *http.Request, role string) (options []teamRo
 		if !m.Bench {
 			continue
 		}
-		o := teamRoleOption{Name: m.Name, Label: m.Label, Current: m.Name == holder}
+		o := teamRoleOption{Name: m.Name, Label: m.Label, Current: m.Name == holder, Badge: team.MemberBadge(m, rows)}
 		if o.Label == "" {
 			o.Label = m.Nick
 		}

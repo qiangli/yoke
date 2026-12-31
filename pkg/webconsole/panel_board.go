@@ -15,6 +15,7 @@ import (
 	"github.com/qiangli/yoke/pkg/board"
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/resources"
+	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/weave"
 )
 
@@ -199,12 +200,13 @@ func (c *boardCache) Get(ctx, serverCtx context.Context) (*board.Board, time.Dur
 }
 
 type boardPanelView struct {
-	ID        string     `json:"id"`
-	Title     string     `json:"title"`
-	Collapsed string     `json:"collapsed"`
-	Columns   []string   `json:"columns,omitempty"`
-	Rows      [][]string `json:"rows,omitempty"`
-	RowTotal  int        `json:"row_total"`
+	ID        string        `json:"id"`
+	Title     string        `json:"title"`
+	Collapsed string        `json:"collapsed"`
+	Columns   []string      `json:"columns,omitempty"`
+	Rows      [][]string    `json:"rows,omitempty"`
+	Badges    []*team.Badge `json:"badges,omitempty"`
+	RowTotal  int           `json:"row_total"`
 }
 
 type boardView struct {
@@ -397,6 +399,9 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 			Columns: p.Columns, RowTotal: len(p.Rows)}
 		if n := min(rows, len(p.Rows)); n > 0 {
 			pv.Rows = p.Rows[:n]
+			if len(p.Badges) == len(p.Rows) {
+				pv.Badges = p.Badges[:n]
+			}
 		}
 		v.Panels = append(v.Panels, pv)
 	}
@@ -450,9 +455,13 @@ func (s *server) handleBoardPanel(w http.ResponseWriter, r *http.Request) {
 		total := len(p.Rows)
 		offset = max(0, min(offset, total))
 		end := min(offset+limit, total)
+		badges := []*team.Badge{}
+		if len(p.Badges) == total {
+			badges = p.Badges[offset:end]
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"schema_version": boardSchemaVersion,
-			"id":             p.ID, "title": p.Title, "collapsed": p.Collapsed,
+			"schema_version": boardSchemaVersion, "badges": badges,
+			"id": p.ID, "title": p.Title, "collapsed": p.Collapsed,
 			"columns": p.Columns, "rows": p.Rows[offset:end],
 			"row_total": total, "offset": offset, "age_seconds": int(age.Seconds()),
 		})

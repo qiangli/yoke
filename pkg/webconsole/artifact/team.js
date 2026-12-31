@@ -105,6 +105,12 @@
     return e;
   }
 
+  // Shown through dhnt.io the page has no shared parts. The same record in plain
+  // words stands in: role, level and where the level comes from.
+  const badge = (b, how) => window.bashyBoard?.agentBadge(b, how) ??
+    node('small', 'tm-state', [b.role_word, b.level ? b.level_text + ' ' + b.how : b.level_word].filter(Boolean).join(' · '));
+  const agentName = (b, label) => window.bashyBoard?.agentName(b, label) ?? (b ? [b.name, b.about].filter(Boolean).join(' · ') : label);
+
   // One mark for a member and for a role: a shape and a word, never colour alone.
   const MARKS = { waiting_owner: ['?', 'Waits for you'], quiet: ['!', 'Quiet too long'],
     waiting_member: ['◷', 'Waits for another member'], unknown: ['–', 'Unknown'], working: ['●', 'Working'], free: ['○', 'Free'], stopped: ['▲', 'Stopped'], limit: ['■', 'Limit reached'] };
@@ -251,6 +257,7 @@
     const drawRow = m => {
       const row = node('div','tm-work');
       row.dataset.state = stateOf(m);
+      row.dataset.key = 'work:' + m.name;
       const name = node('strong','',m.nick || m.name);
       if (m.sessions > 1) name.append(node('small','',m.sessions + ' sessions'));
       const since = node('span','tm-since',formatSince(m.since) || (m.working ? 'Unknown' : '—'));
@@ -258,6 +265,7 @@
       if (m.working) since.append(node('small','', 'Last output ' + (formatSince(m.last_output) || 'unknown')));
       const task = node('span','',m.task || (m.working ? 'Task unknown' : '—'));
       if (m.todo) task.append(node('small','','Todo #' + m.todo));
+      if (m.badge) name.append(badge(m.badge));
       row.append(mark(row.dataset.state, 0, heldWord(m, members, row.dataset.state)), name, node('span','',m.sprint ? 'Sprint #' + m.sprint : m.working ? 'Sprint unknown' : '—'), task, since, chatLink(m));
       workRows.append(row);
     };
@@ -292,11 +300,14 @@
       }
       const row = node('li', 'tm-row');
       row.dataset.role = r.role;
+      row.dataset.key = 'role:' + r.role + ':' + (r.member || r.name);
       row.style.setProperty('--depth', depthOf(r, byRole));
       const main = node('div', 'tm-row-main');
       const meta = node('div', 'tm-meta');
       meta.append(node('span', 'tm-role', roleTitle(r)));
-      if (r.name) meta.append(node('span', 'tm-name', r.name));
+      if (r.name) meta.append(node('span', 'tm-name', agentName(r.badge, r.name)));
+      if (r.badge) meta.append(badge(r.badge, { word: false }));
+      if (r.badge?.note) meta.append(node('span', 'tm-state', r.badge.note));
       if (r.kind !== 'owner' && r.name) {
         // Nobody here knows whether a holder outside the team is free.
         if (r.member || r.running) {
@@ -354,8 +365,10 @@
       for (const o of data.options || []) {
         const item = node('li', 'tm-choice');
         item.dataset.member = o.name;
+        item.dataset.key = 'option:' + o.name;
         const meta = node('div', 'tm-meta');
-        meta.append(node('span', 'tm-name', o.label));
+        meta.append(node('span', 'tm-name', agentName(o.badge, o.label)));
+        if (o.badge) meta.append(badge(o.badge));
         if (o.reason) meta.append(node('span', 'tm-state', o.reason));
         item.append(meta);
         if (!o.reason) {
@@ -405,15 +418,17 @@
       const row = document.createElement('div');
       row.className = 'tm-card';
       row.dataset.member = c.name;
+      row.dataset.key = 'add:' + c.name;
       const meta = document.createElement('div');
       meta.className = 'tm-meta';
       const nameRow = document.createElement('div');
       nameRow.className = 'tm-name-row';
       const nameEl = document.createElement('span');
       nameEl.className = 'tm-name';
-      nameEl.textContent = c.label || c.nick || c.name;
+      nameEl.textContent = agentName(c.badge, c.label || c.nick || c.name);
       nameRow.append(nameEl);
       meta.append(nameRow);
+      if (c.badge) meta.append(badge(c.badge));
 
       const choose = document.createElement('button');
       choose.type = 'button';
@@ -468,6 +483,7 @@
       const card = document.createElement('div');
       card.className = 'tm-card';
       card.dataset.member = m.name;
+      card.dataset.key = 'member:' + m.name;
       card.dataset.state = stateKey;
 
       const meta = document.createElement('div');
@@ -476,15 +492,16 @@
       nameRow.className = 'tm-name-row';
       const nameEl = document.createElement('span');
       nameEl.className = 'tm-name';
-      nameEl.textContent = m.label || m.nick || m.name;
+      nameEl.textContent = agentName(m.badge, m.label || m.nick || m.name);
       nameRow.append(nameEl);
-      if (m.app && !m.label) {
+      if (m.app && !m.label && !m.badge) {
         const appEl = document.createElement('span');
         appEl.className = 'tm-app';
         appEl.textContent = m.app;
         nameRow.append(appEl);
       }
       meta.append(nameRow);
+      if (m.badge) meta.append(badge(m.badge));
 
       const stateText = document.createElement('div');
       stateText.className = 'tm-state';

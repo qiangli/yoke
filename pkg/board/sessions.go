@@ -11,6 +11,8 @@ import (
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/weave"
 )
 
@@ -20,6 +22,7 @@ func sessionsPanel() Panel {
 		v := PanelView{ID: "sessions", Title: "Sessions", Columns: strings.Fields("id tool model band mode task reach sprint state last_progress attachable role")}
 		cards := b.dashboard.cards
 		b.dashboard.stalls = nil
+		labels, cat, host := fleet.Labels(), fleet.New(), team.HostRoles(b.GeneratedAt)
 		if len(cards) > 0 {
 			v.Columns = append(v.Columns, "age_seconds")
 		}
@@ -92,6 +95,17 @@ func sessionsPanel() Panel {
 				age = itoa(max(0, int64(b.GeneratedAt.Sub(last).Seconds())))
 			}
 			_, model, _ := strings.Cut(s.Binding, ":")
+			label := labels(a.Name)
+			if ran := cmp.Or(s.Model, model, run.Model); a.Name == "" || ran != "" && ran != a.Model {
+				// The member's level holds for its own model only.
+				stranger := strangerLabel(cat, s.Tool, ran, cmp.Or(s.Band, run.Band))
+				if a.Name != "" {
+					stranger.Nick, stranger.Tool = label.Nick, label.Tool
+				}
+				label = stranger
+			}
+			kinds := append(host(name, a.Name, s.ID, c.Instance), cmp.Or(role, "worker"))
+			v.Badges = append(v.Badges, team.NewBadge(label, kinds...))
 			v.Rows = append(v.Rows, []string{
 				s.ID, cmp.Or(s.Tool, a.Tool), cmp.Or(s.Model, model, a.Model), strconv.Itoa(cmp.Or(s.Band, a.Band, run.Band)),
 				s.Mode, cmp.Or(s.Task, a.Task), s.Reach, itoa(sprint), state,
@@ -101,6 +115,22 @@ func sessionsPanel() Panel {
 		v.Collapsed = fmt.Sprintf("%d live sessions", len(v.Rows))
 		return v
 	}}
+}
+
+// strangerLabel describes a session of no registered agent by display names from
+// the catalog only: its ID, and a binding with a path or a credential, stay out.
+func strangerLabel(cat *fleet.Catalog, tool, model string, band int) fleet.AgentLabel {
+	l := fleet.AgentLabel{Nick: "Agent", Level: band}
+	if t, ok := cat.Tool(tool); ok && t.Display != "" {
+		l.Nick = t.Display
+	}
+	if m, ok := cat.Model(model); ok {
+		l.Model = m.Display
+		if band == 0 || band == m.Band {
+			l.Level, l.Source = m.Band, m.BandSource
+		}
+	}
+	return l
 }
 
 // A session can have no repository yet, or a repository without a commit.

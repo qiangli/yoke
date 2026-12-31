@@ -13,13 +13,14 @@
   // The first 25 rows alone can hide a whole sprint or a quota account.
   async function expand(panel) {
     if (!widgets.has(panel.id) || panel.row_total <= (panel.rows || []).length) return panel;
-    const rows = [...(panel.rows || [])];
+    const rows = [...(panel.rows || [])], badges = [...(panel.badges || [])];
     while (rows.length < panel.row_total) {
       const page = await read("/panel/" + panel.id + "?limit=2000&offset=" + rows.length);
       if (!page.rows?.length) break;
       rows.push(...page.rows);
+      badges.push(...(page.badges || []));
     }
-    return {...panel, rows};
+    return {...panel, rows, badges};
   }
   async function publish(board) {
     const seq = ++generation;
@@ -36,6 +37,23 @@
   // The board and the local Steward window share one set of request cards.
   const style = document.createElement("style");
   style.textContent = `
+    :root { --ab-assistant:#7c3aed; --ab-steward:#0f766e; --ab-manager:#1d4ed8; --ab-worker:#57534e; }
+    @media (prefers-color-scheme:dark) { :root:not([data-theme=light],.light) { --ab-assistant:#c4b5fd; --ab-steward:#5eead4; --ab-manager:#93c5fd; --ab-worker:#d6d3d1; } }
+    :root:is([data-theme=dark],.dark) { --ab-assistant:#c4b5fd; --ab-steward:#5eead4; --ab-manager:#93c5fd; --ab-worker:#d6d3d1; }
+    .agent-badge { all:unset; box-sizing:border-box; display:inline-flex; flex-wrap:wrap; align-items:center; gap:.15rem .55rem; width:fit-content; max-width:100%; font:600 .8rem/1.3 inherit; font-size:.8rem; font-weight:600; line-height:1.3; color:var(--foreground); }
+    button.agent-badge { cursor:pointer; min-height:28px; padding:.1rem .5rem; border:1px solid var(--border); border-radius:.6rem; }
+    button.agent-badge:hover, button.agent-badge[aria-expanded=true] { border-color:var(--primary); }
+    button.agent-badge:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+    .agent-badge > span { display:inline-flex; align-items:center; gap:.3rem; }
+    .agent-badge svg { flex:none; width:1.15rem; height:1.15rem; }
+    .agent-badge .ab-role { color:var(--ab); }
+    .agent-badge .ab-level svg { width:.95rem; height:1.25rem; }
+    .agent-badge .ab-how { font-size:.72rem; font-weight:400; color:var(--muted-foreground); }
+    #agent-card { position:fixed; inset:auto; z-index:50; box-sizing:border-box; margin:0; width:min(22rem,calc(100vw - 16px)); padding:.8rem .9rem; border:1px solid var(--border); border-radius:.8rem; color:var(--foreground); background:var(--card); box-shadow:0 8px 30px #0003; font-size:.88rem; line-height:1.45; overflow-wrap:anywhere; }
+    #agent-card dl { display:grid; grid-template-columns:auto 1fr; gap:.25rem .8rem; margin:.5rem 0 0; }
+    #agent-card dt { color:var(--muted-foreground); }
+    #agent-card dd { margin:0; }
+    #agent-card p { margin:.5rem 0 0; }
     .bd-needs { border: 1px solid var(--primary); border-radius: .5rem; padding: .6rem .8rem; margin: .5rem 0 1rem; }
     .bd-needs[hidden] { display: none; }
     .bd-needs h2 { font-size: .9rem; margin: 0 0 .4rem; }
@@ -75,6 +93,130 @@
     if (text !== undefined) n.textContent = text;
     return n;
   };
+
+  // ---- who is this agent: its role and level --------------------------------------
+  // The one part every page draws. All words come from the record
+  // (pkg/team/badge.go); here are only the marks.
+  const ROLE_MARKS = {
+    assistant: "M4 5h16v11H10l-4 4v-4H4zM8 9h8M8 12h5",
+    steward: "M3 11 12 4l9 7M6 10v10h12V10M12 13v3",
+    manager: "M6 21V4M6 5h12l-3 4 3 4H6",
+    worker: "M15.500 4a5 5 0 0 0-5.100 6.900L4 17.300V20h2.700l6.400-6.400A5 5 0 0 0 20 8.500l-3 2.500-4-4z",
+  };
+  function drawing(path, box, width) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", box);
+    svg.setAttribute("aria-hidden", "true");
+    const line = document.createElementNS(svg.namespaceURI, "path");
+    for (const [k, v] of Object.entries({d: path, fill: "none", stroke: "currentColor", "stroke-width": width, "stroke-linejoin": "round", "stroke-linecap": "round"})) line.setAttribute(k, v);
+    svg.append(line);
+    return svg;
+  }
+  const cardLines = b => [["Roles", b.roles?.join(", ")], ["Expect", b.expect], ["Take care", b.care],
+    ["Runs on", b.about || "Not known"], ["Our record", b.record]].filter(([, text]) => text);
+
+  // still: inside another button, where a second control is not allowed. Its
+  // card is the tooltip then. word: false where the text beside it says the role.
+  function agentBadge(b, {still = false, word = true} = {}) {
+    const n = el(still ? "span" : "button", "agent-badge");
+    n.agent = b;
+    n.dataset.level = b.level;
+    n.dataset.how = b.how || "unknown";
+    if (Object.hasOwn(ROLE_MARKS, b.role)) {
+      n.dataset.role = b.role;
+      const role = el("span", "ab-role");
+      role.style.setProperty("--ab", "var(--ab-" + b.role + ")");
+      role.append(drawing(ROLE_MARKS[b.role], "0 0 24 24", 2));
+      if (word) role.append(el("span", "ab-word", b.role_word));
+      n.append(role);
+    }
+    const level = el("span", "ab-level");
+    if (b.level) {
+      let path = "";
+      for (let i = 0; i < b.level; i++) path += "M3 " + (16.5 + b.level * 3 - i * 6) + "l10-5 10 5";
+      level.append(drawing(path, "0 0 26 34", b.how === "measured" ? 3.8 : 1.8), el("span", "", b.level_text), el("span", "ab-how", b.how));
+    } else level.append(el("span", "", "–"), el("span", "ab-how", b.level_word));
+    n.append(level);
+    if (still) {
+      n.title = [b.level_word, ...cardLines(b).map(line => line.join(": ")), b.note].filter(Boolean).join("\n");
+      return n;
+    }
+    n.type = "button";
+    n.setAttribute("aria-label", [b.role_word, b.level ? "level " + b.level_text + " " + b.how : b.level_word].filter(Boolean).join(", ") + ". About " + (b.name || "this agent"));
+    n.setAttribute("aria-expanded", "false");
+    // Not on pointerenter: that also comes when the page shifts under a resting
+    // pointer, and the card would cover what the person is about to click.
+    n.onpointermove = e => { if (e.pointerType === "mouse" && !cardPinned && cardOwner !== n) openCard(n, b); };
+    n.onpointerleave = e => { if (e.pointerType === "mouse" && !cardPinned) closeCard(); };
+    n.onfocus = () => { if (n.matches(":focus-visible") && cardOwner !== n) openCard(n, b); };
+    n.onblur = () => setTimeout(() => { if (cardOwner === n && n.isConnected) closeCard(); });
+    n.onclick = e => {
+      e.stopPropagation();
+      if (cardPinned && cardOwner === n) return closeCard();
+      openCard(n, b);
+      cardPinned = true;
+    };
+    return n;
+  }
+
+  let agentCard, cardOwner, cardRow, cardPinned = false;
+  // The row a badge stands in, by the key its page gave it; else the agent.
+  const rowOf = n => n.closest("[data-key]")?.dataset.key || n.agent.name;
+  function closeCard() {
+    cardOwner?.setAttribute("aria-expanded", "false");
+    cardOwner?.removeAttribute("aria-describedby");
+    cardOwner = null;
+    cardPinned = false;
+    if (agentCard) agentCard.hidden = true;
+  }
+  function openCard(owner, b) {
+    closeCard();
+    if (!agentCard) {
+      agentCard = el("div");
+      agentCard.id = "agent-card";
+      agentCard.setAttribute("role", "tooltip");
+      document.body.append(agentCard);
+      addEventListener("keydown", e => { if (e.key === "Escape") closeCard(); });
+      addEventListener("pointerdown", e => { if (cardOwner && !agentCard.contains(e.target) && !cardOwner.contains(e.target)) closeCard(); });
+      addEventListener("scroll", placeCard, true);
+      addEventListener("resize", placeCard);
+    }
+    agentCard.hidden = false;
+    fillCard(owner, b);
+  }
+  function fillCard(owner, b) {
+    const lines = el("dl");
+    for (const [name, text] of cardLines(b)) lines.append(el("dt", "", name), el("dd", "", text));
+    agentCard.replaceChildren(el("strong", "", [b.name, b.role_word, b.level_word].filter(Boolean).join(" · ")), lines);
+    if (b.note) agentCard.append(el("p", "ab-note", b.note));
+    cardOwner = owner;
+    cardRow = rowOf(owner);
+    owner.setAttribute("aria-expanded", "true");
+    owner.setAttribute("aria-describedby", agentCard.id);
+    placeCard();
+  }
+  // Under the badge, or above it where the window ends, never cut off. It
+  // follows the badge when the page scrolls and closes when the badge is gone.
+  function placeCard() {
+    if (!cardOwner?.isConnected) return;
+    const at = cardOwner.getBoundingClientRect(), size = agentCard.getBoundingClientRect();
+    if (!at.width || at.bottom < 0 || at.top > innerHeight) return closeCard();
+    const below = at.bottom + 6 + size.height <= innerHeight;
+    agentCard.style.left = Math.max(8, Math.min(at.left, innerWidth - size.width - 8)) + "px";
+    agentCard.style.top = Math.max(8, below ? at.bottom + 6 : at.top - 6 - size.height) + "px";
+  }
+  // A page that draws its list again replaces the badge under an open card. The
+  // card goes on with the new one and what that says now, and closes when there
+  // is none.
+  new MutationObserver(() => {
+    if (!cardOwner || cardOwner.isConnected) return;
+    const next = [...document.querySelectorAll("button.agent-badge")].find(n => n.offsetWidth && rowOf(n) === cardRow);
+    if (!next) return closeCard();
+    fillCard(next, next.agent);
+  }).observe(document.documentElement, {childList: true, subtree: true});
+
+  // The name beside a badge. The badge says the level, so the name does not.
+  const agentName = (b, otherwise) => b ? [b.name, b.about].filter(Boolean).join(" · ") : otherwise;
 
   // ---- formatting --------------------------------------------------------------
 
@@ -549,12 +691,13 @@
   }
 
   window.bashyBoard = {
-    el, dur, conversationLink, meetHref, renderNeeds,
+    el, dur, agentBadge, agentName, conversationLink, meetHref, renderNeeds,
     publish,
     rows(board, id) {
       const panel = board.panels?.find(p => p.id === id);
-      return (panel?.rows || []).map(row => Object.fromEntries(
-        panel.columns.map((name, i) => [name.toLowerCase(), row[i] ?? ""])));
+      return (panel?.rows || []).map((row, n) => Object.assign(Object.fromEntries(
+        panel.columns.map((name, i) => [name.toLowerCase(), row[i] ?? ""])),
+        panel.badges?.[n] && {badge: panel.badges[n]}));
     },
     subscribe(callback) {
       subscribers.add(callback);
