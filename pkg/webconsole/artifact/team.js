@@ -399,7 +399,7 @@
           const pick = node('button', 'tm-btn primary', 'Choose');
           pick.type = 'button';
           pick.setAttribute('aria-label', 'Choose ' + o.label);
-          pick.addEventListener('click', function () { chooseFor(r, o, data.confirm); });
+          pick.addEventListener('click', function () { chooseFor(r, o, o.reuse ? '' : data.confirm); });
           item.append(pick);
         }
         list.append(item);

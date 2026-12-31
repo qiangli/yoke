@@ -30,6 +30,7 @@ type teamChainRow struct {
 // teamRoleOption is one member in the list behind Change. Reason says in plain
 // words why a member cannot be chosen; without one the member can be.
 type teamRoleOption struct {
+	Reuse   bool        `json:"reuse,omitempty"`
 	Name    string      `json:"name"`
 	Label   string      `json:"label"`
 	Current bool        `json:"current,omitempty"`
@@ -116,7 +117,7 @@ func (s *server) teamRoleOptions(r *http.Request, role string) (options []teamRo
 		if steward, err = meet.StewardHost.Status(r.Context()); err != nil {
 			return nil, "", err
 		}
-		if want, need := meet.StewardConfirm(steward); need {
+		if want, _ := meet.StewardConfirm(steward); !steward.Running {
 			confirm = want
 		}
 	case isManager:
@@ -137,6 +138,10 @@ func (s *server) teamRoleOptions(r *http.Request, role string) (options []teamRo
 			continue
 		}
 		o := teamRoleOption{Name: m.Name, Label: m.Label, Current: m.Name == holder, Badge: team.MemberBadge(m, rows)}
+		if role == "steward" && !steward.Running {
+			o.Reuse = steward.ReusesSeat(m.Name)
+			o.Current = false
+		}
 		if o.Label == "" {
 			o.Label = m.Nick
 		}

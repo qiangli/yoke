@@ -245,6 +245,11 @@ func handleStewardStop(ctx context.Context) http.HandlerFunc {
 // ErrStewardConfirm says the typed number is not the one the page showed.
 var ErrStewardConfirm = errors.New("type the number shown to confirm")
 
+// ReusesSeat applies only to the selected holder of a kept seat.
+func (st StewardStatus) ReusesSeat(name string) bool {
+	return st.SeatKept && st.Authority != nil && name != "" && strings.EqualFold(st.Authority.Holder.Name, name)
+}
+
 // StewardConfirm is the number the person types before a steward starts, and
 // whether one is needed. A running steward hands over by itself, and a seat
 // that was kept needs no second confirmation.
@@ -282,7 +287,7 @@ func ChangeSteward(ctx context.Context, human, agent, confirm string) (string, e
 		}
 		return "handover", nil
 	}
-	if want, need := StewardConfirm(st); need && strings.TrimSpace(confirm) != want {
+	if want, _ := StewardConfirm(st); !st.ReusesSeat(agent) && strings.TrimSpace(confirm) != want {
 		return "", ErrStewardConfirm
 	}
 	if _, err := StewardHost.Start(ctx, StewardStartRequest{Agent: agent, Confirm: strings.TrimSpace(confirm)}, stewardReplyRoom(human)); err != nil {
