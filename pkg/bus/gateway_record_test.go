@@ -29,11 +29,17 @@ func TestDirectMCPParentSymlink(t *testing.T) {
 	}
 	switch os.Getenv("TEST_DIRECT_MCP_PARENT_ROLE") {
 	case "child-yes":
+		if !MCPAncestor() {
+			t.Fatal("MCP server ancestor was not detected")
+		}
 		if !DirectMCPParent() {
 			t.Fatal("DirectMCPParent was false when server ran through a symlink and child ran by real path")
 		}
 		return
 	case "child-no":
+		if MCPAncestor() {
+			t.Fatal("non-server ancestor was detected as MCP")
+		}
 		if DirectMCPParent() {
 			t.Fatal("DirectMCPParent was true when parent was not mcp serve")
 		}

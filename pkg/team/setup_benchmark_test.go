@@ -3,6 +3,8 @@ package team
 import (
 	"strings"
 	"testing"
+
+	"github.com/qiangli/yoke/pkg/bus"
 )
 
 func TestSetupBenchmarkPreviewWarnsUncalibratedPacksAndCostNotKnown(t *testing.T) {
@@ -39,6 +41,7 @@ func TestSetupBenchmarkUnknownAgentRefused(t *testing.T) {
 }
 
 func TestSetupBenchmarkApplyRefusesWithoutCalibratedPacks(t *testing.T) {
+	fakeSetupPerson(t)
 	fixture(t)
 	setupFleetFixture(t, []setupFleetAgent{{name: "solo", band: 3, bandSource: "declared", active: true}})
 	prev := CalibrationLookup
@@ -57,6 +60,7 @@ func TestSetupBenchmarkApplyRefusesWithoutCalibratedPacks(t *testing.T) {
 }
 
 func TestSetupBenchmarkApplyRunsOnlyCalibratedPacksViaFakeRunner(t *testing.T) {
+	fakeSetupPerson(t)
 	fixture(t)
 	setupFleetFixture(t, []setupFleetAgent{{name: "solo", band: 3, bandSource: "declared", active: true}})
 	var gotAgent string
@@ -85,6 +89,7 @@ func TestSetupBenchmarkApplyRunsOnlyCalibratedPacksViaFakeRunner(t *testing.T) {
 }
 
 func TestSetupBenchmarkApplyStalePlanIDRefused(t *testing.T) {
+	fakeSetupPerson(t)
 	fixture(t)
 	setupFleetFixture(t, []setupFleetAgent{{name: "solo", band: 3, bandSource: "declared", active: true}})
 	called := false
@@ -97,5 +102,31 @@ func TestSetupBenchmarkApplyStalePlanIDRefused(t *testing.T) {
 	}
 	if called {
 		t.Fatal("a stale plan must never reach the runner — never a paid or real run on refusal")
+	}
+}
+
+func fakeSetupPerson(t *testing.T) {
+	t.Helper()
+	old, oldMCP := setupProveCaller, setupMCPAncestor
+	setupProveCaller = func() (bus.ProvenCaller, error) { return bus.ProvenCaller{Person: true}, nil }
+	setupMCPAncestor = func() bool { return false }
+	t.Cleanup(func() { setupProveCaller, setupMCPAncestor = old, oldMCP })
+}
+
+func TestSetupBenchmarkDeniesUnverifiedWithoutRunner(t *testing.T) {
+	fixture(t)
+	fakeSetupPerson(t)
+	setupProveCaller = func() (bus.ProvenCaller, error) { return bus.ProvenCaller{Tool: "agent"}, nil }
+	called := false
+	old := runBenchmarkCertify
+	runBenchmarkCertify = func(string, []string) error { called = true; return nil }
+	t.Cleanup(func() { runBenchmarkCertify = old })
+	if _, err := ApplySetupBenchmark("solo", "plan"); err == nil || called {
+		t.Fatal("unverified caller reached benchmark")
+	}
+	setupProveCaller = func() (bus.ProvenCaller, error) { return bus.ProvenCaller{Person: true}, nil }
+	setupMCPAncestor = func() bool { return true }
+	if _, err := ApplySetupBenchmark("solo", "plan"); err == nil || called {
+		t.Fatal("MCP request reached benchmark")
 	}
 }

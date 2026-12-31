@@ -27,13 +27,13 @@ func newSetupCmd(jsonOut *bool) *cobra.Command {
 					return refuse("bashy team setup --undo ID --apply", "undo requires --apply to confirm")
 				}
 				var actor caller
-				if actor, err = teamWriter(); err != nil {
+				if actor, err = setupPersonWriter(); err != nil {
 					return err
 				}
 				rec, err = UndoSetup(actor, undoID)
 			case benchmarkAgent != "":
 				if apply {
-					if _, err = teamWriter(); err != nil {
+					if _, err = setupPersonWriter(); err != nil {
 						return err
 					}
 					rec, err = ApplySetupBenchmark(benchmarkAgent, planID)
@@ -44,7 +44,7 @@ func newSetupCmd(jsonOut *bool) *cobra.Command {
 				rec, err = PreviewSetupLeaderboard(leaderboardFile)
 			case apply:
 				var actor caller
-				if actor, err = teamWriter(); err != nil {
+				if actor, err = setupPersonWriter(); err != nil {
 					return err
 				}
 				rec, err = ApplySetup(actor, planID)

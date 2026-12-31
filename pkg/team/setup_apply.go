@@ -150,6 +150,9 @@ func appendSetupUndo(path string, rec SetupUndoRecord) error {
 // only and is never written here. The caller must already be authorized to
 // write the team (see teamWriter).
 func ApplySetup(actor caller, planID string) (SetupRecord, error) {
+	if err := requireSetupPerson(actor); err != nil {
+		return SetupRecord{}, err
+	}
 	planID = strings.TrimSpace(planID)
 	if planID == "" {
 		return SetupRecord{}, refuse("bashy team setup", "apply requires --plan-id from a current preview")
@@ -257,6 +260,9 @@ func joinErrors(errs []error) error {
 // role added reporting to it since) is restored; the rest are reported as
 // skipped. The record is marked used once, so it cannot be replayed.
 func UndoSetup(actor caller, undoID string) (SetupRecord, error) {
+	if err := requireSetupPerson(actor); err != nil {
+		return SetupRecord{}, err
+	}
 	undoID = strings.TrimSpace(undoID)
 	if undoID == "" {
 		return SetupRecord{}, refuse("bashy team setup --undo ID --apply", "undo requires an id from a previous apply")

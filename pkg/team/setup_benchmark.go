@@ -119,6 +119,9 @@ func PreviewSetupBenchmark(agent string) (SetupRecord, error) {
 // the exact plan a person approved (recomputed and compared, same staleness
 // discipline as ApplySetup).
 func ApplySetupBenchmark(agent, planID string) (SetupRecord, error) {
+	if _, err := setupPersonWriter(); err != nil {
+		return SetupRecord{}, err
+	}
 	rec, err := PreviewSetupBenchmark(agent)
 	if err != nil {
 		return SetupRecord{}, err
