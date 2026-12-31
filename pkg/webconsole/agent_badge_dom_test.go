@@ -96,8 +96,14 @@ func TestAgentBadgeOnTeamPage(t *testing.T) {
 			name := fmt.Sprintf("%d-%s", width, theme)
 			var legend, inChain, inMembers, inWork, choice, two, below, outside, closed, label, expanded, colour string
 			var wide [3]bool
+			var assistantInk [8]bool
 			if err := chromedp.Run(ctx, themed(theme), chromedp.EmulateViewport(width, 900), chromedp.Navigate(base+"/team/"), chromedp.Click(`[data-view="chain"]`, chromedp.ByQuery),
 				chromedp.WaitVisible("#team-chain-rows button.agent-badge", chromedp.ByQuery),
+				chromedp.Evaluate(`(() => {
+					const mark = document.querySelector('#team-chain-rows .agent-badge[data-role="assistant"] .ab-role path');
+					const ink = (x, y) => mark.isPointInStroke(new DOMPoint(x, y));
+					return [ink(3,12), ink(21,12), ink(12,5), ink(12,19), ink(9,12), ink(15,12), ink(12,12), ink(6,21)];
+				})()`, &assistantInk),
 				chromedp.Evaluate(`(n => n.innerText.trim().replace(/\s+/g, ' ') + ', ' + n.querySelectorAll('path').length + ' marks')(document.querySelector('#team-legend'))`, &legend),
 				chromedp.Evaluate(fmt.Sprintf(read, "#team-chain-rows .agent-badge"), &inChain), chromedp.Evaluate(overflow, &wide[0]), badgeShot("chain-"+name),
 				chromedp.Evaluate(`document.querySelector('`+badgeOf("assistant")+`').getAttribute('aria-label')`, &label),
@@ -115,6 +121,9 @@ func TestAgentBadgeOnTeamPage(t *testing.T) {
 				chromedp.Click(`[data-view="work"]`, chromedp.ByQuery), chromedp.Evaluate(fmt.Sprintf(read, "#team-work-rows .agent-badge"), &inWork), chromedp.Evaluate(overflow, &wide[2]), badgeShot("work-"+name),
 			); err != nil {
 				t.Fatal(name, err)
+			}
+			if assistantInk != ([8]bool{true, true, true, true, true, true, false, false}) {
+				t.Errorf("%s: expected a box with two separate dots and no tail, got %v", name, assistantInk)
 			}
 			if inChain != wantChain || inMembers != wantMembers || inWork != wantMembers || choice != "-|★1|with help|X" {
 				t.Errorf("%s:\n chain\n%s\n members\n%s\n work\n%s\n choice %s", name, inChain, inMembers, inWork, choice)
