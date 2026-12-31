@@ -70,19 +70,26 @@ func IsComposerScreen(tail string) bool {
 
 // WaitScreenKey hashes the bottom of a raw tail the way ParseWait reads
 // it, so a watcher can tell "the screen stood still" without keeping the
-// screen itself.
+// screen itself. "In 1:59" counting down does not make it move: the
+// question beside it is the same one.
 func WaitScreenKey(tail string) string {
-	sum := sha256.Sum256([]byte(ScreenText(screenEnd(tail, trustDialogLines))))
+	text := waitClock.ReplaceAllString(ScreenText(screenEnd(tail, trustDialogLines)), "in 0:00$1")
+	sum := sha256.Sum256([]byte(text))
 	return fmt.Sprintf("%x", sum)[:16]
 }
 
 var (
-	waitNumbered = regexp.MustCompile(`^(\d+)[.)]\s+(.+)$`)
-	waitBullet   = regexp.MustCompile(`^[-•]\s+(.+)$`)
-	waitYesNoTag = regexp.MustCompile(`(?i)[\(\[]\s*y(?:es)?\s*/\s*n(?:o)?\s*[\)\]]`)
-	waitCursor   = regexp.MustCompile(`^[❯›>➤●]\s*`)
-	waitFooter   = regexp.MustCompile(`(?i)^(enter to confirm|esc to cancel|use enter to select|press enter to continue|\(use enter)`)
-	waitInputRow = regexp.MustCompile(`^[❯›>➤]\s*\S{0,3}$`)
+	waitClock   = regexp.MustCompile(`\bin \d{1,2}:\d{2}([, ]|$)`)
+	waitKeyHint = regexp.MustCompile(`(?i)\b(tab|enter) to\b|\besc\b`)
+	waitAsks    = regexp.MustCompile(`^(Do you want to|Would you like to) .*\?$`)
+	// A key pasted into a command is one long word; paths and names are not.
+	waitLongToken = regexp.MustCompile(`[A-Za-z0-9_+=-]{24,}`)
+	waitNumbered  = regexp.MustCompile(`^(\d+)[.)]\s+(.+)$`)
+	waitBullet    = regexp.MustCompile(`^[-•]\s+(.+)$`)
+	waitYesNoTag  = regexp.MustCompile(`(?i)[\(\[]\s*y(?:es)?\s*/\s*n(?:o)?\s*[\)\]]`)
+	waitCursor    = regexp.MustCompile(`^[❯›>➤●]\s*`)
+	waitFooter    = regexp.MustCompile(`(?i)^(enter to confirm|esc to cancel|use enter to select|press enter to continue|\(use enter)`)
+	waitInputRow  = regexp.MustCompile(`^[❯›>➤]\s*\S{0,3}$`)
 )
 
 // cleanWaitRow reduces one raw screen row to the words a person reads:
@@ -154,15 +161,16 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 			return WaitPrompt{Kind: WaitKindSignIn, Gate: gate.Kind, Sensitive: true}, true
 		}
 	}
-	// Claude Code's Bash dialog uses the same words as a normal yes/no
-	// menu. Never turn its numbered options into chat keystrokes.
+	// Claude Code's permission dialogs use the same words as a normal yes/no
+	// menu. Never turn their numbered options into chat keystrokes. With a
+	// footer under its menu any such question is one; without, only Bash's.
 	for i := len(rows) - 1; i >= 0; i-- {
-		if rows[i] != "Do you want to proceed?" {
-			continue
-		}
 		menu := rows[i+1:]
 		last := rows[len(rows)-1]
-		hasFooter := strings.HasPrefix(last, "Esc to cancel")
+		hasFooter := strings.Contains(strings.ToLower(last), "esc to cancel") || openMenu(menu)
+		if rows[i] != "Do you want to proceed?" && !(hasFooter && waitAsks.MatchString(rows[i])) {
+			continue
+		}
 		if !hasFooter && !strings.Contains(strings.Join(rows[:i], "\n"), "Bash command") &&
 			!strings.Contains(strings.Join(menu, " "), "ask again") {
 			break
@@ -171,14 +179,12 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 			(!hasFooter && !formOptionRow.MatchString(last)) {
 			return WaitPrompt{}, false
 		}
-		return WaitPrompt{Kind: WaitKindPermission, Gate: GateApproval, Permission: true, Question: rows[i]}, true
+		return WaitPrompt{Kind: WaitKindPermission, Gate: GateApproval, Permission: true, Question: permissionQuestion(rows[i])}, true
 	}
 	if gate.Kind == GateApproval {
 		p := WaitPrompt{Kind: WaitKindPermission, Gate: gate.Kind, Permission: true}
 		p.Question, p.Choices = parseWaitChoices(rows)
-		if p.Question == "" {
-			p.Question = "A permission question is waiting"
-		}
+		p.Question = permissionQuestion(p.Question)
 		return p, true
 	}
 	if looksLikeQuestionForm(tail) {
@@ -215,6 +221,36 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 		return p, true
 	}
 	return WaitPrompt{}, false
+}
+
+// permissionQuestion is the question as Needs you may show it: one that is
+// missing or may hold a secret is only named.
+func permissionQuestion(q string) string {
+	if q == "" || sensitiveWaitRow(q) || waitLongToken.MatchString(q) {
+		return "A permission question is waiting"
+	}
+	return q
+}
+
+// openMenu reports whether rows are a menu with the cursor on one of its
+// options and a short key hint below. The hint is matched loosely: a redrawn
+// one can miss characters that were painted long before the tail.
+func openMenu(rows []string) bool {
+	options, cursor := 0, false
+	for options < len(rows) && formOptionRow.MatchString(rows[options]) {
+		cursor = cursor || waitCursor.MatchString(rows[options])
+		options++
+	}
+	footer := rows[options:]
+	if options < 2 || !cursor || len(footer) == 0 || len(footer) > 2 || !waitKeyHint.MatchString(footer[len(footer)-1]) {
+		return false
+	}
+	for _, row := range footer {
+		if isComposerReadyRow(strings.ToLower(row)) || waitInputRow.MatchString(row) {
+			return false
+		}
+	}
+	return true
 }
 
 // parseWaitChoices extracts the question and the numbered or bulleted

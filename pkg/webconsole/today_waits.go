@@ -158,6 +158,7 @@ func (s *server) terminalWaits(now time.Time) []needView {
 		if err != nil || strings.TrimSpace(agentpty.ScreenText(tail)) == "" {
 			continue
 		}
+		tail = agentpty.WaitScreen(tail, card.Cols, card.Rows)
 		created := s.waits.observe(seat.SessionKey, agentpty.WaitScreenKey(tail), now)
 		still := now.Sub(created)
 		name := waitAgentName(seat)

@@ -6,6 +6,10 @@ import (
 	"os"
 )
 
+// waitTailCap is how much of a capture is read: a screen that changes in
+// place keeps characters that were painted long ago.
+const waitTailCap = 256 << 10
+
 // ReadWaitTail reads the bottom of one session's capture, cut the way
 // the gate classifiers cut it.
 func ReadWaitTail(path string) (string, error) {
@@ -18,13 +22,12 @@ func ReadWaitTail(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	const tailCap = 32 << 10
-	if st.Size() > tailCap {
-		if _, err := f.Seek(st.Size()-tailCap, io.SeekStart); err != nil {
+	if st.Size() > waitTailCap {
+		if _, err := f.Seek(st.Size()-waitTailCap, io.SeekStart); err != nil {
 			return "", err
 		}
 	}
-	b, err := io.ReadAll(io.LimitReader(f,tailCap))
+	b, err := io.ReadAll(io.LimitReader(f, waitTailCap))
 	if err != nil {
 		return "", err
 	}

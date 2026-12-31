@@ -68,7 +68,7 @@ func (m *Member) applyActivity(c room.Card, waits map[string]string, now time.Ti
 			}
 			if m.Working() && m.Activity != "stopped" && now.Sub(last) >= 3*time.Second {
 				if tail, err := agentpty.ReadWaitTail(c.LogPath); err == nil {
-					if _, ok := agentpty.ParseWait(tail); ok {
+					if _, ok := agentpty.ParseWait(agentpty.WaitScreen(tail, c.Cols, c.Rows)); ok {
 						m.Activity = "waiting_owner"
 					}
 				}

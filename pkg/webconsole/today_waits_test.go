@@ -169,3 +169,38 @@ func TestTodayWaitClaudeBoard(t *testing.T) {
 		t.Fatal("repeated permission needs a new ID")
 	}
 }
+
+// Claude Code counts down beside its question and then blocks the request by
+// itself. The wait shows within seconds and stays one entry, not one a second.
+func TestTodayWaitCountdownIsOneUrgentEntry(t *testing.T) {
+	isolateNeedsStore(t)
+	_, s, _ := newTodayChatTestServer(t)
+	dir := t.TempDir()
+	screen := filepath.Join(dir, "screen")
+	paint := "\x1b[2J\x1b[H Block this request in 1:59\r\x1b[2B Do\x1b[5Gyou\x1b[9Gwant\x1b[14Gto\x1b[17Gproceed?" +
+		"\r\x1b[1B ❯ 1. Yes\r\x1b[1B   2. No\r\x1b[2B tab to amend · esc to cancel\x1b[24;1H"
+	card := room.Card{ID: "wait-countdown", Mode: "interactive", Tool: "fixture", PID: os.Getpid(),
+		CtlSock: filepath.Join(dir, "ctl"), LogPath: screen, Cols: 80, Rows: 24, Caps: []string{room.CapKeyboardControl}}
+	if err := room.Join(card); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { room.Leave(card.ID) })
+	start, id := time.Now(), ""
+	for sec := 1; sec <= 9; sec++ {
+		paint += "\x1b[H\r\x1b[25C5" + string(rune('9'-sec)) + "\x1b[24;1H"
+		if err := os.WriteFile(screen, []byte(paint), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		waits := s.terminalWaits(start.Add(time.Duration(sec) * time.Second))
+		if sec <= 3 {
+			continue
+		}
+		if len(waits) != 1 || waits[0].WaitKind != "permission" || waits[0].Urgency != "high" {
+			t.Fatalf("second %d: %+v", sec, waits)
+		}
+		if id != "" && waits[0].ID != id {
+			t.Fatalf("second %d: the same question became a new entry", sec)
+		}
+		id = waits[0].ID
+	}
+}

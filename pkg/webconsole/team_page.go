@@ -403,6 +403,9 @@ func memberPreview(key string) string {
 		if err != nil {
 			return ""
 		}
+		// One screen for the check and the preview: text that was painted over
+		// must not come back in the preview.
+		tail = agentpty.WaitScreen(tail, c.Cols, c.Rows)
 		if p, ok := agentpty.ParseWait(tail); ok && (p.Sensitive || p.Kind == agentpty.WaitKindSignIn) {
 			return "Sign in at the terminal."
 		}
