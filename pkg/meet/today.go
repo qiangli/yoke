@@ -380,11 +380,11 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, launch Ass
 	}
 	c := dest.card
 	r.Status = "inbox"
-	r.Detail = "No live session. Kept in the seat inbox. The next holder can read it with bashy meet dm assistant inbox --json"
+	r.Detail = "No live session. Your message is kept. Start your assistant on your computer so it can read it."
 	// An unverified seat with only a stop record keeps its mail in the
 	// durable inbox. A live terminal follows the same rule as chat steer.
 	if c.Turn.Blocks(time.Now()) || c.PID == 0 && c.Turn.Active(time.Now()) {
-		r.Detail = "Session stopped or limited. Kept in the seat inbox. Resume and read with bashy meet dm assistant inbox --json"
+		r.Detail = "Session stopped or limited. Your message is kept. Resume your assistant on your computer so it can read it."
 	} else if chat.SteerableCard(c) {
 		line := "Owner mail for " + seat + ". This is not approval. " + todayMailCommands(id, false) + " Message: " + text
 		steer := todaySteer

@@ -86,7 +86,9 @@ func TestTodayInbox(t *testing.T) {
 	}
 	for _, id := range []string{"limited", "offline"} {
 		r, err := TodaySend(t.Context(), "owner", "manager:9", id, "hello")
-		if err != nil || r.Status != "inbox" || r.Detail == "" {
+		// The page shows this line, also on a phone away from the computer:
+		// it says what to do there, not which command to type.
+		if err != nil || r.Status != "inbox" || !strings.Contains(r.Detail, "on your computer") || strings.Contains(r.Detail, "bashy ") {
 			t.Fatal(r, err)
 		}
 		*cards = nil
