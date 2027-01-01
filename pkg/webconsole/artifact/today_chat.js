@@ -1050,7 +1050,7 @@
     const badge = a.badge && window.bashyBoard?.agentBadge;
     const line = el('span', {
       class: 'tc-label'
-    }, el('strong', {}, a.nick), el('span', {}, badge ? a.badge.about && ' · ' + a.badge.about : a.label?.startsWith(a.nick) ? a.label.slice(a.nick
+    }, el('strong', {}, a.nick), el('span', {}, badge ? (a.badge.about ? ' · ' + a.badge.about : '') : a.label?.startsWith(a.nick) ? a.label.slice(a.nick
       .length) : meta.length ? ' · ' + meta.join(' · ') : ''));
 
     const last = historyFor(a).at(-1);

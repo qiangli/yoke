@@ -184,6 +184,8 @@ func TestAgentBadgeInChat(t *testing.T) {
 				json.NewEncoder(w).Encode(map[string]any{"can_start": true, "messages": []any{}, "seats": []any{
 					map[string]any{"id": "assistant", "agent_key": "moss", "name": "Moss", "nick": "Moss", "label": badgeLabels["moss"].Text(), "live": true, "badge": team.NewBadge(badgeLabels["moss"], "assistant")},
 					map[string]any{"id": "manager:27", "agent_key": "lark", "name": "Lark", "nick": "Lark", "label": badgeLabels["lark"].Text(), "live": true, "badge": team.NewBadge(badgeLabels["lark"], "manager")},
+					// A manually added member has a badge but no known app/model (about is omitted).
+					map[string]any{"id": "unknown", "agent_key": "finch", "name": "Finch", "nick": "Finch", "live": true, "badge": team.NewBadge(fleet.AgentLabel{Nick: "Finch"})},
 				}})
 			default:
 				next.ServeHTTP(w, r)
@@ -194,7 +196,7 @@ func TestAgentBadgeInChat(t *testing.T) {
 	for _, width := range []int64{1280, 390} {
 		for _, theme := range []string{"light", "dark"} {
 			name := fmt.Sprintf("%d-%s", width, theme)
-			var rows, first, second, card string
+			var rows, first, second, card, unknown string
 			var beside, nested, oneLine bool
 			if err := chromedp.Run(ctx, themed(theme), chromedp.EmulateViewport(width, 900), chromedp.Navigate(base+"/today/")); err != nil {
 				t.Fatal(err)
@@ -206,7 +208,13 @@ func TestAgentBadgeInChat(t *testing.T) {
 				chromedp.Evaluate(`[...document.querySelectorAll('#today-chat-people .tc-agent')].map(n => n.innerText.replace(/\s+/g, ' ')).join('\n')`, &rows),
 				chromedp.Evaluate(`!!document.querySelector('button button')`, &nested),
 				chromedp.Evaluate(`[...document.querySelectorAll('#today-chat-people .agent-badge')].every(n => n.offsetHeight < 32)`, &oneLine),
-				clickChat("Lark"), chromedp.Poll(heads+`.startsWith('manager')`, nil), chromedp.Evaluate(heads, &second))
+				clickChat("Lark"), chromedp.Poll(heads+`.startsWith('manager')`, nil), chromedp.Evaluate(heads, &second),
+				chromedp.Click("#today-chat-agent", chromedp.ByQuery), clickChat("Finch"),
+				chromedp.Poll(`document.querySelector("#today-chat-to .tc-label strong")?.textContent === "Finch"`, nil),
+				chromedp.Evaluate(`document.querySelector("#today-chat-to .tc-label > span").textContent`, &unknown))
+			if strings.Contains(rows, "undefined") || unknown != "" {
+				t.Errorf("%s: unknown member label leaked metadata: rows %q, header suffix %q", name, rows, unknown)
+			}
 			for _, want := range []string{"Claude Code · Opus Personal assistant L5 estimate", "Claude Code · Sonnet Sprint manager L3 estimate", "Wren", "L2 estimate"} {
 				if !strings.Contains(rows, want) {
 					t.Errorf("%s: the list lacks %q:\n%s", name, want, rows)
