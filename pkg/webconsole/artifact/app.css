@@ -1190,3 +1190,9 @@ body.no-needs.no-stats #top-strip { display: none !important; }
 .shape-diff .del { color: #dc2626; }
 .shape-diff .hunk { color: #2563eb; }
 .shape-diff .file { font-weight: 600; }
+
+#app > #today-chat-slot {
+  width: var(--page);
+  margin: 0 auto 1rem;
+  --tc-height: min(70dvh, 800px);
+}

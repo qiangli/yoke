@@ -266,7 +266,7 @@
     return '/api/sprint/needs' + (alertOpen.length ? '?shown=' + alertOpen.map(encodeURIComponent).join(',') : '');
   }
   async function pollChatAlert() {
-    if (alertStopped || alertReading || document.hidden) return;
+    if (alertStopped || alertReading || document.hidden || slot.hidden) return;
     alertReading = true;
     let drawn = false;
     try {
@@ -345,6 +345,30 @@
   // hosted text view. Neither pane is remounted when the layout changes.
   function installLayout() {
     const layout = slot.closest('#today-layout,.today-panes');
+    if (!layout && slot.parentElement.id === 'app') {
+      const show = document.getElementById('chat-btn');
+      const close = button('hide', '×');
+      close.title = 'Close chat';
+      close.setAttribute('aria-label', close.title);
+      card.firstChild.append(close);
+      function open() {
+        slot.hidden = false;
+        show.hidden = true;
+        show.setAttribute('aria-expanded', 'true');
+        slot.scrollIntoView({block: 'end'});
+        close.focus({preventScroll: true});
+      }
+      show.onclick = () => { open(); load(); pollChatAlert(); };
+      close.onclick = () => {
+        terminalView?.hide();
+        slot.hidden = true;
+        show.hidden = false;
+        show.setAttribute('aria-expanded', 'false');
+        show.focus();
+      };
+      open();
+      return () => {};
+    }
     if (!layout) return () => {};
     const page = layout.firstElementChild;
     if (!page || page === slot) return () => {};
@@ -1510,7 +1534,7 @@
   }
   const schedule = working => {
     clearTimeout(timer);
-    timer = setTimeout(() => document.hidden ? schedule(false) : load(), working ? (account ? 4000 :
+    timer = setTimeout(() => document.hidden || slot.hidden ? schedule(false) : load(), working ? (account ? 4000 :
       1500) : (agents.some(a => a.running) ? 4000 : 15000))
   };
   async function load() {

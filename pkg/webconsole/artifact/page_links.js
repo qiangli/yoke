@@ -196,8 +196,38 @@ document.addEventListener('DOMContentLoaded', () => {
     closeLook();
     look.firstElementChild.focus();
   });
-  // The chat is on Today. From Sprint and Team it opens with that page beside
-  // it; Apps cannot be held there.
+  // Apps keeps the launcher mounted. Load the shared chat only on first use.
+  const launcherChat = get('app') && get('today-chat-slot');
+  if (launcherChat) {
+    const show = get('chat-btn');
+    const scripts = ['dashboard.js', 'vendor/xterm.js', 'term.js', 'vendor/markdown-it.js', 'today_chat.js'];
+    show.onclick = async () => {
+      show.disabled = true;
+      if (!document.querySelector('link[href="vendor/xterm.css"]')) {
+        document.head.append(Object.assign(document.createElement('link'), {rel: 'stylesheet', href: 'vendor/xterm.css'}));
+      }
+      launcherChat.hidden = false;
+      launcherChat.textContent = 'Loading chat…';
+      launcherChat.scrollIntoView({block: 'end'});
+      try {
+        while (scripts.length) {
+          await new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = scripts[0];
+            script.onload = resolve;
+            script.onerror = reject;
+            document.head.append(script);
+          });
+          scripts.shift();
+        }
+      } catch {
+        launcherChat.textContent = 'Could not load chat. Select Chat to try again.';
+      } finally {
+        show.disabled = false;
+      }
+    };
+  }
+  // Sprint and Team open beside the chat on Today.
   if (!get('today-chat-slot')) get('chat-btn')?.addEventListener('click', () => {
     const here = document.querySelector('.page-links a[aria-current][data-beside]');
     try {

@@ -189,3 +189,40 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	shot("team")
 	assertNoJSErrors(t, "top bar", errs())
 }
+
+func TestAppsChatPanel(t *testing.T) {
+	feed := newFakeTodayFeed(t, "<p>Feed</p>")
+	base, ctx, errs := domEnvWrapped(t, Options{Panels: []Panel{
+		{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
+	}}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/today/chat/messages" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"seats":[{"id":"manager:1","agent_key":"one","name":"Ada","live":true}],"messages":[{"role":"agent","agent_key":"one","text":"From Ada"}]}`))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	for _, width := range []int64{1280, 390} {
+		wait := func(js string) chromedp.Action {
+			return chromedp.Poll(js, nil, chromedp.WithPollingTimeout(5*time.Second))
+		}
+		if err := chromedp.Run(ctx, chromedp.EmulateViewport(width, 844), chromedp.Navigate(base+"/"),
+			chromedp.Evaluate("sessionStorage.clear(); document.querySelector('#search').value='keep'; window.appsHere=true", nil),
+			chromedp.Click("#chat-btn", chromedp.ByQuery),
+			wait(`window.appsHere && location.pathname==='/' && document.querySelector('#today-chat-card')?.offsetWidth`),
+			seeChat("From Ada"),
+			wait(`(()=>{const panel=document.querySelector('#today-chat-card').getBoundingClientRect();return panel.top>=document.querySelector('#view').getBoundingClientRect().bottom-1 && panel.bottom<=innerHeight+1 && panel.top>=document.querySelector('#bar').getBoundingClientRect().bottom-1 && panel.right<=innerWidth})()`),
+			chromedp.SendKeys("#today-chat-input", "draft", chromedp.ByQuery),
+			chromedp.Click("#today-chat-hide", chromedp.ByQuery),
+			wait(`!document.querySelector('#today-chat-card').offsetWidth && document.querySelector('#search').value==='keep'`),
+			chromedp.Click("#chat-btn", chromedp.ByQuery),
+			wait(`document.querySelectorAll('#today-chat-card').length===1 && document.querySelector('#today-chat-card').offsetWidth>0`),
+			wait(`document.querySelector('#today-chat-input').value==='draft'`),
+		); err != nil {
+			t.Fatalf("Apps chat at %dpx: %v", width, err)
+		}
+	}
+	assertNoJSErrors(t, "Apps chat", errs())
+}

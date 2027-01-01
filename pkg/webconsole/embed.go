@@ -336,7 +336,10 @@ func (s *server) injectTopBar(r *http.Request, doc []byte, page string) []byte {
 	tools := ""
 	if stats { // Today is there, and with it the chat
 		tag, attrs := "a", `href="today/"`
-		if page == "today.html" {
+		if page == "index.html" {
+			tag, attrs = "button", `type="button" aria-controls="today-chat-slot" aria-expanded="false"`
+			doc = bytes.Replace(doc, []byte("</main>"), []byte(`</main><section id="today-chat-slot" aria-label="Assistant chat" hidden></section>`), 1)
+		} else if page == "today.html" {
 			tag, attrs = "button", `type="button" hidden` // until its chat is closed (today_chat.js)
 		}
 		tools += `<` + tag + ` id="chat-btn" class="iconbtn" ` + attrs + ` title="Show chat" aria-label="Show chat">` + icon(`<path d="M21 12a8 8 0 0 1-8 8H4l2-3.2A8 8 0 1 1 21 12z"/>`) + `</` + tag + `>`
