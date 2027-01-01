@@ -163,6 +163,7 @@ Move pristine later with: src upgrade NAME <commit>`,
 			}
 			var msg string
 			var err error
+			from = hostPath(from)
 			switch {
 			case from != "" && len(args) == 0:
 				err = fmt.Errorf("src: fetch --from needs the name the tree gets under $BASHY_HOME/src. Fix: bashy src fetch NAME --from %s", from)

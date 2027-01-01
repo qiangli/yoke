@@ -166,6 +166,7 @@ func NewSkillsCmd(opts ...Option) *cobra.Command {
 				args = []string{addFile}
 				force = true // YAML import is an upsert so show | add -f - is idempotent.
 			}
+			args[0] = hostPath(args[0])
 			if create.given(cmd) {
 				return runCreate(cmd, cfg, args[0], create, force, addJSON, addDryRun)
 			}
