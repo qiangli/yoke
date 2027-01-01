@@ -130,6 +130,29 @@
   #today-chat-menu a {display:block;padding:9px 14px;color:inherit;border-radius:8px;text-decoration:none}
   #today-chat-menu a:hover {background:var(--muted)}
   #today-chat-card #today-chat-sound{font-size:13px;border:1px solid var(--border);padding:5px 9px}
+  #today-chat-card #today-chat-cc-toggle{border:1px solid var(--border);border-radius:10px;padding:6px 10px;font-size:13px;font-weight:600;white-space:nowrap;min-height:38px;align-self:center}
+  #today-chat-card #today-chat-cc-toggle[aria-expanded=true]{border-color:var(--primary);background:var(--muted)}
+  #today-chat-recipients{display:flex;flex-direction:column;flex:none;gap:6px;padding:8px 16px;border-bottom:1px solid var(--border);font-size:13px;background:color-mix(in srgb,var(--muted) 45%,transparent)}
+  .tc-rcpt-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+  .tc-rcpt-label{font-weight:600;color:var(--muted-foreground);min-width:22px}
+  .tc-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);background:var(--card);font-size:13px;max-width:100%}
+  .tc-chip.tc-chip-cc{opacity:.85;border-style:dashed}
+  #today-chat-card .tc-chip button{padding:0 3px;border-radius:50%;font-size:13px;line-height:1.2}
+  #today-chat-card .tc-rcpt-select{border:1px solid var(--border);border-radius:8px;padding:3px 6px;font-size:13px;background:var(--card);max-width:100%;min-width:0}
+  .tc-rcpt-readers{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;color:var(--muted-foreground);font-size:12px;overflow-wrap:anywhere}
+  #today-chat-card .tc-rcpt-action{border:1px solid var(--border);padding:3px 8px;font-size:12px;border-radius:7px;white-space:nowrap}
+  #today-chat-history{display:flex;flex-wrap:wrap;flex:none;align-items:center;justify-content:space-between;gap:6px;padding:6px 16px;font-size:12px;color:var(--muted-foreground);border-bottom:1px solid color-mix(in srgb,var(--border) 50%,transparent)}
+  #today-chat-history a{color:var(--primary);text-decoration:none;font-weight:500}
+  #today-chat-history a:hover{text-decoration:underline}
+  .tc-room-notice{flex:none;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--muted);color:var(--foreground);font-size:13px;line-height:1.45}
+  .tc-room-note{flex:none;align-self:center;max-width:92%;padding:6px 12px;border-radius:10px;border:1px solid var(--border);background:var(--card);color:var(--muted-foreground);font-size:13px;text-align:center;overflow-wrap:anywhere}
+  .tc-speaker{font-size:12px;font-weight:600;color:var(--muted-foreground);margin-bottom:3px}
+  .tc-to-line{font-size:12px;margin-top:3px;opacity:.9}
+  .tc-room-heading{display:block;padding:8px 10px 4px;border-top:1px solid var(--border);margin-top:4px;color:var(--muted-foreground);font-size:12px;font-weight:600}
+  #today-chat-card .tc-room-row{display:flex;gap:10px;align-items:center;text-align:left;width:100%;padding:10px}
+  #today-chat-card .tc-room-row[aria-current=true]{background:var(--muted)}
+  .tc-room-row[aria-current=true]::after{content:'✓';margin-left:auto}
+  .tc-room-title{font-size:14px;font-weight:600}
   `));
   const account = slot.dataset.hosted;
   // The hub sets data-terminal="off" when the browser terminal is off.
@@ -164,9 +187,21 @@
     class: 'tc-pop',
     id: 'today-chat-people'
   });
+  const ccToggle = button('cc-toggle', '+ To / Cc');
+  ccToggle.hidden = true;
+  ccToggle.setAttribute('aria-expanded', 'false');
   const to = el('div', {
     id: 'today-chat-to'
-  }, agent);
+  }, agent, ccToggle);
+  const recipients = el('div', {
+    id: 'today-chat-recipients',
+    'aria-label': 'Recipients'
+  });
+  recipients.hidden = true;
+  const historyBar = el('div', {
+    id: 'today-chat-history'
+  });
+  historyBar.hidden = true;
   const list = el('div', {
     id: 'today-chat-list',
     'aria-live': 'polite'
@@ -210,7 +245,7 @@
     id: 'today-chat-card'
   }, el('div', {
     id: 'today-chat-head'
-  }, tabs, soundBtn), to, people, list, phoneHint, availability, notice, launch, alertHost, form, viewer, idle, off);
+  }, tabs, soundBtn), to, recipients, people, historyBar, list, phoneHint, availability, notice, launch, alertHost, form, viewer, idle, off);
   slot.replaceChildren(card);
   // A question that newly starts waiting on the person shows above the
   // input (A-183/A-184). The light Needs read says what is newest; the
@@ -736,7 +771,7 @@
     else if (e.key === 'Home') row = rows[0];
     else if (e.key === 'End') row = rows.at(-1);
     else if (!sprintPicker && e.key.length === 1 && e.key.trim()) {
-      row = rows.slice(i + 1).concat(rows.slice(0, i + 1)).find(r => r.querySelector('strong').textContent
+      row = rows.slice(i + 1).concat(rows.slice(0, i + 1)).find(r => (r.querySelector('strong, .tc-room-title')?.textContent || '')
         .toLocaleLowerCase().startsWith(e.key.toLocaleLowerCase()));
     }
     if (row) {
@@ -862,11 +897,14 @@
       },
       // The agent being written to is the one to come back to.
       write(text) {
-        this.set(key(), text);
-        try {
-          if (text && active) sessionStorage.setItem(writing(), active);
-          else sessionStorage.removeItem(writing());
-        } catch {}
+        const dk = activeDraftKey();
+        this.set(dk, text);
+        if (dk === key()) {
+          try {
+            if (text && active) sessionStorage.setItem(writing(), active);
+            else sessionStorage.removeItem(writing());
+          } catch {}
+        }
       },
       agent() {
         let id;
@@ -917,6 +955,564 @@
   const failures = new Map();
   const key = () => JSON.stringify([machine, active]);
   const storageKey = () => 'today.pending.' + account + '.' + machine;
+
+  // Local rooms (Chatmail first cut: local owner only, never hosted or phone).
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const roomStorageKey = () => 'today.room.' + account;
+  let roomMode = ''; // '' | 'compose' | 'room'
+  let composeTo = [], composeCc = [];
+  let activeRoom = null, roomEvents = [], openRooms = [];
+  let roomWS = null, roomReconnect = null, roomWSEpoch = 0;
+  let savedRoomID = '';
+  try {
+    if (!account && !wanted) savedRoomID = sessionStorage.getItem(roomStorageKey()) || '';
+  } catch {}
+
+  const roomDraftKey = id => JSON.stringify([machine, 'room:' + id]);
+  const composeDraftKey = () => JSON.stringify([machine, 'compose']);
+  const isGroupCompose = () => roomMode === 'compose' && (composeTo.length > 1 || composeCc.length > 0);
+  function activeDraftKey() {
+    if (roomMode === 'room' && activeRoom?.id) return roomDraftKey(activeRoom.id);
+    if (isGroupCompose()) return composeDraftKey();
+    return key();
+  }
+  function saveCurrentDraft() {
+    drafts.set(activeDraftKey(), input.value);
+  }
+  function canUseLocalRooms() {
+    return !account && !view.phone && !!view.can_start;
+  }
+  function teamMembers() {
+    const out = [], seenNames = new Set();
+    for (const m of members || []) {
+      const name = String(m?.name || '').trim();
+      if (!name) continue;
+      const low = name.toLowerCase();
+      if (seenNames.has(low)) continue;
+      seenNames.add(low);
+      out.push({name, nick: String(m?.nick || name)});
+    }
+    return out;
+  }
+  function uniqueNames(list) {
+    const out = [], seenNames = new Set();
+    for (const raw of list || []) {
+      const name = String(raw || '').trim();
+      if (!name) continue;
+      const low = name.toLowerCase();
+      if (seenNames.has(low)) continue;
+      seenNames.add(low);
+      out.push(name);
+    }
+    return out;
+  }
+  function canonMemberName(raw) {
+    const low = String(raw || '').trim().toLowerCase();
+    return teamMembers().find(m => m.name.toLowerCase() === low)?.name || String(raw || '').trim();
+  }
+  function teamDisplayName(name) {
+    const low = String(name || '').trim().toLowerCase();
+    if (!low) return '';
+    const m = (members || []).find(x => String(x?.name || '').toLowerCase() === low);
+    if (m) return m.nick || m.name;
+    const a = (agents || []).find(x => String(x?.memberName || x?.name || '').toLowerCase() === low);
+    if (a) return a.nick || a.name;
+    return String(name);
+  }
+  function findAgentByMember(name) {
+    const low = String(name || '').trim().toLowerCase();
+    if (!low) return null;
+    return agents.find(a => String(a.memberName || '').toLowerCase() === low) ||
+      agents.find(a => String(a.name || '').toLowerCase() === low) ||
+      agents.find(a => String(a.nick || '').toLowerCase() === low) || null;
+  }
+  function isCcOnly(room, speaker) {
+    const low = String(speaker || '').trim().toLowerCase();
+    if (!low || !room) return false;
+    const inTo = (room.chat_to || []).some(n => String(n).toLowerCase() === low);
+    if (inTo) return false;
+    return (room.chat_cc || []).some(n => String(n).toLowerCase() === low);
+  }
+  function roomTopic(toList) {
+    const names = uniqueNames(toList).map(teamDisplayName);
+    if (names.length === 2) return names[0] + ' and ' + names[1];
+    return names.join(', ') || 'Room';
+  }
+  function roomEventSig(ev) {
+    return [ev.kind || '', ev.speaker || '', ev.to || '', (ev.also_to || []).join(','), ev.text || '', ev.ts || '', ev.status || ''].join('\u0000');
+  }
+  function appendRoomEvent(ev) {
+    if (!ev || typeof ev !== 'object') return;
+    const sig = roomEventSig(ev);
+    if (roomEvents.some(x => roomEventSig(x) === sig)) return;
+    if (!ev._fromPost && ev.kind === 'human') {
+      const idx = roomEvents.findIndex(x => x._fromPost && x.kind === 'human' && x.text === ev.text);
+      if (idx >= 0) {
+        roomEvents[idx] = ev;
+        return;
+      }
+    }
+    roomEvents.push(ev);
+  }
+  function mergeReplayEvents(replay) {
+    const merged = [...replay];
+    for (const ev of roomEvents) {
+      if (!ev._fromPost) continue;
+      const matched = merged.some(x => x.kind === ev.kind && x.text === ev.text);
+      if (!matched) merged.push(ev);
+    }
+    roomEvents = merged;
+  }
+  function closeRoomSocket() {
+    roomWSEpoch++;
+    if (roomReconnect) { clearTimeout(roomReconnect); roomReconnect = null; }
+    if (roomWS) {
+      roomWS.onopen = roomWS.onmessage = roomWS.onclose = roomWS.onerror = null;
+      try { roomWS.close(); } catch {}
+      roomWS = null;
+    }
+  }
+  function connectRoomSocket(id) {
+    closeRoomSocket();
+    if (!id || !canUseLocalRooms() || typeof WebSocket === 'undefined') return;
+    const gen = roomWSEpoch;
+    const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    const wsURL = proto + location.host + '/meet/observe?room=' + encodeURIComponent(id);
+    let replay = [], replaying = true;
+    try {
+      const ws = new WebSocket(wsURL);
+      roomWS = ws;
+      ws.onmessage = e => {
+        if (gen !== roomWSEpoch || roomMode !== 'room' || activeRoom?.id !== id) return;
+        let frame;
+        try { frame = JSON.parse(e.data); } catch { return; }
+        if (frame.kind === 'info' && frame.data) {
+          activeRoom = {...activeRoom, ...frame.data, id: frame.data.id || id};
+          openRooms = [activeRoom, ...openRooms.filter(r => r.id !== activeRoom.id)];
+          if (people.hidden) renderAgents();
+          drawRoom();
+        } else if (frame.kind === 'event' && frame.data) {
+          if (replaying) replay.push(frame.data);
+          else {
+            appendRoomEvent(frame.data);
+            drawRoom();
+          }
+        } else if (frame.kind === 'history-end') {
+          replaying = false;
+          mergeReplayEvents(replay);
+          drawRoom();
+        }
+      };
+      ws.onclose = () => {
+        if (gen !== roomWSEpoch || roomMode !== 'room' || activeRoom?.id !== id) return;
+        roomWS = null;
+        roomReconnect = setTimeout(() => {
+          if (gen === roomWSEpoch && roomMode === 'room' && activeRoom?.id === id && !document.hidden && !slot.hidden) {
+            connectRoomSocket(id);
+          }
+        }, 2000);
+      };
+      ws.onerror = () => {};
+    } catch {}
+  }
+  window.addEventListener('pagehide', closeRoomSocket);
+
+  function renderHistoryBar(olderCount) {
+    if (account) {
+      historyBar.hidden = true;
+      return;
+    }
+    historyBar.hidden = false;
+    const link = el('a', {href: '/mb/', class: 'tc-messages-link'}, olderCount > 0 ? 'Older messages in Messages' : 'Messages');
+    if (roomMode === 'room' || isGroupCompose()) {
+      historyBar.replaceChildren(el('span', {}, 'Local room'), link);
+    } else if (olderCount > 0) {
+      historyBar.replaceChildren(el('span', {}, 'Showing last 24 hours'), link);
+    } else {
+      historyBar.replaceChildren(el('span', {}, 'Last 24 hours'), link);
+    }
+  }
+
+  function enterCompose(fromExistingRoom = false) {
+    if (!canUseLocalRooms() || teamMembers().length < 2) return;
+    saveCurrentDraft();
+    closeRoomSocket();
+    closeMenus();
+    const prevWasGroup = isGroupCompose();
+    const cur = current();
+    const curCanon = !fromExistingRoom && cur ? (cur.memberName || teamMembers().find(m => m.name === cur.name || m.nick === cur.nick)?.name || '') : '';
+    roomMode = 'compose';
+    activeRoom = null;
+    roomEvents = [];
+    try { sessionStorage.removeItem(roomStorageKey()); } catch {}
+    composeTo = curCanon ? [curCanon] : [];
+    composeCc = [];
+    ccToggle.setAttribute('aria-expanded', 'true');
+    if (fromExistingRoom || (prevWasGroup !== isGroupCompose())) {
+      input.value = drafts.get(activeDraftKey()) || '';
+    }
+    if (fromExistingRoom) {
+      closeViewer();
+      rendered = '';
+      list.replaceChildren();
+    }
+    draw();
+  }
+
+  function exitComposeToDirect(targetAgent) {
+    saveCurrentDraft();
+    roomMode = '';
+    composeTo = [];
+    composeCc = [];
+    recipients.hidden = true;
+    ccToggle.setAttribute('aria-expanded', 'false');
+    const a = targetAgent || current() || agents[0];
+    if (a) {
+      if (a.id !== active) choose(a, false);
+      else {
+        input.value = drafts.get(key()) || '';
+        rendered = '';
+        draw();
+      }
+    }
+  }
+
+  function updateComposeRoster(nextTo, nextCc) {
+    const wasGroup = isGroupCompose();
+    if (!wasGroup) drafts.set(key(), input.value);
+    else drafts.set(composeDraftKey(), input.value);
+    composeTo = uniqueNames(nextTo.map(canonMemberName));
+    const toSet = new Set(composeTo.map(n => n.toLowerCase()));
+    composeCc = uniqueNames(nextCc.map(canonMemberName)).filter(n => !toSet.has(n.toLowerCase()));
+    const nowGroup = isGroupCompose();
+    if (nowGroup && !wasGroup) {
+      closeViewer();
+      replying.onclick();
+      launch.hidden = true;
+      availability.hidden = true;
+      notice.replaceChildren();
+      rendered = '';
+      list.replaceChildren();
+      input.value = drafts.get(composeDraftKey()) || '';
+    } else if (!nowGroup) {
+      const single = composeTo.length === 1 ? findAgentByMember(composeTo[0]) : null;
+      if (single && single.id !== active) {
+        active = single.id;
+        rendered = '';
+        launch.hidden = true;
+        if (!single.seat && !single.busy && !single.stopped) {
+          prepareStart(single).catch(() => { if (active === single.id) unavailable('Could not load sprints.'); });
+        }
+      } else if (wasGroup) {
+        rendered = '';
+      }
+      if (wasGroup || (single && single.id === active)) {
+        input.value = drafts.get(key()) || '';
+      }
+    }
+    draw();
+  }
+
+  function openRoom(room, opts = {}) {
+    if (!room?.id || !canUseLocalRooms()) return;
+    if (!opts.restore) saveCurrentDraft();
+    closeViewer();
+    closeMenus();
+    replying.onclick();
+    launch.hidden = true;
+    availability.hidden = true;
+    notice.replaceChildren();
+    roomMode = 'room';
+    activeRoom = {...room};
+    roomEvents = [];
+    rendered = '';
+    list.replaceChildren();
+    try { sessionStorage.setItem(roomStorageKey(), activeRoom.id); } catch {}
+    ccToggle.setAttribute('aria-expanded', 'false');
+    input.value = drafts.get(roomDraftKey(activeRoom.id)) || '';
+    connectRoomSocket(activeRoom.id);
+    if (people.hidden) renderAgents();
+    drawRoom();
+    if (opts.focus) input.focus({preventScroll: true});
+  }
+
+  function renderRecipientsBar() {
+    if (!canUseLocalRooms() || !roomMode) {
+      recipients.hidden = true;
+      return;
+    }
+    recipients.hidden = false;
+    recipients.replaceChildren();
+    if (roomMode === 'compose') {
+      const allMembers = teamMembers();
+      const toSet = new Set(composeTo.map(n => n.toLowerCase()));
+      const ccSet = new Set(composeCc.map(n => n.toLowerCase()));
+
+      const toRow = el('div', {class: 'tc-rcpt-row', 'data-rcpt': 'to'}, el('span', {class: 'tc-rcpt-label'}, 'To'));
+      for (const name of composeTo) {
+        const nick = teamDisplayName(name);
+        const rm = el('button', {type: 'button', 'aria-label': 'Remove ' + nick + ' from To'}, '×');
+        rm.onclick = () => updateComposeRoster(composeTo.filter(n => n !== name), composeCc);
+        toRow.append(el('span', {class: 'tc-chip tc-chip-to', 'data-member': name}, nick, rm));
+      }
+      const toOptions = allMembers.filter(m => !toSet.has(m.name.toLowerCase()));
+      if (toOptions.length) {
+        const sel = el('select', {id: 'today-chat-add-to', class: 'tc-rcpt-select', 'aria-label': 'Add to To'},
+          new Option('+ Add To', ''), ...toOptions.map(m => new Option(m.nick, m.name)));
+        sel.onchange = () => {
+          if (!sel.value) return;
+          updateComposeRoster([...composeTo, sel.value], composeCc.filter(n => n.toLowerCase() !== sel.value.toLowerCase()));
+        };
+        toRow.append(sel);
+      }
+
+      const ccRow = el('div', {class: 'tc-rcpt-row', 'data-rcpt': 'cc'}, el('span', {class: 'tc-rcpt-label'}, 'Cc'));
+      for (const name of composeCc) {
+        const nick = teamDisplayName(name);
+        const rm = el('button', {type: 'button', 'aria-label': 'Remove ' + nick + ' from Cc'}, '×');
+        rm.onclick = () => updateComposeRoster(composeTo, composeCc.filter(n => n !== name));
+        ccRow.append(el('span', {class: 'tc-chip tc-chip-cc', 'data-member': name}, nick + ' (reads only)', rm));
+      }
+      const ccOptions = allMembers.filter(m => !toSet.has(m.name.toLowerCase()) && !ccSet.has(m.name.toLowerCase()));
+      if (ccOptions.length) {
+        const sel = el('select', {id: 'today-chat-add-cc', class: 'tc-rcpt-select', 'aria-label': 'Add to Cc'},
+          new Option('+ Add Cc', ''), ...ccOptions.map(m => new Option(m.nick, m.name)));
+        sel.onchange = () => {
+          if (!sel.value) return;
+          updateComposeRoster(composeTo, [...composeCc, sel.value]);
+        };
+        ccRow.append(sel);
+      }
+
+      let previewText = '';
+      if (!composeTo.length) previewText = 'Choose at least one team member in To.';
+      else if (composeTo.length === 1 && !composeCc.length) previewText = '1:1 chat with ' + teamDisplayName(composeTo[0]) + ' · Last 24 hours shown here.';
+      else {
+        const parts = ['You', ...composeTo.map(n => teamDisplayName(n) + ' (To)')];
+        if (composeCc.length) parts.push(...composeCc.map(n => teamDisplayName(n) + ' (Cc — reads only, will not answer)'));
+        previewText = 'Readers: ' + parts.join(', ');
+      }
+      const cancelBtn = el('button', {type: 'button', class: 'tc-rcpt-action', id: 'today-chat-compose-cancel'}, 'Cancel');
+      cancelBtn.onclick = () => exitComposeToDirect();
+      const readers = el('div', {class: 'tc-rcpt-readers', id: 'today-chat-readers'}, el('span', {}, previewText), cancelBtn);
+      recipients.append(toRow, ccRow, readers);
+      return;
+    }
+
+    if (roomMode === 'room' && activeRoom) {
+      const chatTo = uniqueNames(activeRoom.chat_to || []);
+      const chatCc = uniqueNames(activeRoom.chat_cc || []).filter(n => !chatTo.some(t => t.toLowerCase() === n.toLowerCase()));
+      const toRow = el('div', {class: 'tc-rcpt-row', 'data-rcpt': 'to'}, el('span', {class: 'tc-rcpt-label'}, 'To'),
+        ...chatTo.map(n => el('span', {class: 'tc-chip tc-chip-to', 'data-member': n}, teamDisplayName(n))));
+      recipients.append(toRow);
+      if (chatCc.length) {
+        const ccRow = el('div', {class: 'tc-rcpt-row', 'data-rcpt': 'cc'}, el('span', {class: 'tc-rcpt-label'}, 'Cc'),
+          ...chatCc.map(n => el('span', {class: 'tc-chip tc-chip-cc', 'data-member': n}, teamDisplayName(n) + ' (reads only)')));
+        recipients.append(ccRow);
+      }
+      const parts = ['You', ...chatTo.map(n => teamDisplayName(n) + ' (To)')];
+      if (chatCc.length) parts.push(...chatCc.map(n => teamDisplayName(n) + ' (Cc — reads only)'));
+      const newBtn = el('button', {type: 'button', class: 'tc-rcpt-action', id: 'today-chat-new-room'}, 'New room');
+      newBtn.onclick = () => enterCompose(true);
+      const readers = el('div', {class: 'tc-rcpt-readers', id: 'today-chat-readers'}, el('span', {}, 'Readers: ' + parts.join(', ')), newBtn);
+      recipients.append(readers);
+    }
+  }
+
+  function drawRoom() {
+    if (!canUseLocalRooms()) return;
+    ccToggle.hidden = teamMembers().length < 2;
+    terminal.hidden = true;
+    phoneHint.hidden = true;
+    launch.hidden = true;
+    availability.hidden = true;
+    showBadge(null);
+    renderRecipientsBar();
+    renderHistoryBar(0);
+
+    if (roomMode === 'compose') {
+      const toNames = composeTo.map(teamDisplayName);
+      agent.replaceChildren(el('span', {class: 'tc-dot live', title: 'new room', 'aria-label': 'new room'}),
+        el('span', {class: 'tc-label'}, el('strong', {id: 'today-chat-title'}, roomTopic(composeTo)), ' ',
+          el('small', {class: 'tc-state'}, 'new room')));
+      form.hidden = false;
+      send.textContent = 'Send';
+      send.disabled = composeTo.length === 0;
+      input.placeholder = toNames.length ? 'Message ' + toNames.join(', ') : 'Choose a recipient in To';
+      const freshNotice = el('div', {class: 'tc-room-notice', id: 'today-chat-fresh-notice', role: 'note'},
+        'New local room. Agents start fresh here and do not know your private 1:1 chats.');
+      list.replaceChildren(freshNotice);
+      rendered = 'compose';
+      return;
+    }
+
+    if (roomMode === 'room' && activeRoom) {
+      const chatTo = uniqueNames(activeRoom.chat_to || []);
+      const title = activeRoom.topic || roomTopic(chatTo);
+      const closed = activeRoom.status === 'closed';
+      agent.replaceChildren(el('span', {class: 'tc-dot' + (closed ? '' : ' live'), title: closed ? 'closed' : 'room', 'aria-label': closed ? 'closed' : 'room'}),
+        el('span', {class: 'tc-label'}, el('strong', {id: 'today-chat-title'}, title), ' ',
+          el('small', {class: 'tc-state'}, closed ? 'closed' : 'room')));
+      form.hidden = closed;
+      send.textContent = 'Send';
+      send.disabled = closed;
+      input.placeholder = chatTo.length ? 'Message ' + chatTo.map(teamDisplayName).join(', ') : 'Message room';
+
+      const visibleEvents = roomEvents.filter(ev => {
+        if (!ev) return false;
+        if (ev.kind === 'turn' || ev.kind === 'agent-mail') {
+          if (isCcOnly(activeRoom, ev.speaker)) return false;
+        }
+        return true;
+      });
+      const hash = JSON.stringify(['room', activeRoom.id, activeRoom.status, chatTo, activeRoom.chat_cc || [], visibleEvents]);
+      if (rendered === hash) return;
+      const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
+      rendered = hash;
+      list.replaceChildren();
+      if (!visibleEvents.length) {
+        list.append(el('div', {class: 'tc-room-notice', id: 'today-chat-fresh-notice', role: 'note'},
+          'New local room. Agents start fresh here and do not know your private 1:1 chats.'));
+      }
+      let lastDay = '';
+      const seenTimes = new Map();
+      for (const ev of visibleEvents) {
+        const isNote = ev.kind === 'note';
+        const failedEmptyTurn = (ev.kind === 'turn' || ev.kind === 'agent-mail') &&
+          ['stopped', 'error', 'timeout'].includes(ev.status) && !String(ev.text || '').trim();
+        if (isNote || failedEmptyTurn) {
+          const noteText = isNote ? String(ev.text || '').trim() : (teamDisplayName(ev.speaker) + ' did not answer (' + ev.status + ').');
+          if (!noteText) continue;
+          const noteEl = el('div', {class: 'tc-room-note', role: 'status'});
+          appendSafeText(noteEl, noteText);
+          list.append(noteEl);
+          continue;
+        }
+        const own = ev.kind === 'human' || ev.role === 'owner' ||
+          (ev.kind === 'message' && activeRoom.human && ev.speaker === activeRoom.human);
+        const box = el('div', {class: 'tc-msg' + (own ? ' tc-owner' : '')});
+        if (!own && ev.speaker) {
+          box.append(el('div', {class: 'tc-speaker'}, teamDisplayName(ev.speaker)));
+        }
+        (own ? appendSafeText : appendAnswer)(box, ev.text || '');
+        if (own) {
+          const rawTo = [ev.to, ...(Array.isArray(ev.also_to) ? ev.also_to : [])].filter(Boolean);
+          const addressees = uniqueNames(rawTo.length ? rawTo : chatTo).filter(n => !isCcOnly(activeRoom, n));
+          if (addressees.length) {
+            box.append(el('div', {class: 'tc-who tc-to-line'}, 'To ' + addressees.map(teamDisplayName).join(', ')));
+          }
+        } else if (['stopped', 'error', 'timeout'].includes(ev.status)) {
+          box.append(el('div', {class: 'tc-who'}, 'Did not answer (' + ev.status + ')'));
+        }
+        const date = postedAt(ev);
+        if (date) {
+          if (date.toDateString() !== lastDay) list.append(el('div', {class: 'tc-day'}, dayName(date)));
+          lastDay = date.toDateString();
+          const posted = (own ? 'owner' : ev.speaker || 'agent') + ' ' + ev.ts;
+          const nth = (seenTimes.get(posted) || 0) + 1;
+          seenTimes.set(posted, nth);
+          box.append(timeButton(posted + ' ' + nth, date));
+        }
+        list.append(box);
+      }
+      if (bottom) list.scrollTop = list.scrollHeight;
+    }
+  }
+
+  ccToggle.onclick = () => {
+    if (!canUseLocalRooms() || agent.disabled) return;
+    if (roomMode === 'compose') exitComposeToDirect();
+    else enterCompose(roomMode === 'room');
+  };
+
+  async function postToRoom(roomID, text) {
+    if (send.disabled || agent.disabled) return;
+    send.disabled = agent.disabled = true;
+    notice.replaceChildren();
+    try {
+      const res = await fetch('/meet/api/rooms/' + encodeURIComponent(roomID) + '/post', {
+        method: 'POST',
+        cache: 'no-store',
+        credentials: 'same-origin',
+        redirect: 'error',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({text})
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const retry = button('retry', 'Try again');
+        retry.onclick = () => postToRoom(roomID, text);
+        status(body.error || 'Could not send message.', retry);
+        return;
+      }
+      if (input.value === text) input.value = '';
+      drafts.write(input.value);
+      if (body && (body.text || body.kind)) {
+        body._fromPost = true;
+        appendRoomEvent(body);
+      }
+      drawRoom();
+    } catch {
+      const retry = button('retry', 'Try again');
+      retry.onclick = () => postToRoom(roomID, text);
+      status('Could not send message.', retry);
+    } finally {
+      send.disabled = agent.disabled = false;
+    }
+  }
+
+  async function createAndSendRoom(text) {
+    if (send.disabled || agent.disabled) return;
+    const chatTo = uniqueNames(composeTo.map(canonMemberName));
+    const toSet = new Set(chatTo.map(n => n.toLowerCase()));
+    const chatCc = uniqueNames(composeCc.map(canonMemberName)).filter(n => !toSet.has(n.toLowerCase()));
+    if (!chatTo.length) {
+      status('Choose at least one team member in To.');
+      return;
+    }
+    send.disabled = agent.disabled = true;
+    notice.replaceChildren();
+    try {
+      const res = await fetch('/meet/api/rooms', {
+        method: 'POST',
+        cache: 'no-store',
+        credentials: 'same-origin',
+        redirect: 'error',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          topic: roomTopic(chatTo),
+          chat_to: chatTo,
+          chat_cc: chatCc
+        })
+      });
+      const st = await res.json().catch(() => ({}));
+      if (!res.ok || !st?.id) {
+        status(st.error || 'Could not create room.');
+        return;
+      }
+      drafts.set(composeDraftKey(), '');
+      const normalized = {
+        ...st,
+        chat_to: Array.isArray(st.chat_to) && st.chat_to.length ? st.chat_to : chatTo,
+        chat_cc: Array.isArray(st.chat_cc) ? st.chat_cc : chatCc
+      };
+      openRooms = [normalized, ...openRooms.filter(r => r.id !== normalized.id)];
+      roomMode = 'room';
+      activeRoom = normalized;
+      roomEvents = [];
+      rendered = '';
+      try { sessionStorage.setItem(roomStorageKey(), normalized.id); } catch {}
+      ccToggle.setAttribute('aria-expanded', 'false');
+      connectRoomSocket(normalized.id);
+      if (people.hidden) renderAgents();
+      drawRoom();
+      send.disabled = agent.disabled = false;
+      await postToRoom(normalized.id, text);
+    } catch {
+      status('Could not create room.');
+      send.disabled = agent.disabled = false;
+    }
+  }
 
   function remember(req) {
     pending = req;
@@ -1212,6 +1808,10 @@
       openWanted();
       if (active) return;
     }
+    if (roomMode === 'room' || isGroupCompose()) {
+      drawRoom();
+      return;
+    }
     if (view.phone && !current()) {
       if (agents.length) return choose(drafts.agent() || agents[0], false);
       active = null;
@@ -1269,7 +1869,27 @@
   }
   function choose(a, focus = true) {
     if (!a || agent.disabled) return;
-    if (active) drafts.set(key(), input.value);
+    const leavingRoom = roomMode === 'room' || isGroupCompose();
+    if (leavingRoom) {
+      saveCurrentDraft();
+      closeRoomSocket();
+      roomMode = '';
+      activeRoom = null;
+      roomEvents = [];
+      composeTo = [];
+      composeCc = [];
+      recipients.hidden = true;
+      ccToggle.setAttribute('aria-expanded', 'false');
+      try { sessionStorage.removeItem(roomStorageKey()); } catch {}
+    } else if (roomMode === 'compose') {
+      roomMode = '';
+      composeTo = [];
+      composeCc = [];
+      recipients.hidden = true;
+      ccToggle.setAttribute('aria-expanded', 'false');
+    } else if (active) {
+      drafts.set(key(), input.value);
+    }
     ended = null;
     if (a.id !== active) {
       replying.onclick();
@@ -1291,7 +1911,7 @@
     closeMenus();
     launch.hidden = true;
     notice.replaceChildren();
-    if (focus || !input.value) input.value = drafts.get(key()) ?? (a.seats.includes(pending?.seat) ? pending
+    if (leavingRoom || focus || !input.value) input.value = drafts.get(key()) ?? (a.seats.includes(pending?.seat) ? pending
       .text : '');
     send.disabled = false;
     if (a.busy || a.stopped) {
@@ -1451,13 +2071,21 @@
   });
 
   function draw() {
+    if (roomMode === 'room' || isGroupCompose()) return drawRoom();
     const a = current();
     if (!a) return;
+    ccToggle.hidden = !(canUseLocalRooms() && teamMembers().length >= 2);
+    ccToggle.setAttribute('aria-expanded', String(roomMode === 'compose'));
+    renderRecipientsBar();
     terminalButton(a);
     form.hidden = !!a.one_shot || !!a.busy || !!ended || !!a.stopped;
     if (ended || a.stopped) {
       send.disabled = true;
       notice.replaceChildren();
+    } else if (roomMode === 'compose' && !composeTo.length) {
+      send.disabled = true;
+    } else if (roomMode === 'compose' && composeTo.length === 1 && !a.busy && !a.stopped && !ended) {
+      send.disabled = false;
     }
     assistantAction();
     const task = (a.task || '').trim().replace(/[.]+$/, '');
@@ -1480,12 +2108,23 @@
     agent.querySelector('strong').id = 'today-chat-title';
     send.textContent = a.seat && fresh !== a.id ? 'Send' : 'Start and send';
     input.placeholder = 'Message ' + a.nick;
-    const messages = historyFor(a);
-    const {sent, minutes, late, overdue} = awaited(a, messages);
+    const allMessages = historyFor(a);
+    const cutoff = Date.now() - DAY_MS;
+    let olderCount = 0;
+    const messages = allMessages.filter(m => {
+      const d = postedAt(m);
+      if (d && d.getTime() < cutoff) {
+        olderCount++;
+        return false;
+      }
+      return true;
+    });
+    renderHistoryBar(olderCount);
+    const {sent, minutes, late, overdue} = awaited(a, allMessages);
     const canWatch = overdue && !terminal.hidden && !terminal.disabled && !!a.session_key;
     const recent = preview && preview.key === (a.session_key || a.window) ? preview.lines : '';
     // The day is part of it: "Today" turns into "Yesterday" at midnight.
-    const hash = JSON.stringify([new Date().toDateString(), view.assistant_turn, a.session_key, recent, messages, working(a), !!ended, a.stopped, overdue, late && minutes, canWatch]);
+    const hash = JSON.stringify([new Date().toDateString(), view.assistant_turn, a.session_key, recent, olderCount, messages, working(a), !!ended, a.stopped, overdue, late && minutes, canWatch]);
     if (rendered === hash) return;
     const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
     rendered = hash;
@@ -1564,7 +2203,7 @@
     }, a.nick + ' is working…'));
     else if (!messages.length && !ended && !a.stopped) list.append(el('div', {
       class: 'tc-empty'
-    }, 'Write to ' + a.nick + ' below.'));
+    }, olderCount > 0 ? 'No messages in the last 24 hours.' : 'Write to ' + a.nick + ' below.'));
     if (!account && !view.phone && !ended && !a.stopped && a.seat === 'assistant' && a.session_key && view.assistant_turn) {
       const stop = button('stop', 'Stop');
       const body = JSON.stringify({id: view.assistant_turn, window: a.session_key});
@@ -1642,6 +2281,37 @@
         chain ||= [];
       } else members = background = chain = [];
       if (n !== epoch) return;
+      if (canUseLocalRooms()) {
+        const roomsRes = await fetch('/meet/api/rooms', {cache: 'no-store', credentials: 'same-origin'}).catch(() => null);
+        if (roomsRes?.ok) {
+          const listData = await roomsRes.json().catch(() => null);
+          openRooms = Array.isArray(listData) ? listData.filter(r => r && r.id && r.status !== 'closed' && Array.isArray(r.chat_to) && r.chat_to.length > 0) : [];
+        }
+        if (n !== epoch) return;
+        if (savedRoomID && !wanted && !roomMode) {
+          const targetID = savedRoomID;
+          savedRoomID = '';
+          let found = openRooms.find(r => r.id === targetID);
+          if (!found) {
+            const oneRes = await fetch('/meet/api/rooms/' + encodeURIComponent(targetID), {cache: 'no-store', credentials: 'same-origin'}).catch(() => null);
+            if (oneRes?.ok) {
+              const oneData = await oneRes.json().catch(() => null);
+              found = oneData?.state || (oneData?.id ? oneData : null);
+            } else if (oneRes?.status === 404) {
+              try { sessionStorage.removeItem(roomStorageKey()); } catch {}
+            }
+          }
+          if (n !== epoch) return;
+          if (found?.id && found.status !== 'closed') {
+            openRoom(found, {restore: true});
+            roster();
+            schedule(data.working || agents.some(working));
+            return;
+          }
+        }
+      } else {
+        openRooms = [];
+      }
       roster();
       if (data.needs_assistant && account && current()?.seat === 'assistant') status(
         'Choose an assistant on your computer.');
@@ -1674,7 +2344,7 @@
       row.dataset.agent = a.id;
       if (replies(a) > seen.get(a.id))
         row.append(el('strong', {class:'tc-unread'}, 'Unread'));
-      row.setAttribute('aria-current', String(a.id === active));
+      row.setAttribute('aria-current', String(!roomMode && a.id === active));
       row.onclick = () => {
         const latest = agents.find(item => item.id === a.id);
         if (!latest || latest.session_key !== a.session_key) {
@@ -1685,6 +2355,20 @@
         choose(latest);
       };
       people.append(row);
+    }
+    if (canUseLocalRooms() && openRooms.length) {
+      people.append(el('small', {class: 'tc-room-heading'}, 'Local rooms'));
+      for (const r of openRooms) {
+        const title = r.topic || roomTopic(r.chat_to || []);
+        const summary = 'To: ' + (r.chat_to || []).map(teamDisplayName).join(', ') +
+          (r.chat_cc?.length ? ' · Cc: ' + r.chat_cc.map(teamDisplayName).join(', ') : '');
+        const row = el('button', {type: 'button', class: 'tc-room-row', 'data-room': r.id},
+          el('span', {class: 'tc-dot live', title: 'room', 'aria-label': 'room'}),
+          el('span', {class: 'tc-label'}, el('span', {class: 'tc-room-title'}, title), el('small', {}, summary)));
+        row.setAttribute('aria-current', String(roomMode === 'room' && activeRoom?.id === r.id));
+        row.onclick = () => openRoom(r, {focus: true});
+        people.append(row);
+      }
     }
     const running = agents.filter(a => a.running && (a.session_key || a.seat?.startsWith('session:'))).length;
     if (agents.length) people.append(el('small', {class:'tc-count'},
@@ -1945,9 +2629,29 @@
   };
   form.onsubmit = e => {
     e.preventDefault();
-    const a = current(),
-      text = input.value;
-    if (a?.one_shot || a?.stopped || ended || !text.trim() || send.disabled || agent.disabled) return;
+    const text = input.value;
+    if (!text.trim() || send.disabled || agent.disabled) return;
+    if (roomMode === 'room' && activeRoom?.id) {
+      if (activeRoom.status === 'closed') return;
+      return postToRoom(activeRoom.id, text);
+    }
+    if (roomMode === 'compose') {
+      if (!composeTo.length) {
+        status('Choose at least one team member in To.');
+        return;
+      }
+      if (isGroupCompose()) return createAndSendRoom(text);
+      const single = findAgentByMember(composeTo[0]);
+      roomMode = '';
+      composeTo = [];
+      composeCc = [];
+      recipients.hidden = true;
+      ccToggle.setAttribute('aria-expanded', 'false');
+      if (single && single.id !== active) active = single.id;
+      draw();
+    }
+    const a = current();
+    if (a?.one_shot || a?.stopped || ended) return;
     if (!a) {
       if (view.phone) return;
       if (view.needs_assistant) return agent.click();
