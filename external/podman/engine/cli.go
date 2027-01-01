@@ -125,7 +125,7 @@ func buildManagedExec(ctx context.Context, bin, socket string, args []string) *e
 	cmd.Stderr = os.Stderr
 	env := os.Environ()
 	if socket != "" {
-		env = append(env, "CONTAINER_HOST=unix://"+socket)
+		env = setEnv(env, "CONTAINER_HOST", "unix://"+socket)
 	}
 	if dir := filepath.Dir(bin); dir != "." && dir != "" {
 		env = prependPath(env, dir)
@@ -134,13 +134,13 @@ func buildManagedExec(ctx context.Context, bin, socket string, args []string) *e
 		if helperDir := filepath.Clean(filepath.Join(filepath.Dir(bin), "..", "lib", "podman")); isDir(helperDir) && !systemPodman() {
 			if nftDir, err := nfthelper.Ensure(); err == nil {
 				env = prependPath(env, nftDir)
-				env = append(env, nfthelper.EnvName+"=1")
+				env = setEnv(env, nfthelper.EnvName, "1")
 			}
 			if os.Getenv("CONTAINERS_CONF_OVERRIDE") == "" {
 				// Own store only together with file locks: see pkg/podstore.
 				storeArgs, content := podstore.Apply(args, helperConfContent(filepath.Dir(bin), helperDir))
 				if conf, err := writeHelperConf(content); err == nil {
-					env = append(env, "CONTAINERS_CONF_OVERRIDE="+conf)
+					env = setEnv(env, "CONTAINERS_CONF_OVERRIDE", conf)
 					cmd.Args = append([]string{bin}, storeArgs...)
 				}
 			}
@@ -259,6 +259,16 @@ func safePathPodman() (string, error) {
 		}
 	}
 	return bin, nil
+}
+
+func setEnv(env []string, key, val string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, e := range env {
+		if k, _, ok := strings.Cut(e, "="); !ok || !strings.EqualFold(k, key) {
+			out = append(out, e)
+		}
+	}
+	return append(out, key+"="+val)
 }
 
 func prependPath(env []string, dir string) []string {
