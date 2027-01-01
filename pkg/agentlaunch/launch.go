@@ -97,6 +97,82 @@ type Options struct {
 	// Unsafe is the resolved tool's declared kill-switch spelling (catalog
 	// cli.launch.unsafe). Zero means "not declared": the core tables apply.
 	Unsafe fleet.ToolUnsafe
+
+	// DisableConnectors applies the tool's own account-connector off switch
+	// (codex --disable apps; claude ENABLE_CLAUDEAI_MCP_SERVERS=false) for an
+	// unattended one-shot launched by an agent.
+	DisableConnectors bool
+}
+
+// ConnectorOffSpec names the CLI flags and environment variables that keep a
+// tool's person/account connectors off during an unattended one-shot.
+type ConnectorOffSpec struct {
+	Args []string
+	Env  []string
+}
+
+// connectorOffSpecs is the single table of per-tool account-connector switches.
+// Tools with no account-hosted connectors (agy, opencode, muse) have no entry.
+var connectorOffSpecs = map[string]ConnectorOffSpec{
+	"codex":  {Args: []string{"--disable", "apps"}},
+	"claude": {Env: []string{"ENABLE_CLAUDEAI_MCP_SERVERS=false"}},
+}
+
+// ConnectorOff returns the tool's account-connector off switch, if it has one.
+func ConnectorOff(tool string) (ConnectorOffSpec, bool) {
+	spec, ok := connectorOffSpecs[tool]
+	return spec, ok
+}
+
+// ApplyConnectorOffArgs inserts the tool's connector-off flags into args
+// without duplicating them.
+func ApplyConnectorOffArgs(tool string, args []string) []string {
+	spec, ok := connectorOffSpecs[tool]
+	if !ok || len(spec.Args) == 0 {
+		return args
+	}
+	if tool == "codex" && (ContainsArgSequence(args, []string{"--disable", "apps"}) || containsArg(args, "--disable=apps")) {
+		return args
+	}
+	out := slices.Clone(args)
+	if len(out) > 0 && out[0] == "exec" {
+		return slices.Insert(out, 1, spec.Args...)
+	}
+	if i := slices.Index(out, "--"); i >= 0 {
+		return slices.Insert(out, i, spec.Args...)
+	}
+	return append(slices.Clone(spec.Args), out...)
+}
+
+// ApplyConnectorOffEnv sets the tool's connector-off environment variables in
+// env, replacing any inherited entry for the same variable name.
+func ApplyConnectorOffEnv(tool string, env []string) []string {
+	spec, ok := connectorOffSpecs[tool]
+	if !ok || len(spec.Env) == 0 {
+		return env
+	}
+	out := slices.Clone(env)
+	for _, kv := range spec.Env {
+		key, _, ok := strings.Cut(kv, "=")
+		if !ok || key == "" {
+			continue
+		}
+		out = slices.DeleteFunc(out, func(pair string) bool {
+			return strings.HasPrefix(pair, key+"=")
+		})
+		out = append(out, kv)
+	}
+	return out
+}
+
+// ApplyConnectorOff applies both the CLI flags and environment variables that
+// keep account connectors off for l's tool.
+func ApplyConnectorOff(l *Launch) {
+	if l == nil {
+		return
+	}
+	l.Args = ApplyConnectorOffArgs(l.ToolName, l.Args)
+	l.Env = ApplyConnectorOffEnv(l.ToolName, l.Env)
 }
 
 // containerized returns the request's containment probe result, falling back
@@ -583,6 +659,9 @@ func ResolveWithCatalog(name string, opt Options, newCatalog CatalogFunc) (Launc
 				lnch.WorkspacePreflight = append([]string{preflight[0]}, preflightArgs...)
 			}
 			lnch.TakesPrompt = !opt.Steer || tool.SteerTakesPrompt()
+			if opt.DisableConnectors && !opt.Steer && !opt.ACP {
+				ApplyConnectorOff(&lnch)
+			}
 			return lnch, applySetup(&lnch, tool, vars)
 		}
 		if opt.Steer {
@@ -647,6 +726,9 @@ func ResolveWithCatalog(name string, opt Options, newCatalog CatalogFunc) (Launc
 	}
 	lnch.Args = out
 	lnch.TakesPrompt = true // a headless one-shot always takes its prompt on the command line
+	if opt.DisableConnectors && !opt.Steer && !opt.ACP {
+		ApplyConnectorOff(&lnch)
+	}
 	return lnch, nil
 }
 

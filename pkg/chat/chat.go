@@ -25,6 +25,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentlaunch"
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/binmgr"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/capability"
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/fleet"
@@ -202,6 +203,15 @@ type Options struct {
 	// the owning tool, even when Agent names an override nick resolving to a
 	// different tool. Empty falls back to the resolved launch's tool.
 	ExecTool string
+
+	// ConnectorService names a declared connector service (email, drive) whose
+	// vendor account connector must stay enabled for this one-shot.
+	ConnectorService string
+	// Connectors requests named vendor connectors (e.g. --connectors email,drive)
+	// on a one-shot that would otherwise start with account connectors off.
+	Connectors []string
+
+	disableConnectors bool
 }
 
 // Result is the stable envelope returned by Invoke and optionally printed by
@@ -229,6 +239,9 @@ type Result struct {
 	// Usage is the token count the tool itself reported for this turn. It is
 	// omitted when the tool reported none, and is never estimated.
 	Usage *Usage `json:"usage,omitempty"`
+	// Connectors records whether account connectors were off or on (and why)
+	// for this one-shot launch.
+	Connectors string `json:"connectors,omitempty"`
 }
 
 // Usage is a tool-reported token count for one turn.
@@ -312,19 +325,20 @@ func toAgentLaunchOptions(opt Options) agentlaunch.Options {
 		workspace = opt.Cwd
 	}
 	return agentlaunch.Options{
-		Sandbox:       opt.Sandbox,
-		Workspace:     workspace,
-		WritableRoots: append([]string(nil), opt.WritableRoots...),
-		ReadOnly:      opt.ReadOnly,
-		Shaping:       opt.shaping,
-		Attended:      opt.Attended,
-		AllowUnsafe:   opt.AllowUnsafe,
-		DenyUnsafe:    opt.DenyUnsafe,
-		DryRun:        opt.DryRun,
-		Steer:         opt.Steer,
-		Fork:          opt.Fork,
-		Session:       opt.Session,
-		ACP:           opt.ACP,
+		Sandbox:           opt.Sandbox,
+		Workspace:         workspace,
+		WritableRoots:     append([]string(nil), opt.WritableRoots...),
+		ReadOnly:          opt.ReadOnly,
+		Shaping:           opt.shaping,
+		Attended:          opt.Attended,
+		AllowUnsafe:       opt.AllowUnsafe,
+		DenyUnsafe:        opt.DenyUnsafe,
+		DryRun:            opt.DryRun,
+		Steer:             opt.Steer,
+		Fork:              opt.Fork,
+		Session:           opt.Session,
+		ACP:               opt.ACP,
+		DisableConnectors: opt.disableConnectors,
 		// The request carries chat's containment probe, so no invocation
 		// mutates the shared agentlaunch.Containerized (concurrent one-shots).
 		Containerized: containerized,
@@ -1504,6 +1518,9 @@ func NewChatCmd() *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "chat: %s\n", l)
 				}
 			}
+			if explain && res.Connectors != "" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "chat: %s\n", res.Connectors)
+			}
 			if opt.JSON {
 				b, _ := json.Marshal(res)
 				fmt.Fprintln(cmd.OutOrStdout(), string(b))
@@ -1543,6 +1560,7 @@ func NewChatCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&opt.Timeout, "timeout", 0, "agent timeout, for example 30m")
 	cmd.Flags().StringVar(&opt.Sandbox, "sandbox", "", "agent sandbox override, for example workspace-write or danger-full-access")
 	cmd.Flags().StringArrayVar(&opt.WritableRoots, "writable-root", nil, "explicitly grant an extra writable path to a --sandbox workspace-write launch (repeatable)")
+	cmd.Flags().StringSliceVar(&opt.Connectors, "connectors", nil, "keep named vendor connectors enabled for this one-shot (e.g. email,drive)")
 	cmd.Flags().BoolVar(&opt.JSON, "json", false, "print a bashy-chat-v1 JSON result envelope")
 	cmd.Flags().BoolVar(&opt.Full, "full", false, "return the complete canonical output, skipping reduction (redaction still applies)")
 	cmd.Flags().StringVar(&view, "view", "", `output view; "canonical" is the same as --full`)
@@ -1594,7 +1612,10 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 		return Result{SchemaVersion: schemaVersion, Agent: opt.Agent, Role: opt.Role, ExitCode: 2}, err
 	}
 	defaultWorkdir(name, &opt)
+	launcher, launcherErr := quotaLauncher()
+	connectorPolicy := resolveOneShotConnectors(ctx, opt, launcher, launcherErr)
 	ropt := opt
+	ropt.disableConnectors = connectorPolicy.disable
 	if g := delegation(ctx); g != nil {
 		ropt.shaping = g.genie
 	}
@@ -1625,7 +1646,9 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 	}
 	if !opt.DryRun {
 		var d llmbudget.Decision
-		lnch, d, err = governLaunch(ctx, name, lnch, prompt, opt)
+		gopt := opt
+		gopt.disableConnectors = connectorPolicy.disable
+		lnch, d, err = governLaunch(ctx, name, lnch, prompt, gopt)
 		if err != nil {
 			if delegation(ctx) != nil {
 				err = delegateBudgetFailure(err)
@@ -1691,6 +1714,10 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 			return Result{SchemaVersion: schemaVersion, Agent: lnch.Tool, Nick: name, Role: opt.Role, ExitCode: 2}, err
 		}
 		lnch.Tool, lnch.SetupWrapped, lnch.Env, lnch.ManagedTool = bin, "", menv, mtool
+		if connectorPolicy.disable {
+			args = agentlaunch.ApplyConnectorOffArgs(tool, args)
+			lnch.Env = agentlaunch.ApplyConnectorOffEnv(tool, lnch.Env)
+		}
 	}
 	// A caller asking to observe a turn live needs the tool's declared event
 	// stream, not a pipe around a CLI that buffers prose until exit. The fleet
@@ -1731,6 +1758,7 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 		Cwd:           cwd,
 		Args:          args,
 		DryRun:        opt.DryRun,
+		Connectors:    connectorPolicy.status,
 	}
 	if lnch.Nick != lnch.ToolName {
 		res.Nick = lnch.Nick
@@ -1769,22 +1797,22 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 	// other. Registration is fail-closed: invisible work defeats workload routing,
 	// so a failed room write prevents the child from starting. A successful card is
 	// removed on the deferred Leave whether the turn returns, errors, or is cancelled.
-	launcher, _ := quotaLauncher()
 	taskCard := room.Card{
 		Member: lnch.Nick, LaunchedBy: launcher.Session, LaunchStart: launcher.Start,
 		Sprint: room.TaskSprint(opt.Task), Todo: room.TaskTodo(opt.Task),
-		ID:        oneShotCardID(lnch),
-		Principal: principalName(),
-		Tool:      lnch.ToolName,
-		Model:     lnch.ModelName,
-		Binding:   lnch.Binding(),
-		Nick:      lnch.Nick,
-		Band:      bindingBand(name),
-		Mode:      "oneshot",
-		Role:      opt.Role,
-		Task:      taskLabel(opt),
-		PID:       os.Getpid(),
-		Cwd:       cwd,
+		ID:         oneShotCardID(lnch),
+		Principal:  principalName(),
+		Tool:       lnch.ToolName,
+		Model:      lnch.ModelName,
+		Binding:    lnch.Binding(),
+		Nick:       lnch.Nick,
+		Band:       bindingBand(name),
+		Mode:       "oneshot",
+		Role:       opt.Role,
+		Connectors: connectorPolicy.status,
+		Task:       taskLabel(opt),
+		PID:        os.Getpid(),
+		Cwd:        cwd,
 	}
 	if capture, err := newTaskCapture(); err == nil {
 		defer capture.close()
@@ -1896,6 +1924,51 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 		}
 	}
 	return res, err
+}
+
+type oneShotConnectorPolicy struct {
+	disable bool
+	status  string
+}
+
+func cleanConnectorNames(names []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, raw := range names {
+		for _, part := range strings.Split(raw, ",") {
+			name := strings.TrimSpace(part)
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func resolveOneShotConnectors(ctx context.Context, opt Options, launcher bus.ProvenCaller, launcherErr error) oneShotConnectorPolicy {
+	if svc := strings.TrimSpace(opt.ConnectorService); svc != "" {
+		return oneShotConnectorPolicy{
+			disable: false,
+			status:  "connectors on because of " + svc,
+		}
+	}
+	if req := cleanConnectorNames(opt.Connectors); len(req) > 0 {
+		return oneShotConnectorPolicy{
+			disable: false,
+			status:  "connectors on because of " + strings.Join(req, ","),
+		}
+	}
+	agentStarted := launcherErr != nil || !launcher.Person || delegation(ctx) != nil ||
+		opt.AllowUnsafe || strings.TrimSpace(os.Getenv("BASHY_UNATTENDED_AGENT")) != ""
+	if agentStarted {
+		return oneShotConnectorPolicy{
+			disable: true,
+			status:  "connectors off",
+		}
+	}
+	return oneShotConnectorPolicy{}
 }
 
 // oneShotSeq disambiguates concurrent one-shot task cards launched from THIS

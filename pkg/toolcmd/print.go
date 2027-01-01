@@ -250,7 +250,8 @@ func runPrint(ctx context.Context, tool fleet.Tool, cmd fleet.ToolCommand, args 
 		DryRun:      opts.DryRun,
 		// A non-nil Stream asks chat for the tool's declared events_stdout
 		// argv, which is what makes the verdict structured.
-		Stream: io.Discard,
+		Stream:           io.Discard,
+		ConnectorService: connectorServiceName(cmd, plan.ExecArgv),
 	}
 	if opts.Stdout != nil {
 		copt.Stream = opts.Stdout
@@ -324,6 +325,22 @@ func runPrint(ctx context.Context, tool fleet.Tool, cmd fleet.ToolCommand, args 
 		return finish(OutcomeUnavailable, connectorMissing(allowed))
 	}
 	return finish(OutcomeSuccess, nil)
+}
+
+// connectorServiceName returns the declared connector service ("email", "drive",
+// or the command's name when it allows mcp__ connector tools) that must keep
+// its vendor connector enabled.
+func connectorServiceName(cmd fleet.ToolCommand, execArgv []string) string {
+	for _, candidate := range []string{cmd.Name, cmd.Capability} {
+		head, _, _ := strings.Cut(strings.TrimSpace(candidate), ".")
+		if head == "email" || head == "drive" {
+			return head
+		}
+	}
+	if len(connectorTools(execArgv)) > 0 {
+		return cmd.Name
+	}
+	return ""
 }
 
 // cleanupTemp removes a runner-created workdir unless it holds artifacts

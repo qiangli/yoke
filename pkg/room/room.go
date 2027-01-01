@@ -59,6 +59,7 @@ type Card struct {
 	Band            int       `json:"band,omitempty"`
 	Mode            string    `json:"mode,omitempty"` // interactive | weave | foreman | meet | oneshot
 	Role            string    `json:"role,omitempty"` // role alias a launch was routed under (conductor, reviewer, …), when given
+	Connectors      string    `json:"connectors,omitempty"`
 	Sprint          int64     `json:"sprint,omitempty"`
 	Todo            string    `json:"todo,omitempty"`
 	AssignmentStart time.Time `json:"assignment_start,omitzero"`
@@ -470,7 +471,15 @@ func Join(c Card) error {
 	if revision {
 		return nil
 	}
-	return Emit(Event{Type: EventJoin, Actor: c.Principal, Target: c.ID, Body: c.Binding})
+	body := c.Binding
+	if c.Connectors != "" {
+		if body != "" {
+			body += " — " + c.Connectors
+		} else {
+			body = c.Connectors
+		}
+	}
+	return Emit(Event{Type: EventJoin, Actor: c.Principal, Target: c.ID, Body: body})
 }
 
 // writeCardFile persists a card ATOMICALLY. Shared by Join and ClaimSession so
