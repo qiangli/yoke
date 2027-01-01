@@ -142,6 +142,8 @@
   .tc-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);background:var(--card);font-size:13px;max-width:100%}
   .tc-chip.tc-chip-cc{opacity:.85;border-style:dashed}
   #today-chat-card .tc-chip button{padding:0 3px;border-radius:50%;font-size:13px;line-height:1.2}
+  #today-chat-card .tc-chip button.tc-chip-name{padding:0 2px;border-radius:6px}
+  #today-chat-card .tc-chip button.tc-chip-name:hover{background:transparent;text-decoration:underline;text-underline-offset:2px}
   #today-chat-card .tc-rcpt-select{border:1px solid var(--border);border-radius:8px;padding:3px 6px;font-size:13px;background:var(--card);max-width:100%;min-width:0}
   #today-chat-history{display:flex;flex-wrap:wrap;flex:none;align-items:center;justify-content:space-between;gap:6px;padding:5px 16px;font-size:12px;color:var(--muted-foreground);border-bottom:1px solid color-mix(in srgb,var(--border) 50%,transparent)}
   #today-chat-history a{margin-left:auto;color:var(--primary);text-decoration:none;font-weight:500}
@@ -394,11 +396,15 @@
     document.addEventListener('visibilitychange', () => { if (!document.hidden) pollChatAlert(); });
   }
   // A wait's Open terminal button (dashboard.js) asks for that agent's
-  // terminal here, in place, instead of leaving the chat.
-  function openWaitingTerminal(session) {
-    const a = agents.find(x => x.session_key && x.session_key === session);
+  // terminal here, in place, instead of leaving the chat. A participant
+  // name in an open room goes the same way: the direct chat with that
+  // agent opens with Terminal selected, leaving the room even when that
+  // agent is already the chosen one.
+  function openWaitingTerminal(target) {
+    const a = typeof target === 'string'
+      ? agents.find(x => x.session_key && x.session_key === target) : target;
     if (!a) { status('This terminal is no longer available.'); return; }
-    if (a.id !== active) choose(a, false);
+    if (a.id !== active || roomMode === 'room') choose(a, false);
     if (current() === a && !terminal.hidden && !terminal.disabled) terminal.click();
   }
   document.addEventListener('today-wait-open', e => openWaitingTerminal(e.detail.session));
@@ -1302,6 +1308,27 @@
     if (opts.focus) input.focus({preventScroll: true});
   }
 
+  // A participant name in an open room is a button (A-252): it opens that
+  // agent's existing direct chat with Terminal selected through the same
+  // openWaitingTerminal a wait uses. The Terminal tab's own rules decide:
+  // no screen gives the existing explanation, a seat without watch opens
+  // nothing. The roster keeps its own toggle and each name appears once.
+  function participantChip(name, cc) {
+    const nick = teamDisplayName(name);
+    const open = el('button', {
+      type: 'button',
+      class: 'tc-chip-name',
+      'aria-label': 'Open ' + nick + "'s chat with Terminal"
+    }, nick);
+    open.onclick = () => openWaitingTerminal(findAgentByMember(name));
+    const chip = el('span', {
+      class: 'tc-chip ' + (cc ? 'tc-chip-cc' : 'tc-chip-to'),
+      'data-member': name
+    }, open);
+    if (cc) chip.append(' (reads only)');
+    return chip;
+  }
+
   function renderRecipientsBar() {
     if (!canUseLocalRooms() || !roomMode) {
       recipients.hidden = true;
@@ -1381,11 +1408,11 @@
       recipients.append(toggleBtn);
       if (roomRecipientsOpen) {
         const toRow = el('div', {class: 'tc-rcpt-row', 'data-rcpt': 'to'}, el('span', {class: 'tc-rcpt-label'}, 'To'),
-          ...chatTo.map(n => el('span', {class: 'tc-chip tc-chip-to', 'data-member': n}, teamDisplayName(n))));
+          ...chatTo.map(n => participantChip(n, false)));
         recipients.append(toRow);
         if (chatCc.length) {
           const ccRow = el('div', {class: 'tc-rcpt-row', 'data-rcpt': 'cc'}, el('span', {class: 'tc-rcpt-label'}, 'Cc'),
-            ...chatCc.map(n => el('span', {class: 'tc-chip tc-chip-cc', 'data-member': n}, teamDisplayName(n) + ' (reads only)')));
+            ...chatCc.map(n => participantChip(n, true)));
           recipients.append(ccRow);
         }
       }

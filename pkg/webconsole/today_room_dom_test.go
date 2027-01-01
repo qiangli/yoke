@@ -10,16 +10,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 	"github.com/gorilla/websocket"
+	"github.com/qiangli/yoke/pkg/webconsole/artifact"
 )
 
 type mockRoomState struct {
@@ -56,6 +59,8 @@ type mockRoomPostReq struct {
 type mockChatmailServer struct {
 	mu           sync.Mutex
 	phone        bool
+	canTerminal  bool
+	needTermPerm bool
 	members      []map[string]any
 	seats        []map[string]any
 	dmMessages   []map[string]any
@@ -139,17 +144,21 @@ func (m *mockChatmailServer) wrap(next http.Handler) http.Handler {
 				encode(map[string]any{"ok": true, "id": "dm-1", "status": "sent"})
 				return
 			}
-			m.mu.Lock()
-			resp := map[string]any{
-				"phone":          m.phone,
-				"can_start":      !m.phone,
-				"assistant_name": "Ada",
-				"seats":          m.seats,
-				"messages":       m.dmMessages,
-			}
-			m.mu.Unlock()
-			encode(resp)
-			return
+		m.mu.Lock()
+		resp := map[string]any{
+			"phone":          m.phone,
+			"can_start":      !m.phone,
+			"can_terminal":   m.canTerminal,
+			"assistant_name": "Ada",
+			"seats":          m.seats,
+			"messages":       m.dmMessages,
+		}
+		if m.needTermPerm {
+			resp["terminal_needs_permission"] = true
+		}
+		m.mu.Unlock()
+		encode(resp)
+		return
 		case r.URL.Path == "/meet/api/rooms" && r.Method == http.MethodGet:
 			m.mu.Lock()
 			m.roomListHits++
@@ -1000,4 +1009,288 @@ func TestDOMRoomStoppedToStillGetsOtherReplies(t *testing.T) {
 		chromedp.Poll(`document.querySelector('#today-chat-recipients-toggle')?.getAttribute('aria-expanded')==='false'&&!document.querySelector('#today-chat-recipients [data-rcpt="to"]')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 	)
 	checkRoomBounds("room-390-recollapsed", true)
+}
+
+// A-251: A direct chat with a live terminal keeps the Chat and Terminal
+// switch at desktop and phone widths when the person has permission.
+func TestDirectChatTerminalSwitch(t *testing.T) {
+	srv := newMockChatmailServer()
+	srv.canTerminal = true
+	srv.seats = []map[string]any{
+		{"id": "assistant", "agent_key": "key-ada", "name": "ada", "nick": "Ada", "live": true,
+			"session_key": "ada-launch", "terminal": map[string]any{"watch": true}},
+		{"id": "manager:11", "agent_key": "key-biba", "name": "biba", "nick": "Biba", "live": true,
+			"session_key": "biba-launch", "terminal": map[string]any{"watch": true}},
+	}
+	_, ctx := startRoomDOM(t, srv)
+	// Record which terminal was asked for instead of opening a real wire.
+	useChat(t, ctx, chromedp.Evaluate(
+		`window.__watched='';window.watchAgentTerminal=(viewer,key)=>{window.__watched=key;return{close(){},hide(){}}};true`, nil))
+	pressed := func(chatOn, termOn bool) chromedp.Action {
+		return chromedp.Poll(fmt.Sprintf(
+			`document.querySelector('#today-chat-chat').getAttribute('aria-pressed')===%q&&document.querySelector('#today-chat-terminal').getAttribute('aria-pressed')===%q`,
+			chatOn, termOn), nil, chromedp.WithPollingTimeout(5*time.Second))
+	}
+	viewerOn := `!document.querySelector('#today-chat-card .tc-viewer:not(.tc-idle)').hidden`
+	viewerOff := `document.querySelector('#today-chat-card .tc-viewer:not(.tc-idle)').hidden`
+
+	// Desktop width: Terminal opens the live screen, Chat returns, and the
+	// switch stays in place for another round.
+	useChat(t, ctx,
+		seeChat("Recent Ada hello"),
+		pressed(true, false),
+		clickStill("#today-chat-terminal"),
+		chromedp.Poll(`window.__watched==='ada-launch'&&`+viewerOn, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		pressed(false, true),
+		clickStill("#today-chat-chat"),
+		chromedp.Poll(viewerOff, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		pressed(true, false),
+		chromedp.WaitVisible("#today-chat-input", chromedp.ByQuery),
+		clickStill("#today-chat-terminal"),
+		chromedp.Poll(`window.__watched==='ada-launch'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		pressed(false, true),
+	)
+
+	// Phone width: the same switch, including after choosing the other live
+	// agent of the direct chat.
+	useChat(t, ctx,
+		chromedp.EmulateViewport(390, 844),
+		clickStill("#today-chat-chat"),
+		pressed(true, false),
+		clickStill("#today-chat-terminal"),
+		chromedp.Poll(`window.__watched==='ada-launch'&&`+viewerOn, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		pressed(false, true),
+		clickStill("#today-chat-agent"),
+		clickStill("#today-chat-people .tc-agent[data-agent='key-biba']"),
+		chromedp.Poll(`document.querySelector('#today-chat-title')?.textContent==='Biba'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		pressed(true, false),
+		clickStill("#today-chat-terminal"),
+		chromedp.Poll(`window.__watched==='biba-launch'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		pressed(false, true),
+	)
+}
+
+// A-252: In a group the person can select a participant name to open that
+// agent's existing direct chat with Terminal selected. If no screen is
+// available the existing explanation appears. The same access rules apply,
+// including phone permission and no access through a relay. Only the person
+// types in a terminal. Group turns remain read-only.
+func TestGroupParticipantTerminal(t *testing.T) {
+	srv := newMockChatmailServer()
+	srv.canTerminal = true
+	srv.seats = []map[string]any{
+		{"id": "assistant", "agent_key": "key-ada", "name": "ada", "nick": "Ada", "live": true,
+			"session_key": "ada-launch", "terminal": map[string]any{"watch": true}},
+		{"id": "manager:11", "agent_key": "key-biba", "name": "biba", "nick": "Biba", "live": true,
+			"session_key": "biba-launch", "terminal": map[string]any{"watch": true}},
+		{"id": "member:dora", "agent_key": "key-dora", "name": "dora", "nick": "Dora", "live": true,
+			"session_key": "dora-launch", "terminal": map[string]any{"watch": false, "reason": "No capture is available"}},
+	}
+	_, ctx := startRoomDOM(t, srv)
+	useChat(t, ctx, chromedp.Evaluate(
+		`window.__watched='';window.watchAgentTerminal=(viewer,key)=>{window.__watched=key;return{close(){},hide(){}}};true`, nil))
+
+	// Open a group room: Ada and Biba in To, Cai and Dora in Cc.
+	useChat(t, ctx,
+		seeChat("Recent Ada hello"),
+		clickStill("#today-chat-new-message"),
+		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
+		selectOption("#today-chat-add-to", "biba"),
+		selectOption("#today-chat-add-cc", "cai"),
+		selectOption("#today-chat-add-cc", "dora"),
+		typeChat("Group question"),
+		clickStill("#today-chat-send"),
+		seeChat("Group question"),
+		// Collapsed: one compact line behind its own accessible toggle, no
+		// name buttons yet.
+		chromedp.Poll(`(()=>{
+			const btn=document.querySelector('#today-chat-recipients-toggle');
+			const sum=document.querySelector('#today-chat-recipients .tc-rcpt-summary');
+			const r=btn?.getBoundingClientRect();
+			return !!btn&&btn.getAttribute('aria-expanded')==='false'&&
+				sum?.textContent==='Ada, Biba · Cc Cai, Dora'&&
+				!!r&&r.height>0&&r.height<=40&&
+				!document.querySelector('#today-chat-recipients [data-rcpt]')&&
+				!document.querySelector('#today-chat-recipients .tc-chip-name');
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		// Expanded: each name is one accessible button, the roster toggle stays
+		// a separate control and no name is drawn twice.
+		clickStill("#today-chat-recipients-toggle"),
+		chromedp.Poll(`(()=>{
+			const btn=document.querySelector('#today-chat-recipients-toggle');
+			const toRow=document.querySelector('#today-chat-recipients [data-rcpt="to"]');
+			const ccRow=document.querySelector('#today-chat-recipients [data-rcpt="cc"]');
+			if(!btn||!toRow||!ccRow||btn.getAttribute('aria-expanded')!=='true')return false;
+			const toChips=[...toRow.querySelectorAll('.tc-chip')],ccChips=[...ccRow.querySelectorAll('.tc-chip')];
+			const toBtns=toChips.map(c=>c.querySelector('button.tc-chip-name'));
+			const ccBtns=ccChips.map(c=>c.querySelector('button.tc-chip-name'));
+			return toChips.length===2&&ccChips.length===2&&
+				toBtns.every(b=>b&&b.tagName==='BUTTON'&&b.type==='button')&&
+				ccBtns.every(b=>b&&b.tagName==='BUTTON'&&b.type==='button')&&
+				toChips.every(c=>c.querySelectorAll('button').length===1)&&
+				ccChips.every(c=>c.querySelectorAll('button').length===1)&&
+				toBtns.map(b=>b.textContent.trim()).join(',')==='Ada,Biba'&&
+				ccBtns.map(b=>b.textContent.trim()).join(',')==='Cai,Dora'&&
+				toChips.every((c,i)=>c.textContent.trim()===toBtns[i].textContent.trim())&&
+				ccChips.every((c,i)=>c.textContent.trim()===ccBtns[i].textContent.trim()+' (reads only)')&&
+				toBtns.every((b,i)=>(b.getAttribute('aria-label')||'').includes(toBtns[i].textContent.trim()))&&
+				ccBtns.every((b,i)=>(b.getAttribute('aria-label')||'').includes(ccBtns[i].textContent.trim()))&&
+				!btn.querySelector('.tc-chip-name');
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		// The To name Biba: exactly that agent's direct chat opens with
+		// Terminal selected, leaving the room even though the chat changes.
+		clickStill(`#today-chat-recipients [data-rcpt="to"] .tc-chip[data-member="biba"] button.tc-chip-name`),
+		chromedp.Poll(`(()=>{
+			const chat=document.querySelector('#today-chat-chat'),term=document.querySelector('#today-chat-terminal');
+			return window.__watched==='biba-launch'&&
+				document.querySelector('#today-chat-title')?.textContent==='Biba'&&
+				document.querySelector('#today-chat-input').placeholder==='Message Biba'&&
+				term?.getAttribute('aria-pressed')==='true'&&chat?.getAttribute('aria-pressed')==='false'&&
+				!document.querySelector('#today-chat-card .tc-viewer:not(.tc-idle)').hidden&&
+				document.querySelector('#today-chat-recipients').hidden&&
+				!document.querySelector('#today-chat-recipients [data-rcpt]');
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	// Back to Chat, then the room again: the roster summary stays in the
+	// picker while the participant buttons are in the recipients bar.
+	useChat(t, ctx,
+		clickStill("#today-chat-chat"),
+		chromedp.Poll(`document.querySelector('#today-chat-card .tc-viewer:not(.tc-idle)').hidden`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickStill("#today-chat-agent"),
+		chromedp.Poll(`(()=>{
+			const p=document.querySelector('#today-chat-people');
+			const roomRow=p?.querySelector('.tc-room-row');
+			const count=p?.querySelector('.tc-count');
+			return !!roomRow&&roomRow.textContent.includes('Ada, Biba · Cc Cai, Dora')&&
+				!!count&&count.textContent.includes('running session');
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickStill(".tc-room-row"),
+		chromedp.Poll(`document.querySelector('#today-chat-title')?.textContent==='Conversation'&&document.querySelector('#today-chat-recipients-toggle')?.getAttribute('aria-expanded')==='false'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickStill("#today-chat-recipients-toggle"),
+		// The Cc name Cai: exactly that agent's direct chat, and with no live
+		// screen the existing explanation appears; no watch happens.
+		clickStill(`#today-chat-recipients [data-rcpt="cc"] .tc-chip[data-member="cai"] button.tc-chip-name`),
+		chromedp.Poll(`(()=>{
+			const idle=document.querySelector('#today-chat-card .tc-idle[aria-label="No terminal"]');
+			const viewer=document.querySelector('#today-chat-card .tc-viewer:not(.tc-idle)');
+			return window.__watched==='biba-launch'&&
+				document.querySelector('#today-chat-title')?.textContent==='Cai'&&
+				!!idle&&!idle.hidden&&
+				idle.querySelector('p')?.textContent==='Unavailable. Cai has no running session, so there is no terminal to show.'&&
+				viewer.hidden&&document.querySelector('#today-chat-recipients').hidden;
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	// Dora's Cc name: same access rules. A seat without watch permission
+	// opens its direct chat, keeps the Terminal tab itself disabled and
+	// watches nothing.
+	useChat(t, ctx,
+		clickStill("#today-chat-agent"),
+		clickStill(".tc-room-row"),
+		chromedp.Poll(`document.querySelector('#today-chat-title')?.textContent==='Conversation'&&document.querySelector('#today-chat-recipients-toggle')?.getAttribute('aria-expanded')==='false'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickStill("#today-chat-recipients-toggle"),
+		clickStill(`#today-chat-recipients [data-rcpt="cc"] .tc-chip[data-member="dora"] button.tc-chip-name`),
+		chromedp.Poll(`(()=>{
+			const term=document.querySelector('#today-chat-terminal');
+			return window.__watched==='biba-launch'&&
+				document.querySelector('#today-chat-title')?.textContent==='Dora'&&
+				!!term&&!term.hidden&&term.disabled&&
+				document.body.innerText.includes('No capture is available')&&
+				document.querySelector('#today-chat-card .tc-idle[aria-label="No terminal"]').hidden;
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	// Group turns remain read-only: nothing was posted or typed anywhere and
+	// the room transcript is unchanged.
+	useChat(t, ctx,
+		clickStill("#today-chat-agent"),
+		clickStill(".tc-room-row"),
+		seeChat("Group question"),
+	)
+	srv.mu.Lock()
+	creates, posts, dmPosts := len(srv.roomCreates), len(srv.roomPosts), len(srv.dmPosts)
+	srv.mu.Unlock()
+	if creates != 1 || posts != 1 {
+		t.Fatalf("participant buttons changed the room: %d create(s), %d post(s)", creates, posts)
+	}
+	if dmPosts != 0 {
+		t.Fatalf("participant buttons typed into a direct chat: %d post(s)", dmPosts)
+	}
+
+	// Phone permission boundary: no local rooms on a phone, so no participant
+	// buttons and no Terminal tab; the existing phone hint explains instead.
+	phoneSrv := newMockChatmailServer()
+	phoneSrv.phone = true
+	phoneSrv.needTermPerm = true
+	phoneSrv.seats = srv.seats
+	_, pctx := startRoomDOM(t, phoneSrv)
+	useChat(t, pctx,
+		chromedp.Evaluate(
+			`window.__watched='';window.watchAgentTerminal=(viewer,key)=>{window.__watched=key;return{close(){},hide(){}}};true`, nil),
+		seeChat("Recent Ada hello"),
+		chromedp.Poll(`(()=>{
+			const newBtn=document.querySelector('#today-chat-new-message');
+			const term=document.querySelector('#today-chat-terminal');
+			return (!newBtn||newBtn.hidden)&&
+				!document.querySelector('#today-chat-card .tc-chip-name')&&
+				(!term||term.hidden)&&!window.__watched&&
+				document.body.innerText.includes('Allow Terminal for this phone');
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+	phoneSrv.mu.Lock()
+	hits := phoneSrv.roomListHits
+	phoneSrv.mu.Unlock()
+	if hits != 0 {
+		t.Fatalf("phone view must not fetch /meet/api/rooms, got %d hits", hits)
+	}
+
+	// Relay boundary: on a hosted account view there are no rooms, no
+	// participant names, no Terminal tab, and no /meet/ request.
+	var relayHits atomic.Int32
+	relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		switch r.URL.Path {
+		case "/", "/index.html":
+			_, _ = w.Write([]byte(`<!doctype html><meta charset="utf-8"><div id="today-chat-slot" data-hosted="account"></div><script src="/chat.js"></script>`))
+		case "/chat.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = w.Write([]byte(artifact.TodayChat))
+		case "/api/today/chat/messages":
+			writeJSON(w, 200, map[string]any{
+				"seats": []any{map[string]any{"id": "assistant", "agent_key": "key-ada", "name": "ada", "nick": "Ada",
+					"live": true, "session_key": "ada-launch", "terminal": map[string]any{"watch": true}}},
+				"messages": []any{map[string]any{"role": "assistant", "seat": "assistant", "agent_key": "key-ada",
+					"text": "Relay hello", "ts": time.Now().UTC().Format(time.RFC3339)}},
+			})
+		default:
+			if strings.HasPrefix(r.URL.Path, "/meet/") {
+				relayHits.Add(1)
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(relaySrv.Close)
+	relayTab, closeTab := chromedp.NewContext(ctx)
+	defer closeTab()
+	if err := chromedp.Run(relayTab,
+		chromedp.Navigate(relaySrv.URL+"/"),
+		chromedp.WaitVisible("#today-chat-card", chromedp.ByQuery),
+	); err != nil {
+		t.Fatal(err)
+	}
+	useChat(t, relayTab,
+		seeChat("Relay hello"),
+		chromedp.Poll(`(()=>{
+			const newBtn=document.querySelector('#today-chat-new-message');
+			const term=document.querySelector('#today-chat-terminal');
+			return (!newBtn||newBtn.hidden)&&
+				!document.querySelector('#today-chat-card .tc-chip-name')&&
+				!document.querySelector('#today-chat-recipients [data-rcpt]')&&
+				(!term||term.hidden);
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+	if relayHits.Load() != 0 {
+		t.Fatalf("relay view reached /meet/: %d request(s)", relayHits.Load())
+	}
 }
