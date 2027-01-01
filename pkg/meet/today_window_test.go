@@ -359,7 +359,7 @@ func TestTodayAgentsAreToldAPersonReads(t *testing.T) {
 		want []string
 	}{
 		"mail":      {todayMailCommands("test", false), []string{"A person reads it", "plain words"}},
-		"assistant": {assistantBrief, []string{"Never claim owner authority", "plain words", "Do not guess", "bashy kb search", "bashy mb send", "bashy form add", "bashy ui --surface=web", "bashy ask, never in this chat"}},
+		"assistant": {assistantBrief, []string{"Never claim owner authority", "bashy sprint start N --owner", "bashy sprint stop N --override --reason", "plain words", "Do not guess", "bashy kb search", "bashy mb send", "bashy form add", "bashy ui --surface=web", "bashy ask, never in this chat"}},
 	} {
 		for _, want := range c.want {
 			if !strings.Contains(c.text, want) {
