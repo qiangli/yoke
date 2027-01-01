@@ -282,6 +282,34 @@ func TestDatabaseChangeMarkedBeforeApprovalAndNamesTool(t *testing.T) {
 	if verified.Verdict == nil || !strings.Contains(verified.Verdict.Detail, "supabase db push") {
 		t.Fatalf("verified verdict detail does not name project tool: %+v", verified.Verdict)
 	}
+
+	// Even when no recognized migration is flagged (e.g. a non-standard folder),
+	// the detection limitation is still shown to the person deciding.
+	wsOther := t.TempDir()
+	copyDir(t, svc.App.SourceDir, wsOther)
+	if err := os.MkdirAll(filepath.Join(wsOther, "db", "custom"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsOther, "db", "custom", "001.sql"), []byte("create table custom(id int);\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nonFlagged, err := svc.Import(ctx, owner, Wish{Request: "Add custom SQL"}, wsOther)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nonFlagged.DatabaseChange != nil {
+		t.Fatalf("unexpected DatabaseChange for non-standard path: %+v", nonFlagged.DatabaseChange)
+	}
+	if !strings.Contains(nonFlagged.DatabaseScope, "it can miss others") {
+		t.Fatalf("missing detection limitation on non-flagged candidate: %q", nonFlagged.DatabaseScope)
+	}
+	verifiedOther, err := svc.Verify(ctx, owner, nonFlagged.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verifiedOther.Verdict == nil || !strings.Contains(verifiedOther.Verdict.Detail, "it can miss others") {
+		t.Fatalf("verified non-flagged verdict detail missing detection limitation: %+v", verifiedOther.Verdict)
+	}
 }
 
 func TestDatabaseChangeRequiresAcceptancePerChange(t *testing.T) {
@@ -384,5 +412,60 @@ func TestDatabaseChangeRequiresAcceptancePerChange(t *testing.T) {
 	}
 	if _, err := svc.Approve(ctx, owner, cEdit.ID); !errors.Is(err, ErrApprovedMigrationEdited) {
 		t.Fatalf("Approve edited migration err = %v, want ErrApprovedMigrationEdited", err)
+	}
+
+	// Updating mutable prisma/schema.prisma alongside a new prisma migration passes Verify,
+	// requires acceptance, and approves once accepted.
+	wsPrisma := t.TempDir()
+	copyDir(t, svc.App.SourceDir, wsPrisma)
+	if err := os.MkdirAll(filepath.Join(wsPrisma, "supabase", "migrations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsPrisma, "supabase", "migrations", "002_posts.sql"), []byte("create table posts (id int);\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wsPrisma, "prisma", "migrations", "20270102_tags"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsPrisma, "prisma", "migrations", "20270102_tags", "migration.sql"), []byte("create table tags (id int);\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsPrisma, "prisma", "schema.prisma"), []byte("model Tag { id Int @id }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cPrisma1, err := svc.Import(ctx, owner, Wish{Request: "Initial prisma schema"}, wsPrisma)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AcceptDatabaseChange(ctx, owner, cPrisma1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Approve(ctx, owner, cPrisma1.ID); err != nil {
+		t.Fatalf("approve initial prisma schema: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(wsPrisma, "prisma", "migrations", "20270103_labels"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsPrisma, "prisma", "migrations", "20270103_labels", "migration.sql"), []byte("create table labels (id int);\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsPrisma, "prisma", "schema.prisma"), []byte("model Tag { id Int @id }\nmodel Label { id Int @id }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cPrisma2, err := svc.Import(ctx, owner, Wish{Request: "Update schema.prisma with new migration"}, wsPrisma)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Verify(ctx, owner, cPrisma2.ID); err != nil {
+		t.Fatalf("Verify new migration + updated schema.prisma failed: %v", err)
+	}
+	if _, err := svc.Approve(ctx, owner, cPrisma2.ID); !errors.Is(err, ErrDatabaseAcceptanceRequired) {
+		t.Fatalf("Approve before accept-db for schema.prisma err = %v", err)
+	}
+	if _, err := svc.AcceptDatabaseChange(ctx, owner, cPrisma2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.Approve(ctx, owner, cPrisma2.ID); err != nil || got.Status != Approved {
+		t.Fatalf("Approve after accept-db for schema.prisma = %+v, err=%v", got, err)
 	}
 }

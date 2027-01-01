@@ -343,11 +343,15 @@ func (s Service) autoDecide(ctx context.Context, c Candidate, justVerified bool)
 	if err != nil {
 		return out, err
 	}
-	if dbDiff, derr := s.inspectDatabaseChange(&c, dir); derr != nil {
+	wayOn := fmt.Sprintf("accept it with `bashy shape accept-db %s %s` or in the console before approving", shellWord(c.App), shellWord(c.ID))
+	if dc, derr := s.CheckDatabaseActivation(s.candidateRepoDir(c, dir), c.BaseRev, c.Rev, nil, wayOn); derr != nil {
+		if dc != nil {
+			c.DatabaseChange = dc
+			c.DatabaseScope = shapeverify.MigrationDetectionLimitation
+			_ = SaveCandidate(dir, c)
+			return s.waiting(ctx, c, dc.Message)
+		}
 		return s.waiting(ctx, c, "its database changes could not be checked")
-	} else if dbDiff.Any() || len(dbDiff.Deleted) > 0 {
-		_ = SaveCandidate(dir, c)
-		return s.waiting(ctx, c, c.DatabaseChange.Message)
 	}
 	effects, err := s.candidateEffects(ctx, c, dir)
 	if err != nil {

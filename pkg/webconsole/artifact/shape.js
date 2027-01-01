@@ -69,6 +69,8 @@ function render(c) {
     if (c.database_acceptance && c.database_acceptance.rev === c.rev) {
       meta.push("database change accepted by " + (c.database_acceptance.by || "approver"));
     }
+  } else if (c.database_scope) {
+    meta.push("no recognized database change flagged (" + c.database_scope + ")");
   }
   if (c.error) meta.push(c.error);
   if (meta.length) card.append(el("div", "shape-meta", meta.join(" · ")));
@@ -202,6 +204,13 @@ async function refreshHistory() {
     rows.push(renderVersion(h.base_version || { revision: h.base, kind: "base", summary: "Base release", active: h.active === h.base }));
   }
   list.replaceChildren(...rows);
+  let scopeEl = $("history-scope");
+  if (!scopeEl && h.database_scope) {
+    scopeEl = el("p", "shape-meta", "");
+    scopeEl.id = "history-scope";
+    list.insertAdjacentElement("beforebegin", scopeEl);
+  }
+  if (scopeEl) scopeEl.textContent = h.database_scope || "";
   if (!(h.versions || []).length) historyStatus("No versions yet. Shaped changes you keep will appear here.");
 }
 

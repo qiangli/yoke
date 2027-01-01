@@ -63,17 +63,17 @@ func buildDatabaseChange(diff shapeverify.MigrationDiff) *DatabaseChange {
 	tool := diff.ToolHint()
 	var msg string
 	if edited := diff.EditedApprovedMessage(); edited != "" {
-		msg = fmt.Sprintf("changes the database, cannot be undone (%s); %s. Recognises %s.",
-			strings.Join(files, ", "), edited, shapeverify.RecognizedMigrationFoldersSummary)
+		msg = fmt.Sprintf("changes the database, cannot be undone (%s); %s. %s.",
+			strings.Join(files, ", "), edited, shapeverify.MigrationDetectionLimitation)
 	} else {
-		msg = fmt.Sprintf("changes the database, cannot be undone (%s); recognises %s. Until bashy can apply a migration itself, apply it with %s — do not treat this change as working without running that tool.",
-			strings.Join(files, ", "), shapeverify.RecognizedMigrationFoldersSummary, tool)
+		msg = fmt.Sprintf("changes the database, cannot be undone (%s); %s. Until bashy can apply a migration itself, apply it with %s — do not treat this change as working without running that tool.",
+			strings.Join(files, ", "), shapeverify.MigrationDetectionLimitation, tool)
 	}
 	return &DatabaseChange{
 		Notice:  "changes the database, cannot be undone",
 		Files:   files,
 		Tool:    tool,
-		Scope:   shapeverify.RecognizedMigrationFoldersSummary,
+		Scope:   shapeverify.MigrationDetectionLimitation,
 		Message: msg,
 	}
 }
@@ -103,6 +103,7 @@ func (s Service) inspectDatabaseChange(c *Candidate, dir string) (shapeverify.Mi
 	if c == nil || c.BaseRev == "" || c.Rev == "" || s.isBashy() {
 		return shapeverify.MigrationDiff{}, nil
 	}
+	c.DatabaseScope = shapeverify.MigrationDetectionLimitation
 	repoDir := s.candidateRepoDir(*c, dir)
 	if repoDir == "" {
 		return shapeverify.MigrationDiff{}, nil
@@ -113,6 +114,48 @@ func (s Service) inspectDatabaseChange(c *Candidate, dir string) (shapeverify.Mi
 	}
 	c.DatabaseChange = buildDatabaseChange(diff)
 	return diff, nil
+}
+
+// CheckDatabaseActivation is the single forward guard before any path makes
+// another version active. Paths that can ask a person pass accepted; paths
+// that cannot (draft Save, repair activation, autonomy) pass nil and a wayOn
+// hint naming the path that can ask a person.
+func (s Service) CheckDatabaseActivation(repoDir, baseRev, rev string, accepted *DatabaseAcceptance, wayOn string) (*DatabaseChange, error) {
+	if s.isBashy() || repoDir == "" || baseRev == "" || rev == "" {
+		return nil, nil
+	}
+	diff, err := shapeverify.DiffMigrations(repoDir, baseRev, rev)
+	if err != nil {
+		return nil, err
+	}
+	dc := buildDatabaseChange(diff)
+	if msg := diff.EditedApprovedMessage(); msg != "" {
+		return dc, fmt.Errorf("%w: %s", ErrApprovedMigrationEdited, msg)
+	}
+	if diff.Any() && (accepted == nil || rev == "" || accepted.Rev != rev) {
+		if wayOn != "" {
+			return dc, fmt.Errorf("%w: %s; %s", ErrDatabaseAcceptanceRequired, dc.Message, wayOn)
+		}
+		return dc, fmt.Errorf("%w: %s", ErrDatabaseAcceptanceRequired, dc.Message)
+	}
+	return dc, nil
+}
+
+// Activate enforces the forward-only database migration guard before calling
+// the configured Activator.
+func (s Service) Activate(ctx context.Context, req ActivateRequest, accepted *DatabaseAcceptance, wayOn string) (*DatabaseChange, error) {
+	repoDir := req.CandidateDir
+	if _, err := os.Stat(filepath.Join(repoDir, ".git")); err != nil {
+		repoDir = req.SourceDir
+	}
+	dc, err := s.CheckDatabaseActivation(repoDir, req.BaseRev, req.CandidateRev, accepted, wayOn)
+	if err != nil {
+		return dc, err
+	}
+	if s.Options.Activator == nil {
+		return dc, errors.New("shape: no activator configured")
+	}
+	return dc, s.Options.Activator.Activate(ctx, req)
 }
 
 func (s Service) authorizeDatabaseAcceptance(caller Caller, c Candidate) error {

@@ -177,6 +177,7 @@ type Candidate struct {
 	SpecReview          *SpecReview         `json:"spec_review,omitempty"`
 	DatabaseChange      *DatabaseChange     `json:"database_change,omitempty"`
 	DatabaseAcceptance  *DatabaseAcceptance `json:"database_acceptance,omitempty"`
+	DatabaseScope       string              `json:"database_scope,omitempty"`
 	NewApp              json.RawMessage     `json:"new_app,omitempty"`
 	Deciding            bool                `json:"deciding,omitempty"`
 	Created             time.Time           `json:"created"`
@@ -494,7 +495,7 @@ func (s Service) Show(ctx context.Context, caller Caller, id string) (Candidate,
 	if e != nil {
 		return c, e
 	}
-	if c.DatabaseChange == nil && c.Rev != "" && c.BaseRev != "" {
+	if c.Rev != "" && c.BaseRev != "" && (c.DatabaseChange == nil || c.DatabaseScope == "") {
 		_, _ = s.inspectDatabaseChange(&c, d)
 	}
 	return s.WithBuildApproval(c), e
@@ -957,8 +958,16 @@ func (s Service) verify(ctx context.Context, c *Candidate, dir string, recordVer
 	if e != nil {
 		return e
 	}
-	if v.Pass && c.DatabaseChange != nil {
-		v.Detail = c.DatabaseChange.Message
+	if v.Pass {
+		if c.DatabaseChange != nil {
+			v.Detail = c.DatabaseChange.Message
+		} else if c.DatabaseScope != "" {
+			if v.Detail == "" {
+				v.Detail = c.DatabaseScope
+			} else {
+				v.Detail += "; " + c.DatabaseScope
+			}
+		}
 	}
 	c.Verdict = &v
 	recordVerdict(*c)
@@ -1102,18 +1111,17 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 			return c, e
 		}
 	}
-	dbDiff, de := s.inspectDatabaseChange(&c, d)
+	wayOn := fmt.Sprintf("run `bashy shape accept-db %s %s` or accept it in the console before approving", shellWord(c.App), shellWord(c.ID))
+	dc, de := s.CheckDatabaseActivation(s.candidateRepoDir(c, d), c.BaseRev, c.Rev, c.DatabaseAcceptance, wayOn)
+	if dc != nil {
+		c.DatabaseChange = dc
+	}
+	if !s.isBashy() {
+		c.DatabaseScope = shapeverify.MigrationDetectionLimitation
+	}
 	if de != nil {
+		_ = SaveCandidate(d, c)
 		return c, de
-	}
-	if msg := dbDiff.EditedApprovedMessage(); msg != "" {
-		_ = SaveCandidate(d, c)
-		return c, fmt.Errorf("%w: %s", ErrApprovedMigrationEdited, msg)
-	}
-	if dbDiff.Any() && !c.hasAcceptedDatabaseChange() {
-		_ = SaveCandidate(d, c)
-		return c, fmt.Errorf("%w: %s; run `bashy shape accept-db %s %s` or accept it in the console before approving",
-			ErrDatabaseAcceptanceRequired, c.DatabaseChange.Message, shellWord(c.App), shellWord(c.ID))
 	}
 	// Read before the verify below: that one writes a record nobody has seen.
 	if _, blocked := s.BuildApproval(c); blocked != "" {
@@ -1165,7 +1173,12 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 		if c.Source.Kind == "genie" {
 			idea = &c.Source.Ref
 		}
-		e = activator.Activate(ctx, ActivateRequest{GenieIdea: idea, App: c.App, Principal: actPrincipal, Author: author, SourceDir: s.App.SourceDir, CandidateDir: filepath.Join(d, "work"), BaseRev: c.BaseRev, CandidateRev: c.Rev, Request: message, Agent: c.Agent, Evidence: c.Verdict.Evidence})
+		req := ActivateRequest{GenieIdea: idea, App: c.App, Principal: actPrincipal, Author: author, SourceDir: s.App.SourceDir, CandidateDir: filepath.Join(d, "work"), BaseRev: c.BaseRev, CandidateRev: c.Rev, Request: message, Agent: c.Agent, Evidence: c.Verdict.Evidence}
+		if s.ProfilePage() != nil {
+			e = activator.Activate(ctx, req)
+		} else {
+			_, e = s.Activate(ctx, req, c.DatabaseAcceptance, wayOn)
+		}
 	} else {
 		e = s.activateProgram(ctx, c)
 	}

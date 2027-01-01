@@ -148,6 +148,7 @@ type Candidate struct {
 	Verdict            *Verdict                      `json:"verdict,omitempty"`
 	DatabaseChange     *shapecore.DatabaseChange     `json:"database_change,omitempty"`
 	DatabaseAcceptance *shapecore.DatabaseAcceptance `json:"database_acceptance,omitempty"`
+	DatabaseScope      string                        `json:"database_scope,omitempty"`
 	// NewApp is set, with Status "new_app", when Genie read the wish as
 	// "make a separate new app" and the server made it (shaped_newapp.go).
 	NewApp *NewApp `json:"new_app,omitempty"`
@@ -254,13 +255,18 @@ func (a *shapedApp) loadCandidateFor(caller shapecore.Caller, id string) (Candid
 	if !ok {
 		return Candidate{}, "", fs.ErrNotExist
 	}
-	if c.DatabaseChange == nil && c.Rev != "" && c.BaseRev != "" {
-		work := filepath.Join(dir, "work")
-		if _, err := os.Stat(filepath.Join(work, ".git")); err != nil {
-			work = a.repo
+	if c.Rev != "" && c.BaseRev != "" {
+		if c.DatabaseScope == "" {
+			c.DatabaseScope = shapeverify.MigrationDetectionLimitation
 		}
-		if dc, err := shapecore.InspectDatabaseChange(work, c.BaseRev, c.Rev); err == nil && dc != nil {
-			c.DatabaseChange = dc
+		if c.DatabaseChange == nil {
+			work := filepath.Join(dir, "work")
+			if _, err := os.Stat(filepath.Join(work, ".git")); err != nil {
+				work = a.repo
+			}
+			if dc, err := shapecore.InspectDatabaseChange(work, c.BaseRev, c.Rev); err == nil && dc != nil {
+				c.DatabaseChange = dc
+			}
 		}
 	}
 	return c, dir, nil

@@ -327,9 +327,9 @@ func (a *shapedApp) repairAttempt(ctx context.Context, principal string, in Inci
 	if err = saveCandidate(dir, c); err != nil {
 		return c, dir, err.Error(), false, ""
 	}
-	// First run the existing protected-path and frozen, sealed verifier.
+	svc := a.candidateService()
 	record := coreCandidate(c)
-	err = a.candidateService().VerifyRepairRecord(ctx, a.caller(principal), &record, dir)
+	err = svc.VerifyRepairRecord(ctx, a.caller(principal), &record, dir)
 	c = webCandidate(record)
 	if err != nil && !errors.Is(err, shapecore.ErrVerification) {
 		return c, dir, err.Error(), false, ""
@@ -339,6 +339,17 @@ func (a *shapedApp) repairAttempt(ctx context.Context, principal string, in Inci
 	}
 	if !c.Verdict.Pass {
 		return c, dir, "verifier refused: " + c.Verdict.Detail, false, ""
+	}
+	repairWayOn := fmt.Sprintf("repair activation cannot ask a person to accept a database change; accept it with `bashy shape accept-db %s %s` or in the Shape panel before approving", a.name, c.ID)
+	handleDBErr := func(dc *shapecore.DatabaseChange, derr error) (Candidate, string, string, bool, string) {
+		if dc != nil {
+			c.DatabaseChange = dc
+			_ = saveCandidate(dir, c)
+		}
+		return c, dir, derr.Error(), errors.Is(derr, shapecore.ErrDatabaseAcceptanceRequired), ""
+	}
+	if dc, derr := svc.CheckDatabaseActivation(work, c.BaseRev, c.Rev, nil, repairWayOn); derr != nil {
+		return handleDBErr(dc, derr)
 	}
 	baseDir, err := os.MkdirTemp("", "shape-repair-base-*")
 	if err != nil {
@@ -388,7 +399,6 @@ func (a *shapedApp) repairAttempt(ctx context.Context, principal string, in Inci
 	// on: on an owner-hosted app a scoped member's repair lands on the
 	// owner's line with the member as author, as an approved wish does, and
 	// matches the line its evidence was sealed for.
-	svc := a.candidateService()
 	line, author := svc.QueuePrincipal(svc.ActivationPrincipal(principal)), ""
 	if !strings.EqualFold(line, principal) {
 		author = principal
@@ -400,8 +410,8 @@ func (a *shapedApp) repairAttempt(ctx context.Context, principal string, in Inci
 	if len(releases) == 0 {
 		return c, dir, "patch release needs an existing base release", false, ""
 	}
-	if err = a.opts.Activator.Activate(ctx, ActivateRequest{App: a.name, Principal: line, Author: author, SourceDir: a.repo, CandidateDir: work, BaseRev: c.BaseRev, CandidateRev: c.Rev, Request: request, Agent: c.Agent, Evidence: c.Verdict.Evidence, Trigger: in.ID}); err != nil {
-		return c, dir, err.Error(), false, ""
+	if dc, err := svc.Activate(ctx, ActivateRequest{App: a.name, Principal: line, Author: author, SourceDir: a.repo, CandidateDir: work, BaseRev: c.BaseRev, CandidateRev: c.Rev, Request: request, Agent: c.Agent, Evidence: c.Verdict.Evidence, Trigger: in.ID}, nil, repairWayOn); err != nil {
+		return handleDBErr(dc, err)
 	}
 	release, err := src.Release(home, a.name, c.Rev, line, src.ReleaseOptions{Repair: true})
 	if err != nil {

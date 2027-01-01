@@ -64,10 +64,11 @@ type historyView struct {
 	Base        string              `json:"base,omitempty"`
 	BaseVersion *historyVersion     `json:"base_version,omitempty"`
 	Versions    []historyVersion    `json:"versions,omitempty"`
-	Named       []src.NamedVersion  `json:"named,omitempty"`
-	Reviews     []src.ReviewVersion `json:"reviews,omitempty"`
-	Releases    []src.ReleaseTag    `json:"releases,omitempty"`
-	Checkpoints []src.ReleaseTag    `json:"checkpoints,omitempty"`
+	Named         []src.NamedVersion  `json:"named,omitempty"`
+	Reviews       []src.ReviewVersion `json:"reviews,omitempty"`
+	Releases      []src.ReleaseTag    `json:"releases,omitempty"`
+	Checkpoints   []src.ReleaseTag    `json:"checkpoints,omitempty"`
+	DatabaseScope string              `json:"database_scope,omitempty"`
 }
 
 func toHistoryView(h src.VersionHistory) historyView {
@@ -85,6 +86,7 @@ func toHistoryView(h src.VersionHistory) historyView {
 		App: h.App, Principal: h.Principal, Line: h.Line,
 		Tip: h.Tip, Active: h.Active, Base: h.Base, Named: h.Named, Reviews: h.Reviews,
 		Releases: h.Releases, Checkpoints: h.Checkpoints,
+		DatabaseScope: shapeverify.MigrationDetectionLimitation,
 	}
 	for _, e := range h.Entries {
 		message := e.Request

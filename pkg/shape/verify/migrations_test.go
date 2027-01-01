@@ -163,11 +163,15 @@ func TestApprovedMigrationFileMayNotBeEdited(t *testing.T) {
 	write("checks/smoke.bsh", "test -s public/index.html\n")
 	write("public/index.html", "<h1>app</h1>\n")
 	write("migrations/001_init.sql", "create table users (id int);\n")
+	write("prisma/schema.prisma", "model User { id Int @id }\n")
+	write("drizzle.config.ts", "export default { out: './drizzle' }\n")
 	base := commit("approved baseline with 001_init.sql")
 
-	// Adding a NEW migration file passes verification checks.
+	// Adding a NEW migration file alongside updating mutable schema/config passes verification checks.
 	write("migrations/002_posts.sql", "create table posts (id int);\n")
-	added := commit("add 002_posts.sql")
+	write("prisma/schema.prisma", "model User { id Int @id }\nmodel Post { id Int @id }\n")
+	write("drizzle.config.ts", "export default { out: './drizzle', strict: true }\n")
+	added := commit("add 002_posts.sql and update mutable schema/config")
 
 	// Editing an already-approved migration file must fail verification.
 	write("migrations/001_init.sql", "create table users (id bigint);\n")
@@ -178,7 +182,7 @@ func TestApprovedMigrationFileMayNotBeEdited(t *testing.T) {
 		Home: home, RepoDir: dir, BaseSHA: base, CandidateSHA: added, Principal: "alice", Runner: runner,
 	})
 	if err != nil || !repAdded.Passed() {
-		t.Fatalf("adding new migration failed verify: %v %+v", err, repAdded.Record)
+		t.Fatalf("adding new migration + schema/config update failed verify: %v %+v", err, repAdded.Record)
 	}
 
 	repEdited, err := Run(t.Context(), Options{
@@ -190,5 +194,11 @@ func TestApprovedMigrationFileMayNotBeEdited(t *testing.T) {
 	if repEdited.Passed() || !strings.Contains(repEdited.Record.Reason, "already approved migration file may not be edited") ||
 		!strings.Contains(repEdited.Record.Reason, "migrations/001_init.sql") {
 		t.Fatalf("editing approved migration passed or wrong reason: %+v", repEdited.Record)
+	}
+
+	if !strings.Contains(MigrationDetectionLimitation, "common migration folders only") ||
+		!strings.Contains(MigrationDetectionLimitation, "it can miss others") ||
+		!strings.Contains(MigrationDetectionLimitation, "absence of a flag does not establish absence of database changes") {
+		t.Fatalf("MigrationDetectionLimitation = %q", MigrationDetectionLimitation)
 	}
 }

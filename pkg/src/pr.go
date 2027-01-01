@@ -802,6 +802,10 @@ func UndoLastMergedPR(home, repo, actor string) (result PR, err error) {
 	if err != nil {
 		return PR{}, err
 	}
+	if err := checkForwardOnlyTrees(to, from, target.MergedSHA, fmt.Sprintf("PR %s: %s", target.ID, target.Title),
+		fmt.Sprintf("make a new change that repairs it forward (`bashy shape wish src/%s \"...\"`)", repo)); err != nil {
+		return PR{}, err
+	}
 	changes, err := object.DiffTree(from, to)
 	if err != nil {
 		return PR{}, err

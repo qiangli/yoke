@@ -527,6 +527,11 @@ func (s *server) saveDraftSession(ctx context.Context, a *shapedApp, principal s
 			return refuse(Verdict{Pass: false, Detail: perr.Error()})
 		}
 	}
+	draftWayOn := fmt.Sprintf("draft Save cannot ask a person to accept a database change; submit it as a candidate wish (`bashy shape wish %s ...`) and accept it with `bashy shape accept-db` or in the Shape panel", a.name)
+	if _, derr := svc.CheckDatabaseActivation(work, d.BaseRev, tip, nil, draftWayOn); derr != nil {
+		svc.LogDecision(candidate, "activation", "failed", derr.Error())
+		return refuse(Verdict{Pass: false, Detail: derr.Error()})
+	}
 	if a.opts.Verifier == nil {
 		return nil, viewDraft(d), errors.New("no verifier is configured on this console; nothing can be saved")
 	}
@@ -558,10 +563,10 @@ func (s *server) saveDraftSession(ctx context.Context, a *shapedApp, principal s
 		return nil, viewDraft(d), errors.New("no activator is configured on this console")
 	}
 	request := draftRequestText(d)
-	err = a.opts.Activator.Activate(ctx, ActivateRequest{
+	_, err = svc.Activate(ctx, ActivateRequest{
 		App: a.name, Principal: principal, SourceDir: a.repo, CandidateDir: work,
 		BaseRev: d.BaseRev, CandidateRev: tip, Request: request, Agent: agent, Evidence: v.Evidence,
-	})
+	}, nil, draftWayOn)
 	if err != nil {
 		svc.LogDecision(candidate, "activation", "failed", err.Error())
 		return refuse(Verdict{Pass: false, Evidence: v.Evidence, Detail: "activation refused: " + err.Error()})

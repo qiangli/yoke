@@ -116,7 +116,8 @@ func TestForwardOnlyUndoAndRestore(t *testing.T) {
 	if _, err := src.UndoSealed(context.Background(), home, app.Name, "alice", src.RestoreSealedOptions{Runner: runner}); err == nil ||
 		!strings.Contains(err.Error(), "Add users table") ||
 		!strings.Contains(err.Error(), "migrations/001_users.sql") ||
-		!strings.Contains(err.Error(), "forward") {
+		!strings.Contains(err.Error(), "forward") ||
+		!strings.Contains(err.Error(), "it can miss others") {
 		t.Fatalf("UndoSealed across DB change err = %v", err)
 	}
 	assertNothingChanged(v1, v0, hBefore.Tip)
@@ -162,5 +163,78 @@ func TestForwardOnlyUndoAndRestore(t *testing.T) {
 	}
 	if undone.Revision != v1 || readState().ActiveRevision != v1 {
 		t.Fatalf("after non-DB undo: undone=%+v state=%+v", undone, readState())
+	}
+}
+
+func TestSourceUndoAndRevertForwardOnly(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	_, pristine := seedFixture(t, home)
+	fetchAt(t, home, pristine)
+	reviewWaiver(t, home)
+	dir := destOf(home)
+	r, err := gogit.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := r.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.User.Name, cfg.User.Email = m2AuthorName, m2AuthorEmail
+	if err := r.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// PR 1 adds a migration; PR 2 adds a non-migration file.
+	if err := src.CreateBranch(home, "yoke", "pr1-mig"); err != nil {
+		t.Fatal(err)
+	}
+	writeWork(t, dir, "migrations/001.sql", "create table plants(id int);\n")
+	commitWork(t, dir, "add plants migration")
+	pr1, err := src.OpenPR(home, "yoke", "pr1-mig", "add plants migration", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.MergePR(home, pr1.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := src.CreateBranch(home, "yoke", "pr2-doc"); err != nil {
+		t.Fatal(err)
+	}
+	writeWork(t, dir, "NOTES.txt", "ok\n")
+	commitWork(t, dir, "add notes")
+	pr2, err := src.OpenPR(home, "yoke", "pr2-doc", "add notes", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.MergePR(home, pr2.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Undoing PR 2 (no migration) succeeds.
+	undone2, err := src.UndoLastMergedPR(home, "yoke", "owner")
+	if err != nil || undone2.ID != pr2.ID || undone2.State != src.PRStateUndone {
+		t.Fatalf("undo non-DB PR2 = %+v, err=%v", undone2, err)
+	}
+
+	// Undoing PR 1 (adds migration) refuses and leaves local unchanged.
+	before := resolve(t, dir, "local")
+	if _, err := src.UndoLastMergedPR(home, "yoke", "owner"); err == nil ||
+		!strings.Contains(err.Error(), "migrations/001.sql") ||
+		!strings.Contains(err.Error(), "it can miss others") {
+		t.Fatalf("UndoLastMergedPR across migration err = %v", err)
+	}
+	if after := resolve(t, dir, "local"); after != before {
+		t.Fatalf("local moved after refused PR undo: %s -> %s", before, after)
+	}
+
+	// Revert(apply=true) across a migration on local also refuses and leaves local unchanged.
+	if _, err := src.Revert(home, "yoke", true); err == nil || !strings.Contains(err.Error(), "migrations/001.sql") {
+		t.Fatalf("Revert(apply=true) across migration err = %v", err)
+	}
+	if after := resolve(t, dir, "local"); after != before {
+		t.Fatalf("local moved after refused Revert: %s -> %s", before, after)
 	}
 }

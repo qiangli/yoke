@@ -9,6 +9,7 @@ import (
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/qiangli/yoke/pkg/shape/verify"
 )
 
@@ -117,7 +118,48 @@ func checkForwardOnly(home, app, dir, principal, currentActive, targetSHA string
 	return nil
 }
 
+func checkForwardOnlyTrees(beforeTree, afterTree *object.Tree, rev, req, fix string) error {
+	diff, err := verify.DiffMigrationTrees(beforeTree, afterTree)
+	if err != nil {
+		return fmt.Errorf("src: check database migrations: %w", err)
+	}
+	if !diff.Any() {
+		return nil
+	}
+	return formatDBForwardErrorFix([]dbMigrationChange{{
+		rev:   rev,
+		req:   req,
+		files: diff.All(),
+	}}, fix)
+}
+
+func checkForwardOnlyDiff(dir, beforeSHA, afterSHA, rev, req, fix string) error {
+	if beforeSHA == "" || afterSHA == "" || beforeSHA == afterSHA {
+		return nil
+	}
+	diff, err := verify.DiffMigrations(dir, beforeSHA, afterSHA)
+	if err != nil {
+		return fmt.Errorf("src: check database migrations: %w", err)
+	}
+	if !diff.Any() {
+		return nil
+	}
+	return formatDBForwardErrorFix([]dbMigrationChange{{
+		rev:   rev,
+		req:   req,
+		files: diff.All(),
+	}}, fix)
+}
+
 func formatDBForwardError(app string, crossed []dbMigrationChange) error {
+	fix := "make a new change that repairs it forward"
+	if strings.TrimSpace(app) != "" {
+		fix = fmt.Sprintf("make a new change that repairs it forward (`bashy shape wish %s \"...\"`)", app)
+	}
+	return formatDBForwardErrorFix(crossed, fix)
+}
+
+func formatDBForwardErrorFix(crossed []dbMigrationChange, fix string) error {
 	var parts []string
 	for _, ch := range crossed {
 		label := shortSHA(ch.rev)
@@ -129,10 +171,9 @@ func formatDBForwardError(app string, crossed []dbMigrationChange) error {
 		}
 		parts = append(parts, label)
 	}
-	fix := "make a new change that repairs it forward"
-	if strings.TrimSpace(app) != "" {
-		fix = fmt.Sprintf("make a new change that repairs it forward (`bashy shape wish %s \"...\"`)", app)
+	if strings.TrimSpace(fix) == "" {
+		fix = "make a new change that repairs it forward"
 	}
-	return fmt.Errorf("src: restore refused: cannot undo or restore across database change %s; database changes go forward only — %s",
-		strings.Join(parts, "; "), fix)
+	return fmt.Errorf("src: restore refused: cannot undo or restore across database change %s; database changes go forward only — %s (%s)",
+		strings.Join(parts, "; "), fix, verify.MigrationDetectionLimitation)
 }

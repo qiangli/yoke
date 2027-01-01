@@ -28,7 +28,11 @@ var RecognizedMigrationFolders = []string{
 
 // RecognizedMigrationFoldersSummary describes the recognized migration paths
 // for user-facing messages.
-const RecognizedMigrationFoldersSummary = "common migration folders only (supabase/migrations/, migrations/, db/migrations/, prisma/migrations/, drizzle/, alembic/versions/, sql/migrations/, schema.prisma, drizzle.config.*)"
+const RecognizedMigrationFoldersSummary = "common migration folders only (supabase/migrations/, migrations/, db/migrations/, prisma/migrations/, drizzle/, alembic/versions/, sql/migrations/ with .sql, .ts, .js, .mjs, .cjs, .py, .go; plus schema.prisma and drizzle.config.*)"
+
+// MigrationDetectionLimitation states the scope and limits of migration
+// detection so callers always see it even when nothing was flagged.
+const MigrationDetectionLimitation = "bashy looks for database changes in " + RecognizedMigrationFoldersSummary + "; it can miss others — absence of a flag does not establish absence of database changes"
 
 var migrationExtensions = map[string]bool{
 	".sql": true,
@@ -47,20 +51,54 @@ var drizzleConfigNames = map[string]bool{
 	"drizzle.config.cjs": true,
 }
 
+func normalizeMigrationPath(p string) string {
+	p = strings.TrimPrefix(path.Clean(strings.ReplaceAll(p, "\\", "/")), "./")
+	if p == "" || p == "." || p == ".." || strings.HasPrefix(p, "../") {
+		return ""
+	}
+	return p
+}
+
+func isSchemaOrConfigFile(lower string) bool {
+	base := path.Base(lower)
+	return base == "schema.prisma" || drizzleConfigNames[base]
+}
+
+// IsImmutableMigrationFile reports whether repo-relative path p is an
+// approved migration history file that may not be edited or deleted once
+// approved. Declarative schema and config files (schema.prisma,
+// drizzle.config.*) are database-affecting changes that require acceptance,
+// not immutable migration history.
+func IsImmutableMigrationFile(p string) bool {
+	p = normalizeMigrationPath(p)
+	if p == "" {
+		return false
+	}
+	lower := strings.ToLower(p)
+	if isIgnoredMigrationPath(lower) || isSchemaOrConfigFile(lower) {
+		return false
+	}
+	for _, dir := range RecognizedMigrationFolders {
+		if strings.HasPrefix(lower, dir) {
+			return migrationExtensions[path.Ext(lower)]
+		}
+	}
+	return false
+}
+
 // IsMigrationFile reports whether repo-relative path p is a recognized
 // database migration or schema definition file, guarding against testdata,
 // fixtures, docs, queries, generated types, markdown, and test files.
 func IsMigrationFile(p string) bool {
-	p = strings.TrimPrefix(path.Clean(strings.ReplaceAll(p, "\\", "/")), "./")
-	if p == "" || p == "." || p == ".." || strings.HasPrefix(p, "../") {
+	p = normalizeMigrationPath(p)
+	if p == "" {
 		return false
 	}
 	lower := strings.ToLower(p)
 	if isIgnoredMigrationPath(lower) {
 		return false
 	}
-	base := path.Base(lower)
-	if base == "schema.prisma" || drizzleConfigNames[base] {
+	if isSchemaOrConfigFile(lower) {
 		return true
 	}
 	for _, dir := range RecognizedMigrationFolders {
@@ -105,19 +143,20 @@ func (d MigrationDiff) Any() bool {
 	return len(d.Added) > 0 || len(d.Modified) > 0
 }
 
-// Edited returns the sorted list of already-existing migration files that were
-// modified or deleted.
+// Edited returns the sorted list of already-existing immutable migration
+// files that were modified or deleted. Declarative schema/config files are
+// excluded because they are legitimately updated alongside new migrations.
 func (d MigrationDiff) Edited() []string {
 	seen := make(map[string]bool, len(d.Modified)+len(d.Deleted))
 	var out []string
 	for _, p := range d.Modified {
-		if !seen[p] {
+		if IsImmutableMigrationFile(p) && !seen[p] {
 			seen[p] = true
 			out = append(out, p)
 		}
 	}
 	for _, p := range d.Deleted {
-		if !seen[p] {
+		if IsImmutableMigrationFile(p) && !seen[p] {
 			seen[p] = true
 			out = append(out, p)
 		}

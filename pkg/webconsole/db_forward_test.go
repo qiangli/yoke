@@ -4,10 +4,12 @@
 package webconsole
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -273,5 +275,64 @@ func TestConsoleDatabaseChangeMarkAndAccept(t *testing.T) {
 	w = send(h, http.MethodPost, "/api/shape/notes/candidates/"+cand.ID+"/approve", peer, alice, "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("alice approve after accept-db = %d: %s", w.Code, w.Body.String())
+	}
+
+	// Non-migration candidate and history still expose database_scope detection limitation.
+	wsPlain := t.TempDir()
+	if err := copyTree(ws, wsPlain); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsPlain, "public", "index.html"), []byte("<!doctype html><h1>Plain</h1>\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plainCand, err := svc.Import(t.Context(), shapecore.Caller{Principal: "device:alice", Actor: "device:alice", RepresentedUser: "device:alice"}, shapecore.Wish{Request: "Plain UI change"}, wsPlain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = do(h, http.MethodGet, "/api/shape/notes/candidates/"+plainCand.ID, peer, alice)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET plain candidate = %d: %s", w.Code, w.Body.String())
+	}
+	var gotPlain Candidate
+	if err := json.Unmarshal(w.Body.Bytes(), &gotPlain); err != nil {
+		t.Fatal(err)
+	}
+	if gotPlain.DatabaseChange != nil || !strings.Contains(gotPlain.DatabaseScope, "it can miss others") {
+		t.Fatalf("plain candidate database_scope = %q (change=%+v)", gotPlain.DatabaseScope, gotPlain.DatabaseChange)
+	}
+	w = do(h, http.MethodGet, "/api/shape/notes/history", peer, alice)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "it can miss others") {
+		t.Fatalf("history missing database_scope (%d): %s", w.Code, w.Body.String())
+	}
+}
+
+type repairMigrationDelegate struct{}
+
+func (repairMigrationDelegate) Delegate(_ context.Context, req DelegateRequest) (DelegateResult, error) {
+	p := filepath.Join(req.Dir, "migrations")
+	if err := os.MkdirAll(p, 0o755); err != nil {
+		return DelegateResult{}, err
+	}
+	if err := os.WriteFile(filepath.Join(p, "001_repair.sql"), []byte("create table repair_log(id int);\n"), 0o600); err != nil {
+		return DelegateResult{}, err
+	}
+	return DelegateResult{Agent: "test:repair"}, nil
+}
+
+func TestRepairCannotActivateUnacceptedMigration(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses /bin/sh")
+	}
+	app, _, _, base := repairFixture(t, "fix")
+	act := &fakeActivator{home: app.opts.Home}
+	app.opts.Delegate = repairMigrationDelegate{}
+	app.opts.Activator = act
+	in := Incident{ID: "repair-db", App: "notes", Kind: IncidentAPI, Path: "api/list", BaseRev: base}
+	c, _, reason, refused, _ := app.repairAttempt(context.Background(), "device:alice", in, "")
+	if !refused || len(act.calls) != 0 {
+		t.Fatalf("repair with migration activated or not refused: refused=%v calls=%d reason=%q", refused, len(act.calls), reason)
+	}
+	if c.DatabaseChange == nil || !strings.Contains(reason, "bashy shape accept-db") {
+		t.Fatalf("repair refusal missing DatabaseChange or accept-db guidance: change=%+v reason=%q", c.DatabaseChange, reason)
 	}
 }

@@ -58,8 +58,9 @@ func Revert(home, repo string, apply bool) (*RevertResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	var localSHA string
 	if hasLocal {
-		localSHA, err := ygit.ResolveCommit(dir, localBranch)
+		localSHA, err = ygit.ResolveCommit(dir, localBranch)
 		if err != nil {
 			return nil, err
 		}
@@ -106,6 +107,13 @@ func Revert(home, repo string, apply bool) (*RevertResult, error) {
 
 	if !apply {
 		return res, nil
+	}
+
+	if hasLocal && localSHA != pristineSHA {
+		if err := checkForwardOnlyDiff(dir, pristineSHA, localSHA, localSHA, "local changes",
+			fmt.Sprintf("make a new change that repairs it forward (`bashy shape wish src/%s \"...\"`)", repo)); err != nil {
+			return nil, err
+		}
 	}
 
 	// Apply mode:
