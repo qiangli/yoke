@@ -1025,7 +1025,7 @@
 
   // Local rooms (Chatmail first cut: local owner only, never hosted or phone).
   const DAY_MS = 24 * 60 * 60 * 1000;
-  const freshGroupNoticeText = 'Agents start fresh here and do not know your private 1:1 chats. Agents here read and answer. To have work done, write to one agent.';
+  const freshGroupNoticeText = 'Agents start fresh here and do not get your private 1:1 chats. Agents here read and answer. To have work done, write to one agent.';
   const roomStorageKey = () => 'today.room.' + account;
   let roomMode = ''; // '' | 'compose' | 'room'
   let composeTo = [], composeCc = [];

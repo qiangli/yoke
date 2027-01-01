@@ -824,7 +824,7 @@ func TestDOMRoomFreshAgentsNotice(t *testing.T) {
 	_, ctx := startRoomDOM(t, srv)
 
 	const (
-		wantPrivateSentence  = "Agents start fresh here and do not know your private 1:1 chats."
+		wantPrivateSentence  = "Agents start fresh here and do not get your private 1:1 chats."
 		wantReadOnlySentence = "Agents here read and answer. To have work done, write to one agent."
 		wantFullNotice       = wantPrivateSentence + " " + wantReadOnlySentence
 	)
