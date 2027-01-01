@@ -124,47 +124,57 @@ func TestTeamSprintStatusBrowser(t *testing.T) {
 			return out;
 		})()`
 		useChat(t, ctx, page.BringToFront(), chromedp.WaitReady("#page-counts", chromedp.ByQuery))
+		// The count line changes at once, the session list is fetched after it.
+		// Wait for every check, not only for the counts.
+		var wrong []string
+		fail := func(format string, args ...any) { wrong = append(wrong, fmt.Sprintf(format, args...)) }
+		verify := func() {
+			wrong = nil
+			require := func(id string, words ...string) {
+				for _, w := range words {
+					if !strings.Contains(got[id], w) {
+						fail("%s missing %q in %q", id, w, got[id])
+					}
+				}
+			}
+			if got["counts"] != want {
+				fail("counts %q want %q", got["counts"], want)
+			}
+			require(liveID, "doing", "manager live", "Rilke")
+			require(emptyID, "doing", "unassigned")
+			if strings.Contains(got[emptyID], "Rilke") || strings.Contains(got[emptyID], "silas-tm") {
+				fail("historical owner on #%s", emptyID)
+			}
+			require("1014", "backlog", "manager live", "Gita")
+			require("1003", "doing", "manager stale", "Gita")
+			if isTeam {
+				require("assistant", "Personal assistant", "Working", "Rilke", "Manager of Sprint "+liveID)
+				require("gita", "Idle", "Manages Sprint 1014")
+				if strings.TrimSpace(got["995"]) != "" || strings.Contains(got["chain"], "Old work") || strings.Count(got["chain"], "Rilke") != 1 || strings.Contains(got["chain"], "2 sessions") == after {
+					fail("ended, duplicated or expired Team row")
+				}
+			} else {
+				require("995", "done", "Sprint ended")
+				require("yara-tm", "Gita", "idle", "manager", "1014")
+				require("silas-tm", "Rilke", "working", "manager", liveID)
+				if !after {
+					require("child-1", "Rilke", "worker", "1009", "Child work")
+				}
+				if got["child-expired"] != "" || after && got["child-1"] != "" || strings.Contains(got["995"], "Rilke") {
+					fail("expired session or ended manager on Sprint")
+				}
+			}
+		}
 		for end := time.Now().Add(8 * time.Second); ; {
 			useChat(t, ctx, chromedp.Evaluate(snapshot, &got))
-			if got["counts"] == want || time.Now().After(end) {
+			if verify(); len(wrong) == 0 || time.Now().After(end) {
 				break
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
 		t.Logf("team=%t transferred=%t %v", isTeam, after, got)
-		require := func(id string, words ...string) {
-			for _, w := range words {
-				if !strings.Contains(got[id], w) {
-					t.Errorf("%s missing %q in %q", id, w, got[id])
-				}
-			}
-		}
-		if got["counts"] != want {
-			t.Errorf("counts %q want %q", got["counts"], want)
-		}
-		require(liveID, "doing", "manager live", "Rilke")
-		require(emptyID, "doing", "unassigned")
-		if strings.Contains(got[emptyID], "Rilke") || strings.Contains(got[emptyID], "silas-tm") {
-			t.Errorf("historical owner on #%s", emptyID)
-		}
-		require("1014", "backlog", "manager live", "Gita")
-		require("1003", "doing", "manager stale", "Gita")
-		if isTeam {
-			require("assistant", "Personal assistant", "Working", "Rilke", "Manager of Sprint "+liveID)
-			require("gita", "Idle", "Manages Sprint 1014")
-			if strings.TrimSpace(got["995"]) != "" || strings.Contains(got["chain"], "Old work") || strings.Count(got["chain"], "Rilke") != 1 || strings.Contains(got["chain"], "2 sessions") == after {
-				t.Error("ended, duplicated or expired Team row")
-			}
-		} else {
-			require("995", "done", "Sprint ended")
-			require("yara-tm", "Gita", "idle", "manager", "1014")
-			require("silas-tm", "Rilke", "working", "manager", liveID)
-			if !after {
-				require("child-1", "Rilke", "worker", "1009", "Child work")
-			}
-			if got["child-expired"] != "" || after && got["child-1"] != "" || strings.Contains(got["995"], "Rilke") {
-				t.Error("expired session or ended manager on Sprint")
-			}
+		for _, w := range wrong {
+			t.Error(w)
 		}
 	}
 	check(b, true, false)
