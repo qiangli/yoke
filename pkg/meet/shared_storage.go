@@ -54,13 +54,11 @@ func storeAudience(ctx context.Context, store, room, id string) ([]string, error
 	return seats, nil
 }
 
-// readsHere reports whether one of readers is a seat of this machine (a seat
-// at one of hosts) or the person whose account this is.
-func readsHere(readers, hosts []string, profileID string) bool {
+// readsHere reports whether one of readers is a seat at one of hosts: this
+// machine's names, and the account's profile id for its person and other
+// account seats.
+func readsHere(readers, hosts []string) bool {
 	for _, seat := range readers {
-		if profileID != "" && strings.EqualFold(seat, contactHumanSeat(profileID)) {
-			return true
-		}
 		if _, host, ok := bus.SplitSeatAddress(seat); ok && slices.ContainsFunc(hosts, func(mine string) bool {
 			return mine != "" && strings.EqualFold(host, mine)
 		}) {
@@ -423,6 +421,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 				}
 				var ev SharedEvent
 				minimalEnvelope := false
+				var listed []string // every seat of a minimal envelope's list
 				if data != nil && json.Unmarshal(data, &ev) != nil {
 					// The hub writes a minimal envelope whose `to` may be a list.
 					var flex struct {
@@ -445,7 +444,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 					} else {
 						var tos []string
 						if json.Unmarshal(flex.To, &tos) == nil && len(tos) > 0 {
-							ev.To = tos[0]
+							ev.To, listed = tos[0], tos
 						}
 					}
 					minimalEnvelope = true
@@ -467,18 +466,25 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 					return profileErr
 				}
 				// A post for named readers is filed by them only. The
-				// sender counts as one.
-				if minimalEnvelope && ev.To == "" {
-					readers, err := storeAudience(ctx, store, ev.RoomID, ev.ID)
-					if err != nil {
+				// sender counts as one. One named seat (name@host) is its own
+				// list; a post to several is a room message with its list
+				// kept beside it. A machine with no account credential cannot
+				// tell an account seat of its own, so it files one-seat posts.
+				var readers []string
+				if to := bus.NormalizeSeatAddress(ev.To); to != "" {
+					if _, _, named := bus.SplitSeatAddress(to); named && (profile.ID != "" || profileErr != nil) {
+						readers = append([]string{to}, listed...)
+					}
+				} else if minimalEnvelope {
+					if readers, err = storeAudience(ctx, store, ev.RoomID, ev.ID); err != nil {
 						return err
 					}
-					if readers != nil && !readsHere(append(readers, ev.From), []string{host, ownerHost}, profile.ID) {
-						if profileErr != nil && slices.ContainsFunc(readers, func(seat string) bool { return strings.HasPrefix(seat, contactHumanSeat("")) }) {
-							return profileErr // it may be for this account's person
-						}
-						return nil
+				}
+				if readers != nil && !readsHere(append(readers, ev.From), []string{host, ownerHost, profile.ID}) {
+					if profileErr != nil && slices.ContainsFunc(readers, func(seat string) bool { return strings.HasPrefix(seat, contactHumanSeat("")) }) {
+						return profileErr // it may be for this account's person
 					}
+					return nil
 				}
 				ev.storage = store
 				ev.Session = ""

@@ -42,25 +42,38 @@ func TestStoreIntakeFilesOnlyForTheReaders(t *testing.T) {
 	for _, m := range members {
 		seats = append(seats, "seat"+m+"@host"+m, "human@p-"+m)
 	}
-	posts := []struct {
+	type post struct {
 		id      string
 		readers []string
 		filedBy []string // member a is the sender of every post
-	}{
-		{"to-agents", []string{"seatb@hostb", "seatc@hostc"}, []string{"a", "b", "c"}},
-		{"to-people", []string{"human@p-c", "human@p-d"}, []string{"a", "c", "d"}},
-		{"with-sender", []string{"seatb@hostb", "human@p-a"}, []string{"a", "b"}},
-		{"to-all", seats, members},
+		to      string   // one named seat, as the hub or a bashy writes it
+		bashy   bool     // a bashy's own envelope, which has no readers file
+	}
+	posts := []post{
+		{"to-agents", []string{"seatb@hostb", "seatc@hostc"}, []string{"a", "b", "c"}, "", false},
+		{"to-people", []string{"human@p-c", "human@p-d"}, []string{"a", "c", "d"}, "", false},
+		{"with-sender", []string{"seatb@hostb", "human@p-a"}, []string{"a", "b"}, "", false},
+		{"to-all", seats, members, "", false},
+		{"to-one-page", []string{"seatb@hostb"}, []string{"a", "b"}, "seatb@hostb", false},
+		{"to-one-bashy", nil, []string{"a", "c"}, "seatc@hostc", true},
+		{"to-one-person", []string{"human@p-d"}, []string{"a", "d"}, "human@p-d", false},
+		{"to-one-account-seat", nil, []string{"a", "b"}, "web@p-b", true},
+		{"to-own-seat", []string{"human@p-a"}, []string{"a"}, "human@p-a", false},
 	}
 	for i, p := range posts {
 		// The shape the hub writes, message and readers.
-		msg := fmt.Sprintf(`{"id":%q,"room_id":%q,"from":"human@p-a","to":"","kind":"message","body":%q,"at":"2026-01-01T00:00:0%dZ"}`, p.id, room, p.id, i)
+		msg := fmt.Sprintf(`{"id":%q,"room_id":%q,"from":"human@p-a","to":%q,"kind":"message","body":%q,"at":"2026-01-01T00:00:0%dZ"}`, p.id, room, p.to, p.id, i)
+		if p.bashy {
+			msg = strings.TrimSuffix(msg, "}") + `,"topic":"four","roster":["seata@hosta","seatc@hostc","human@p-a"]}`
+		}
 		readers, err := json.Marshal(p.readers)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := feed.PutStoreFile(ctx, store, "rooms/"+room+"/.recipients/"+p.id+".json", readers); err != nil {
-			t.Fatal(err)
+		if p.readers != nil {
+			if err := feed.PutStoreFile(ctx, store, "rooms/"+room+"/.recipients/"+p.id+".json", readers); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := feed.PutStoreFile(ctx, store, "rooms/"+room+"/msg/"+p.id+".json", []byte(msg)); err != nil {
 			t.Fatal(err)
@@ -107,8 +120,12 @@ func TestStoreIntakeFilesOnlyForTheReaders(t *testing.T) {
 			var got, want []string
 			for _, e := range events {
 				got = append(got, strings.TrimSpace(e.Text))
-				if e.To != "" {
-					t.Errorf("post %q filed for one addressee %q", e.Text, e.To)
+			}
+			// A post to several seats is a room message; one seat stays named.
+			for _, e := range events {
+				i := slices.IndexFunc(posts, func(p post) bool { return p.id == strings.TrimSpace(e.Text) })
+				if i >= 0 && (e.To == "") != (posts[i].to == "") {
+					t.Errorf("post %q filed with addressee %q, want %q", e.Text, e.To, posts[i].to)
 				}
 			}
 			for _, p := range posts {
