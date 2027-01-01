@@ -156,10 +156,12 @@ const consoleContract = `# The bashy app launcher presentation: static pages, no
 // consoleSmoke is the base check every candidate must keep passing: the
 // launcher pages it serves and the protected scripts it must not drop.
 const consoleSmoke = `set -eu
-for f in index.html app.js app.css board.html board.js inbox.html inbox.js mb.html mb.js shape.js term.js accounts.js genie.js; do
+for f in index.html app.js app.css board.html board.js inbox.html inbox.js mb.html mb.js chat_link.js shape.js term.js accounts.js genie.js; do
 	test -f "public/$f"
 done
 grep -q 'data-bashy-console' public/index.html
+grep -q 'chat_link\.js' public/mb.html
+grep -q 'chat_link\.js' public/team.html
 `
 
 // consoleRevision resolves the commit the request's principal is served

@@ -206,22 +206,9 @@
   }
 
   function chatLink(m) {
-    // A duplicate one-shot must not hide an interactive session.
-    m = lastMembers.find(x => x.name === m.name && x.window && !x.one_shot) || m;
-    const label = 'Open chat with ' + (m.nick || m.name);
-    const link = window.bashyBoard.conversationLink('dm', m.name, label);
-    link.classList.add('tm-chat');
-    const url = new URL('today/', document.baseURI);
-    url.searchParams.set('seat', m.window ? 'window:' + m.window : 'member:' + m.agent_key);
-    link.href = url.href;
-    link.onclick = () => {
-      try {
-        sessionStorage.setItem('today.chat','open');
-        sessionStorage.setItem('today.beside',location.pathname);
-        sessionStorage.setItem('team.view',selected);
-      } catch {}
-    };
-    return link;
+    return window.bashyChatLink(m, lastMembers, () => {
+      sessionStorage.setItem('team.view', selected);
+    });
   }
 
   const STATES = ['waiting_owner', 'quiet', 'working', 'waiting_member', 'stopped', 'limit', 'idle', 'free', 'unknown'];
@@ -320,7 +307,9 @@
       const scope = m.sprint ? 'Sprint #' + m.sprint : duty?.label || (m.working ? 'Sprint unknown' : '—');
       const task = node('span','',m.working || duty ? taskText(m, chain) : '—');
       if (m.todo) task.append(node('small','','Todo #' + m.todo));
-      row.append(mark(row.dataset.state, 0, heldWord(m, members, row.dataset.state)), name, node('span','',scope), task, since, chatLink(m));
+      row.append(mark(row.dataset.state, 0, heldWord(m, members, row.dataset.state)), name, node('span','',scope), task, since);
+      const chat = chatLink(m);
+      if (chat) row.append(chat);
       workRows.append(row);
     };
     for (const g of arrange(members.map(m => ({ m: m, stateKey: stateOf(m) })), chain)) {
@@ -395,7 +384,8 @@
         main.append(meta);
         const member = members.find(m => m.name === r.member);
         if (member && r === roles[0] && member.sessions > 1) meta.append(node('span', 'tm-state', member.sessions + ' sessions'));
-        if (member && (roles.length === 1 || r === roles[0])) main.append(chatLink(member));
+        const chat = member && (roles.length === 1 || r === roles[0]) ? chatLink(member) : null;
+        if (chat) main.append(chat);
         if (roles.length === 1 || r === roles[0]) row.append(main);
         const seat = roles.length === 1 ? main : node('div', 'tm-row-main');
         if (roles.length > 1) { seat.dataset.roleEntry = r.role; seat.append(node('span', 'tm-role', roleTitle(r))); row.append(seat); }

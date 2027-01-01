@@ -531,9 +531,10 @@ body.no-needs.no-stats #top-strip { display: none !important; }
 .mb-post.fresh { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 22%, transparent); }
 
 .mb-post header {
-  display: flex; align-items: baseline; gap: .4rem; flex-wrap: wrap;
+  display: flex; align-items: center; gap: .4rem; flex-wrap: wrap;
   font-size: .75rem; color: var(--muted-foreground);
 }
+.mb-post header .tm-chat { color: var(--foreground); }
 .mb-post .seq { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .7rem; }
 .mb-post .from { font-weight: 600; color: var(--foreground); }
 .mb-post .arrow { opacity: .6; }
@@ -875,6 +876,15 @@ body.no-needs.no-stats #top-strip { display: none !important; }
 .conversation-link:focus-visible {
   color: var(--primary); outline: 2px solid var(--primary); outline-offset: 1px;
 }
+.tm-chat {
+  flex: none; display: grid; place-items: center;
+  width: 40px; height: 40px; color: inherit;
+  border: 1px solid var(--border); border-radius: 50%;
+  text-decoration: none;
+}
+.tm-chat:hover { background: var(--muted); }
+.tm-chat:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.tm-chat svg { width: 20px; height: 20px; }
 
 /* A story link. The chip and the list row are BUTTONS now — a thing that
    responds to a click must be keyboard-reachable and announce itself — so they

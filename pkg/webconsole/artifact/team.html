@@ -225,9 +225,6 @@
   .tm-group { grid-column:1/-1; margin:1.1rem 0 .1rem; font-size:.95rem; overflow-wrap:anywhere }
   .tm-group small { font-weight:400; color:var(--muted-foreground); margin-left:.35rem }
   #team-views [aria-pressed=true] { background:var(--foreground); color:var(--background) }
-  .tm-chat { display:grid; place-items:center; width:40px; height:40px; color:inherit; border:1px solid var(--border); border-radius:50% }
-  .tm-chat:hover { background:var(--muted) }
-  .tm-chat svg { width:20px; height:20px }
   @media (min-width:761px) {
     #team-work-rows { display:grid; grid-template-columns:max-content minmax(min(17rem,28vw),1.3fr) 1fr 2fr 1.25fr max-content; column-gap:.65rem }
     .tm-work { grid-column:1/-1; grid-template-columns:subgrid }
@@ -352,6 +349,7 @@
 </main>
 
 <script src="dashboard.js"></script>
+<script src="chat_link.js"></script>
 <script src="team.js"></script>
 </body>
 </html>

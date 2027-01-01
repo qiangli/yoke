@@ -25,7 +25,7 @@ const el = (tag, cls, text) => {
 };
 
 const MAX_BODY = 1024;
-const state = { posts: [], high: 0, reader: "", seen: 0, matched: 0, facets: "" };
+const state = { posts: [], high: 0, reader: "", seen: 0, matched: 0, facets: "", members: [], membersStamp: "[]", teamDenied: false };
 
 // ---- filters live in the hash, so a filtered board is a link -----------------
 
@@ -90,6 +90,8 @@ function postEl(p) {
   if (p.mode === "any") head.append(el("span", "tag", "offer"));
   head.append(el("span", "spacer"));
   head.append(el("time", "at", when(p.at)));
+  const chat = window.bashyChatLink?.(p.from, state.members);
+  if (chat) head.append(chat);
   card.append(head);
 
   card.append(el("p", "body", p.body));
@@ -211,14 +213,41 @@ function renderMeta(d) {
 
 let inflight = null;
 
+function setMembers(next) {
+  const stamp = JSON.stringify(next.map((m) => [m.name, m.nick, m.window, m.agent_key, m.one_shot]));
+  if (stamp === state.membersStamp) return false;
+  state.membersStamp = stamp;
+  state.members = next;
+  return true;
+}
+
+async function loadTeam() {
+  if (state.teamDenied) return false;
+  try {
+    const r = await fetch(url("api/team"), { cache: "no-store", credentials: "same-origin" });
+    if (r.status === 401 || r.status === 403) {
+      state.teamDenied = true;
+      return setMembers([]);
+    }
+    if (!r.ok) return setMembers([]);
+    const d = await r.json();
+    return setMembers(Array.isArray(d.members) ? d.members : []);
+  } catch (_) {
+    return false;
+  }
+}
+
 async function load(full) {
   const f = readHash();
   if (inflight) return;
   const qs = query(f, full ? {} : { since: state.high });
-  inflight = fetch(url("api/mb?" + qs)).then((r) => r.json());
-  let d;
+  inflight = Promise.all([
+    fetch(url("api/mb?" + qs)).then((r) => r.json()),
+    loadTeam(),
+  ]);
+  let d, teamChanged;
   try {
-    d = await inflight;
+    [d, teamChanged] = await inflight;
   } catch (_) {
     return;
   } finally {
@@ -238,7 +267,7 @@ async function load(full) {
   }
   state.high = d.high_seq;
   renderMeta(d);
-  if (full || d.posts.length) renderList();
+  if (full || d.posts.length || teamChanged) renderList();
 }
 
 function apply() {

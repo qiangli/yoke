@@ -402,9 +402,18 @@ func TestConsoleBaseDeclaresAnEffectCap(t *testing.T) {
 	if c.Cap() == "" {
 		t.Fatal("console base declares no effect cap")
 	}
-	for _, f := range []string{"checks/smoke.bsh", "public/index.html"} {
+	for _, f := range []string{"checks/smoke.bsh", "public/index.html", "public/chat_link.js"} {
 		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
 			t.Fatalf("console base lacks %s: %v", f, err)
+		}
+	}
+	smoke, err := os.ReadFile(filepath.Join(root, "checks", "smoke.bsh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"chat_link.js", "public/mb.html", "public/team.html"} {
+		if !strings.Contains(string(smoke), want) {
+			t.Fatalf("smoke check missing %q", want)
 		}
 	}
 }

@@ -81,7 +81,7 @@ func TestPairedDeviceCanLoadSharedChromeAssets(t *testing.T) {
 	h, store := pairEnv(t)
 	cookie := redeemScan(t, h, store, nil, time.Hour)
 	for _, asset := range []string{
-		"/app.css", "/backgrounds.css", "/app.js", "/board.js", "/mb.js",
+		"/app.css", "/backgrounds.css", "/app.js", "/board.js", "/mb.js", "/chat_link.js",
 		"/shape.js",
 		"/vendor/xterm.css", "/vendor/xterm.js", "/vendor/xterm-addon-fit.js", "/vendor/markdown-it.js",
 	} {
