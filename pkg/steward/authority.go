@@ -188,6 +188,11 @@ func parseTime(s string) time.Time {
 // same agent returning with a token from a tenure that has since ended is FENCED,
 // exactly like a stranger would be. Identity is not authority; the token is.
 func SameHolder(a, b principal.Ref) bool {
+	// Sessions started without a name all carry one name and may carry their
+	// starter's episode: none of them is the steward or another's holder.
+	if principal.IsUnnamedAgent(a.Name) || principal.IsUnnamedAgent(b.Name) {
+		return false
+	}
 	if a.Episode != "" && a.Episode == b.Episode {
 		return true
 	}

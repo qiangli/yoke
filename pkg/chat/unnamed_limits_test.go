@@ -14,6 +14,7 @@ import (
 	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/secrets"
+	"github.com/qiangli/yoke/pkg/steward"
 	"github.com/qiangli/yoke/pkg/team"
 )
 
@@ -84,6 +85,12 @@ func TestSessionStartedWithoutANameIsNeverThePerson(t *testing.T) {
 		}},
 		{"claims: a claim under the name is nobody's own", func() bool {
 			return !coord.SameHolder(self(), self())
+		}},
+		{"steward: the seat is not held under the name, nor by the starter's episode", func() bool {
+			holder := self()
+			holder.Episode = "episode-of-the-starter"
+			me := holder
+			return !steward.SameHolder(holder, me)
 		}},
 		{"kb: a restricted value listed for the name is not read", func() bool {
 			rd := kb.SenseReading{Principals: []string{kb.RequestPrincipal(), unnamed}}
