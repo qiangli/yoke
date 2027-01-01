@@ -30,27 +30,85 @@ var editMembership = func(ctx context.Context, verb, name string) error {
 	return err
 }
 
+// A question can stay open for a day. Check eligibility before asking
+// and again immediately before the change, without holding a pool lock.
+func approveChange(cmd *cobra.Command, action, question, name, confirm string) error {
+	caller, err := proveCaller()
+	if err != nil {
+		return err
+	}
+	if !caller.Person {
+		if _, ok := mayOrder(caller); !ok {
+			return errors.New("ask your supervisor or the personal assistant to request this change")
+		}
+	}
+	check := func() error {
+		members, available, err := listMembers()
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, m := range members {
+			if m.Name != name {
+				continue
+			}
+			found = found || m.Bench
+			if m.State == "leased" || m.Turn.Active(time.Now()) {
+				return errors.New("that member is busy or stopped for now")
+			}
+		}
+		if action == "member add" {
+			if found || !slices.ContainsFunc(available, func(a team.AssistantCandidate) bool { return a.Name == name }) {
+				return errors.New("that member is unavailable to add")
+			}
+			return nil
+		}
+		if !found || name == "" {
+			return errors.New("choose a current team member with bashy team show")
+		}
+		if action == "steward" {
+			if meet.StewardHost == nil {
+				return errors.New("this host cannot run a steward")
+			}
+			st, err := meet.StewardHost.Status(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if !st.CanSteward(name) {
+				return fmt.Errorf("%s cannot be the steward here", name)
+			}
+			if st.Running && strings.EqualFold(st.Agent, name) {
+				return errors.New("this member is already steward")
+			}
+			if n, _ := meet.StewardConfirm(st); !st.Running && !st.ReusesSeat(name) && strings.TrimSpace(confirm) != n {
+				return fmt.Errorf("confirm starting %s by adding --confirm %s", name, n)
+			}
+		}
+		return nil
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	verb := action
+	if !strings.HasPrefix(action, "member ") {
+		verb = "assign " + action + " --to"
+	}
+	if err := new(order).allow(cmd, verb+" "+name, question); err != nil {
+		return err
+	}
+	return check()
+}
+
 func memberCmd() *cobra.Command {
 	root := &cobra.Command{Use: "member", Short: "Add or remove a member of this team"}
 	for _, verb := range []string{"add", "rm"} {
 		root.AddCommand(&cobra.Command{Use: verb + " NAME", Args: cobra.ExactArgs(1), SilenceUsage: true, RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			members, available, err := listMembers()
-			if err != nil {
-				return err
-			}
-			if verb == "add" {
-				if !slices.ContainsFunc(available, func(a team.AssistantCandidate) bool { return a.Name == name }) {
-					return errors.New("that member is unavailable to add")
-				}
-			} else if !slices.ContainsFunc(members, func(m team.Member) bool { return m.Bench && m.Name == name }) {
-				return errors.New("that member is not on this team")
-			}
 			question := "Add " + name + " to the team?"
 			if verb == "rm" {
 				question = "Remove " + name + " from the team?"
 			}
-			if err := new(order).allow(cmd, "member "+verb+" "+name, question); err != nil {
+			if err := approveChange(cmd, "member "+verb, question, name, ""); err != nil {
 				return err
 			}
 			if err := editMembership(cmd.Context(), verb, name); err != nil {
@@ -89,28 +147,11 @@ func Register(root *cobra.Command) {
 				}
 				sprint = n
 			}
-			members, _, err := listMembers()
-			if err != nil {
-				return err
-			}
-			found := false
-			for _, m := range members {
-				if m.Name != name || !m.Bench {
-					continue
-				}
-				found = true
-				if manager && (m.State == "leased" || m.Turn.Active(time.Now())) {
-					return errors.New("that member is busy or stopped for now")
-				}
-			}
-			if name == "" || !found {
-				return errors.New("choose a team member with --to NAME")
-			}
 			question := "Make " + name + " the " + role + "?"
 			if manager {
 				question = fmt.Sprintf("Make %s the manager of Sprint %d?", name, sprint)
 			}
-			if err := new(order).allow(cmd, "assign "+role+" --to "+name, question); err != nil {
+			if err := approveChange(cmd, role, question, name, confirm); err != nil {
 				return err
 			}
 			how, err := assignRole(cmd.Context(), role, name, confirm, sprint)

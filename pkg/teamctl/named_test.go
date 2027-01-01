@@ -8,6 +8,7 @@ import (
 	"errors"
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/teamrun"
@@ -16,7 +17,17 @@ import (
 	"testing"
 )
 
+type approvalSteward struct {
+	meet.StewardHostControl
+	st meet.StewardStatus
+}
+
+func (h *approvalSteward) Status(context.Context) (meet.StewardStatus, error) { return h.st, nil }
+
 func namedFixture(t *testing.T) {
+	oldHost := meet.StewardHost
+	t.Cleanup(func() { meet.StewardHost = oldHost })
+	meet.StewardHost = &approvalSteward{st: meet.StewardStatus{Running: true, Agent: "current", Members: map[string]string{"alpha": meet.StewardMemberOK}}}
 	private(t)
 	p, l, i, a, e, b := proveCaller, listMembers, inspectNamed, assignRole, editMembership, launchNamed
 	t.Cleanup(func() {
@@ -229,7 +240,7 @@ func TestNamedSelf(t *testing.T) {
 				}
 				_, err := runTeam(t, verb, "alpha", "--time=1ms")
 				st, _ := teamrun.Load()
-				if err == nil || !strings.Contains(err.Error(), "another terminal") || !strings.Contains(err.Error(), "bashy team "+verb+" alpha") || st.Named != nil {
+				if err == nil || !strings.Contains(err.Error(), "supervisor or the personal assistant") || !strings.Contains(err.Error(), "bashy team "+verb+" alpha") || st.Named != nil {
 					t.Fatal(err, st.Named)
 				}
 			})
@@ -254,5 +265,61 @@ func TestNamedCancel(t *testing.T) {
 	st, _ := teamrun.Load()
 	if st.Named.State == teamrun.Stopping || st.State != teamrun.Running {
 		t.Fatal(st)
+	}
+}
+
+func TestOrderEligibility(t *testing.T) {
+	for _, tc := range []struct{ command, change string }{
+		{"assign steward --to alpha", "need number"},
+		{"assign steward --to alpha --confirm 17", "allowed"},
+		{"assign steward --to alpha --confirm 17", "new epoch"},
+		{"member add beta", "gone"},
+		{"member add beta", "busy"},
+		{"member rm alpha", "busy"},
+		{"assign assistant --to alpha", "gone"},
+		{"assign conductor:12 --to alpha", "busy"},
+	} {
+		t.Run(tc.command+" "+tc.change, func(t *testing.T) {
+			namedFixture(t)
+			host := meet.StewardHost.(*approvalSteward)
+			host.st.Running = false
+			host.st.Epoch = 17
+			yes, held := ownerYes, holdsSeat
+			t.Cleanup(func() { ownerYes, holdsSeat = yes, held })
+			proveCaller = func() (bus.ProvenCaller, error) { return bus.ProvenCaller{Session: "trusted", Start: "one"}, nil }
+			holdsSeat = func(label string) (bool, error) { return label == "assistant", nil }
+			questions, actions := 0, 0
+			ownerYes = func(context.Context, string, string, func(ask.Request)) (string, error) {
+				questions++
+				switch tc.change {
+				case "gone":
+					listMembers = func() ([]team.Member, []team.AssistantCandidate, error) { return nil, nil, nil }
+				case "busy":
+					listMembers = func() ([]team.Member, []team.AssistantCandidate, error) {
+						return []team.Member{{Name: "alpha", Bench: true, State: "leased"}, {Name: "beta", State: "leased"}}, []team.AssistantCandidate{{Name: "beta"}}, nil
+					}
+				case "new epoch":
+					host.st.Epoch++
+				}
+				return "yes", nil
+			}
+			assignRole = func(context.Context, string, string, string, int64) (string, error) { actions++; return "ok", nil }
+			editMembership = func(context.Context, string, string) error { actions++; return nil }
+			_, err := runTeam(t, strings.Fields(tc.command)...)
+			switch tc.change {
+			case "need number":
+				if questions != 0 || actions != 0 || err == nil || !strings.Contains(err.Error(), "--confirm 17") {
+					t.Fatal(questions, actions, err)
+				}
+			case "allowed":
+				if questions != 1 || actions != 1 || err != nil {
+					t.Fatal(questions, actions, err)
+				}
+			default:
+				if questions != 1 || actions != 0 || err == nil {
+					t.Fatal(questions, actions, err)
+				}
+			}
+		})
 	}
 }

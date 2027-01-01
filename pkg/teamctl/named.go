@@ -293,7 +293,7 @@ func runNamed(ctx context.Context, caller bus.ProvenCaller, verb, raw string, op
 	if verb == "stop" || verb == "restart" {
 		for _, a := range selected.live {
 			if caller.Session != "" && caller.Session == a.ID {
-				return r, fmt.Errorf("this session cannot finish its own countdown. From another terminal run: bashy team %s %s", verb, name)
+				return r, fmt.Errorf("this session cannot finish its own countdown. Ask your supervisor or the personal assistant to run: bashy team %s %s", verb, name)
 			}
 		}
 	}
