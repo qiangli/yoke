@@ -325,3 +325,29 @@ func TestOrderEligibility(t *testing.T) {
 		})
 	}
 }
+
+func TestBriefSavedSession(t *testing.T) {
+	namedFixture(t)
+	a := teamrun.Agent{Name: "alpha", ID: "saved", Session: "old", Kind: "interactive", Conversation: "fixture-history", Sandbox: "read-only"}
+	inv := inventory{members: []team.Member{{Name: "alpha", Bench: true}}}
+	inspectNamed = func() (inventory, error) { return inv, nil }
+	calls := 0
+	launchNamed = func(_ context.Context, got teamrun.Agent) (string, error) {
+		calls++
+		if got.Conversation != a.Conversation || got.Sandbox != a.Sandbox || got.ID != a.ID {
+			t.Fatal(got)
+		}
+		return "restored", nil
+	}
+	if ok, err := StartSavedForBrief(t.Context(), "alpha"); err != nil || ok || calls != 0 {
+		t.Fatal(ok, err)
+	}
+	inv.saved = []teamrun.Agent{a, a}
+	if _, err := StartSavedForBrief(t.Context(), "alpha"); err == nil || calls != 0 {
+		t.Fatal("ambiguous", err)
+	}
+	inv.saved = []teamrun.Agent{a}
+	if ok, err := StartSavedForBrief(t.Context(), "alpha"); err != nil || !ok || calls != 1 {
+		t.Fatal(ok, err, calls)
+	}
+}

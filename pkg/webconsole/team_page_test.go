@@ -639,3 +639,40 @@ func TestLiveAssistantPoolLaunch(t *testing.T) {
 		t.Fatal(launches, posts, err)
 	}
 }
+
+func TestBriefRestoredAssistant(t *testing.T) {
+	h, _, owner, p := setupTeamTestEnv(t)
+	for _, key := range []string{"BASHY_ROOM_DIR", "BASHY_MB_DIR", "BASHY_MEET_DIR", "BASHY_AGENT_MEMORY_DIR"} {
+		t.Setenv(key, t.TempDir())
+	}
+	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := team.AssignAssistant(currentOSUser(), "yara-tm"); err != nil {
+		t.Fatal(err)
+	}
+	old, open := restoreBriefAssistant, teamPoolOpen
+	t.Cleanup(func() { restoreBriefAssistant = old; teamPoolOpen = open })
+	teamPoolOpen = func(context.Context) (*agentpool.Pool, error) { t.Fatal("attempted a fresh launch"); return nil, nil }
+	calls := 0
+	restoreBriefAssistant = func(_ context.Context, name string) (bool, error) {
+		calls++
+		if name != "yara-tm" {
+			t.Fatal(name)
+		}
+		if calls == 1 {
+			return false, errors.New("restore failed")
+		}
+		return true, room.Join(room.Card{ID: "back", Member: name, Mode: "interactive", PID: os.Getpid(), CtlSock: "fixture", Caps: []string{chat.SteerInboxPrefix + "chat-steer-back"}})
+	}
+	for _, want := range []int{409, 202, 202} {
+		w := teamReq(h, "POST", "/api/today/chat/messages", "localhost", "http://localhost", `{"seat":"assistant","text":"hello"}`, owner, false)
+		if w.Code != want {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	posts, _, _, err := bus.Unseen("chat-steer-back", 10)
+	if err != nil || calls != 2 || len(posts) != 2 {
+		t.Fatal(calls, posts, err)
+	}
+}

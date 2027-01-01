@@ -300,6 +300,41 @@ func runLocked(ctx context.Context, caller bus.ProvenCaller, verb, raw string, o
 	if err != nil {
 		return r, err
 	}
+	return runSelected(ctx, caller, verb, name, opts, fromNote, all, selected)
+}
+
+// StartSavedForBrief uses the named start path under the same lock. Only
+// absence of a saved session allows the console to start a fresh pool chat.
+func StartSavedForBrief(ctx context.Context, holder string) (bool, error) {
+	release, err := teamrun.Restoring()
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	if err := teamrun.MayStart(); err != nil {
+		return false, err
+	}
+	all, err := inspectNamed()
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(all.saved, func(a teamrun.Agent) bool { return strings.EqualFold(a.Name, holder) }) {
+		return false, nil
+	}
+	selected, name, err := all.selectName(holder)
+	if err != nil {
+		return false, err
+	}
+	if len(selected.saved) != 1 || selected.saved[0].Kind == "weave" {
+		return false, errors.New("choose a saved conversation on Team")
+	}
+	_, err = runSelected(ctx, bus.ProvenCaller{Person: true}, "start", name, teamrun.Options{}, false, all, selected)
+	return err == nil, err
+}
+
+func runSelected(ctx context.Context, caller bus.ProvenCaller, verb, name string, opts teamrun.Options, fromNote bool, all, selected inventory) (Result, error) {
+	var r Result
+	var err error
 	if opts.GroupID != "" {
 		if verb == "stop" {
 			for i := range selected.live {

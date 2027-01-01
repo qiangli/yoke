@@ -30,6 +30,7 @@ import (
 	"github.com/qiangli/yoke/pkg/resources"
 	"github.com/qiangli/yoke/pkg/src/home"
 	"github.com/qiangli/yoke/pkg/team"
+	"github.com/qiangli/yoke/pkg/teamctl"
 	"github.com/qiangli/yoke/pkg/weave"
 )
 
@@ -606,7 +607,23 @@ func (s *server) consoleHostAllowed(r *http.Request) bool {
 	return false
 }
 
+var restoreBriefAssistant = teamctl.StartSavedForBrief
+
 func startBriefAssistant(ctx context.Context, name string) (string, error) {
+	restored, err := restoreBriefAssistant(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	if restored {
+		seats, err := meet.TodaySeats()
+		if err != nil {
+			return "", err
+		}
+		if !seats[0].CanReceiveNow() {
+			return "", meet.ErrTodaySeat
+		}
+		return seats[0].Window().ID, nil
+	}
 	p, err := teamPoolOpen(ctx)
 	if err != nil {
 		return "", err
