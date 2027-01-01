@@ -49,6 +49,9 @@ const (
 // limits.
 const buildConfinedOS = "darwin"
 
+// buildOS is the system the verifier runs on; a variable for tests.
+var buildOS = runtime.GOOS
+
 type nodePackage struct {
 	Scripts              map[string]string `json:"scripts"`
 	Dependencies         map[string]string `json:"dependencies"`
@@ -122,6 +125,10 @@ func appBuild(ctx context.Context, o Options, frozen string) (*evidence.CheckRes
 		}
 	}
 
+	if buildOS != buildConfinedOS {
+		return refuse(fmt.Sprintf("this app has a build step and a build cannot be confined on %s yet, so it is not verified; verify it with bashy on macOS", buildOS))
+	}
+
 	// The candidate's committed or leftover node_modules is never used.
 	modules := filepath.Join(dir, "node_modules")
 	if err := os.RemoveAll(modules); err != nil {
@@ -136,9 +143,6 @@ func appBuild(ctx context.Context, o Options, frozen string) (*evidence.CheckRes
 		}
 	}
 
-	if runtime.GOOS != buildConfinedOS {
-		return refuse(fmt.Sprintf("this app has a build step and a build cannot be confined on %s yet, so it is not verified; verify it with bashy on macOS", runtime.GOOS))
-	}
 	missing := func(why string) (*evidence.CheckResult, string, error) {
 		return refuse(fmt.Sprintf("build tool missing: npm cannot run (%s); run `bashy npm --version` to install it, then verify again", why))
 	}

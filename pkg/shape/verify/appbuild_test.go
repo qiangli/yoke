@@ -244,6 +244,20 @@ func TestVerifyBuildUsesOnlyInstalledDependencies(t *testing.T) {
 	wantRefused(t, r, runs, "changes the dependencies")
 }
 
+// The first reason named where no build can run is that one, not a dependency
+// the principal would install for nothing.
+func TestVerifyBuildUnconfinedRefusesBeforeDependencies(t *testing.T) {
+	useNPM(t, true)
+	old := buildOS
+	buildOS = "linux"
+	t.Cleanup(func() { buildOS = old })
+	app := map[string]string{"package.json": withDeps}
+	for _, checkout := range []string{"", tree(t, app), tree(t, map[string]string{"package.json": withBuild})} {
+		r, runs := verifyApp(t, appCase{base: app, deps: checkout})
+		wantRefused(t, r, runs, "cannot be confined on linux")
+	}
+}
+
 // A link for package.json would have the verifier write outside the clone.
 func TestVerifyBuildRefusesLinkedPackage(t *testing.T) {
 	useNPM(t, true)
