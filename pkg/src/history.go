@@ -632,6 +632,12 @@ func restoreUnlocked(home, app, rev, principal string, opts RestoreOptions) (Act
 	if err := requireCheckpoint(home, app, principal, targetSHA, st.LastKnownGood); err != nil {
 		return out, err
 	}
+	// Ask the boundary before the gate runs or the line records anything.
+	// Going back never carries an acceptance: database changes go forward only.
+	change := state.Switch{Repo: dir, Base: base}
+	if err := store.CheckActive(targetSHA, change); err != nil {
+		return out, fmt.Errorf("src: restore refused: %w", err)
+	}
 	verdict, err := opts.Gate.Check(targetSHA, base, principal)
 	if err != nil {
 		return out, fmt.Errorf("src: restore refused: %w", err)
@@ -676,8 +682,7 @@ func restoreUnlocked(home, app, rev, principal string, opts RestoreOptions) (Act
 		}
 		st.FinishGenie(lesson)
 	}
-	// Going back never carries an acceptance: database changes go forward only.
-	if err := store.SetActive(st, targetSHA, state.Switch{Repo: dir, Base: base}); err != nil {
+	if err := store.SetActive(st, targetSHA, change); err != nil {
 		return out, err
 	}
 	event, revision := "restore", targetSHA

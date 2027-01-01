@@ -132,7 +132,7 @@ func TestSetActiveIsTheDatabaseBoundary(t *testing.T) {
 var boundarySites = map[string]string{
 	"pkg/src/activate.go:activateUnlocked":         "pkg/src:TestReviewAdoptMigrationNeedsAcceptance",
 	"pkg/src/history.go:restoreUnlocked":           "pkg/src:TestForwardOnlyUndoAndRestore",
-	"pkg/src/genie_app.go:undoGenieApp":            "pkg/shape/state:TestSetActiveIsTheDatabaseBoundary", // "retiring an app with a schema"
+	"pkg/src/genie_app.go:undoGenieApp":            "pkg/src:TestReviewRefusedRetireKeepsRegistration",
 	"pkg/shape/db_forward.go:AcceptDatabaseChange": "pkg/shape:TestDatabaseChangeRequiresAcceptancePerChange",
 	"pkg/shape/production.go:Activate":             "pkg/shape:TestReviewDeletingSchemaNeedsAcceptance",
 	"pkg/shape/service.go:approve":                 "pkg/shape:TestDatabaseChangeRequiresAcceptancePerChange",

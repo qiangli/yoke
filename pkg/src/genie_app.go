@@ -21,6 +21,11 @@ func undoGenieApp(home, app, p string, s *state.Store, st state.State, retire bo
 	if rev, e := ygit.ResolveCommit(a.Source, "HEAD"); e != nil || rev != st.ActiveRevision {
 		return ActivateResult{}, ErrStaleBase
 	}
+	// Ask the boundary before the registration goes.
+	change := state.Switch{Repo: a.Source}
+	if e := s.CheckActive("", change); e != nil {
+		return ActivateResult{}, e
+	}
 	if e := cat.RemoveApp(app); e != nil {
 		return ActivateResult{}, e
 	}
@@ -30,7 +35,7 @@ func undoGenieApp(home, app, p string, s *state.Store, st state.State, retire bo
 	}
 	out := ActivateResult{Removed: true, Previous: st.ActiveRevision, App: app, Principal: p}
 	st.FinishGenie(outcome)
-	if err := s.SetActive(st, "", state.Switch{Repo: a.Source}); err != nil {
+	if err := s.SetActive(st, "", change); err != nil {
 		return out, err
 	}
 	out.RevertNS = time.Since(start).Nanoseconds()

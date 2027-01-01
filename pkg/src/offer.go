@@ -423,6 +423,11 @@ func adoptUnlocked(home, app, offerTarget, principal string, opts AdoptOptions) 
 		return AdoptResult{}, err
 	}
 
+	// Ask the boundary before anything is verified or recorded.
+	if err := store.CheckActive(candidateSHA, state.Switch{Repo: dir, Base: oursSHA}); err != nil {
+		return AdoptResult{}, fmt.Errorf("src: adopt refused: %w", err)
+	}
+
 	gate := opts.Gate
 	if gate == nil {
 		gate, err = adoptGate(home, dir, principal, oursSHA, candidateSHA, opts.Runner)
