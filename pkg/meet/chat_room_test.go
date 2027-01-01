@@ -681,6 +681,7 @@ func TestRoomStoppedToStillGetsOtherReplies(t *testing.T) {
 func TestLocalChatCommandsJSON(t *testing.T) {
 	chatRoomEnv(t)
 	seatEverything(t)
+	t.Setenv(meetDepthEnv, "")
 	t.Chdir(t.TempDir()) // the CLI stamps its cwd onto the room it opens
 	withFakeAgent(t, "cli answer")
 
