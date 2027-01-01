@@ -121,11 +121,39 @@ func TestTeamPageRunningStewardSession(t *testing.T) {
 	}
 }
 
+func isolateBossFleet(t *testing.T) {
+	t.Helper()
+	t.Setenv("BASHY_FLEET_DIR", t.TempDir())
+	// A per-kind directory takes precedence over the fleet directory.
+	t.Setenv("BASHY_AGENTS_DIR", "")
+	t.Setenv("BASHY_AGENTS_PATH", "")
+}
+
+func TestAssistantNicknameStaysInItsFleet(t *testing.T) {
+	// The first store resolves a nickname. The second uses the same
+	// spelling as a literal member ID and must not pick the first agent.
+	for _, want := range []string{"boss-own", "fern"} {
+		t.Setenv("BASHY_HOME", t.TempDir())
+		isolateBossFleet(t)
+		if want == "boss-own" {
+			a := fleet.Agent{Name: "boss-own", Nick: "Fern", Tool: "claude", Model: "m1"}
+			if err := fleet.New().SaveAgent(a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		liveChatFixture(t, "fern")
+		if got, _ := team.CurrentAssistant(); got != want {
+			t.Fatalf("assistant holder = %q, want %q", got, want)
+		}
+	}
+}
+
 // 1e3279665e1b: sprint waits stay off individual board/desktop even with nobody
 // above running; multiple unwatched agents collapse to ONE aggregate entry;
 // owner-opened unsprinted sessions go to running steward then running assistant;
 // permission and sign-in always reach the owner.
 func TestTodayWaitBossRuleAndAggregate(t *testing.T) {
+	isolateBossFleet(t)
 	isolateNeedsStore(t)
 	h, s, cookie := newTodayChatTestServer(t)
 	oldStill, oldAsst, oldStew := waitStillFor, currentAssistant, currentSteward
