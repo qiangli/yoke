@@ -445,3 +445,20 @@ func TestStopThatWasCutOff(t *testing.T) {
 		t.Fatalf("%+v %v", st, err)
 	}
 }
+
+func TestEmptyForemanStopsImmediately(t *testing.T) {
+	c := newComputer(t)
+	var ended time.Duration
+	c.onExit = func(a Agent) {
+		if a.Empty {
+			ended = c.now.Sub(c.began)
+		}
+	}
+	st, err := c.run(t, Options{Limit: 10 * time.Minute}, Agent{ID: "empty", Name: "empty", Kind: "foreman", Empty: true, Idle: true, Rank: Worker}, Agent{ID: "working", Name: "busy", Kind: "foreman", Rank: Manager})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.gone["empty"] != "exit" || ended != 0 || slices.Contains(c.asked, "empty") || c.gone["working"] != "kill" || c.now.Sub(c.began) < 10*time.Minute || len(st.Back()) != 1 || st.Back()[0].ID != "working" {
+		t.Fatalf("ended at %v, asked %v, result %v, back %v", ended, c.asked, c.gone, st.Back())
+	}
+}

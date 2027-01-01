@@ -119,7 +119,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 			return err
 		}
 		for n, a := range agents {
-			if o.Now && a.Idle || a.Rank == Steward {
+			if a.Empty || o.Now && a.Idle || a.Rank == Steward {
 				continue // an idle agent ends at once; the steward's own stop asks
 			}
 			asking.Go(func() {
@@ -162,7 +162,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 				switch {
 				case !ops.Alive(a):
 					act = func() Agent { return Agent{State: Ended, Why: "had already left"} }
-				case turn && a.Rank == Steward,
+				case a.Empty, turn && a.Rank == Steward,
 					a.State == Ready && (turn || due),
 					o.Now && a.Idle && turn:
 					act = func() Agent { return leave(ops, a) }
