@@ -542,7 +542,7 @@ func newOpenCmd() *cobra.Command {
 	f.StringArrayVar(&chatCc, "chat-cc", nil,
 		"local chat room: a reader that is never asked (repeatable, requires --chat-to)")
 	f.BoolVar(&jsonOut, "json", false,
-		"emit the created session (and, for a chat room, the posted event) as JSON")
+		"emit the created session as JSON")
 	return cmd
 }
 
@@ -1104,19 +1104,62 @@ func newReadCmd() *cobra.Command {
 		Short: "read unread board messages for a participant",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			reader := canonAgent(strings.TrimSpace(strings.TrimPrefix(as, "@")))
-			if reader == "" {
-				return fmt.Errorf("meet: --as NAME is required")
-			}
 			if wait < 0 {
 				return fmt.Errorf("meet: --wait cannot be negative")
 			}
 			if limit < 0 {
 				return fmt.Errorf("meet: --limit cannot be negative")
 			}
+			reader := canonAgent(strings.TrimSpace(strings.TrimPrefix(as, "@")))
 			st, err := roomOf(args[0])
 			if err != nil {
+				if reader == "" {
+					return fmt.Errorf("meet: --as NAME is required")
+				}
 				return err
+			}
+			if st.chat() {
+				if reader == "" {
+					reader = st.Human
+				}
+				if wait > 0 {
+					return fmt.Errorf("meet: --wait is only for boards, not chat room %s", st.ID)
+				}
+				events, err := readRoomTranscript(st.ID)
+				if err != nil {
+					return err
+				}
+				seen := SeenSeq(st.ID, reader)
+				var unread []Event
+				for i, e := range events {
+					if int64(i+1) > seen {
+						unread = append(unread, e)
+					}
+				}
+				older := 0
+				if limit > 0 && len(unread) > limit {
+					older = len(unread) - limit
+					unread = unread[older:]
+				}
+				w := cmd.OutOrStdout()
+				for _, e := range unread {
+					writeEvent(w, e, jsonOut)
+				}
+				if older > 0 && !jsonOut {
+					fmt.Fprintf(cmd.ErrOrStderr(), "%d older event(s) hidden by --limit\n", older)
+				}
+				if !peek {
+					if err := MarkSeenThrough(st.ID, reader, int64(len(events))); err != nil {
+						return err
+					}
+				}
+				if len(unread) == 0 && !jsonOut {
+					fmt.Fprintf(cmd.ErrOrStderr(), "EMPTY (seen through %d)\n", seen)
+				}
+				return nil
+			}
+			if reader == "" {
+				return fmt.Errorf("meet: --as NAME is required")
 			}
 			if !st.board() {
 				return fmt.Errorf("meet: room %s is not a board", st.ID)

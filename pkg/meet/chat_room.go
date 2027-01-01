@@ -1,10 +1,17 @@
 package meet
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/team"
 )
 
 // The local chat room of today-chat's first cut (INTERFACE.md): a To/Cc
@@ -13,9 +20,9 @@ import (
 // agent's turn is a separate local turn built from the room's own transcript
 // (A-235 through A-243).
 
-// createChatRoom opens — or reuses — the local chat room for one To/Cc
-// composition and one human. The same open composition returns the same room
-// so a follow-up continues it; a different composition never reuses a room.
+// createChatRoom always opens a NEW local chat room for one To/Cc composition
+// and one human. Follow-ups continue via the room's ID; a new composition
+// never reuses an existing room, even with identical To/Cc and topic.
 func createChatRoom(opts CreateOptions) (*State, error) {
 	to, cc, err := parseChatRoster(opts.ChatTo, opts.ChatCc)
 	if err != nil {
@@ -28,9 +35,6 @@ func createChatRoom(opts CreateOptions) (*State, error) {
 		// this is reached.
 		human = humanName()
 	}
-	if st := reuseChatRoom(human, to, cc); st != nil {
-		return st, nil
-	}
 	participants := append(append([]string(nil), to...), cc...)
 	topic := strings.TrimSpace(opts.Topic)
 	if topic == "" {
@@ -39,64 +43,154 @@ func createChatRoom(opts CreateOptions) (*State, error) {
 			topic += " (cc: " + strings.Join(cc, ", ") + ")"
 		}
 	}
+	now := nowFn()
 	cwd, _ := os.Getwd()
 	st := &State{
-		ID: newID(topic, nowFn()), Room: assignRoom(), Topic: topic,
+		Room: assignRoom(), Topic: topic,
 		Participants: participants,
 		ChatTo:       append([]string(nil), to...),
 		ChatCc:       append([]string(nil), cc...),
 		Human:        human, Initiator: human,
 		Status: "open", Cwd: cwd, Out: OutStore,
-		TurnTimeout: "20m", Created: nowFn(),
+		TurnTimeout: "20m", Created: now,
 	}
 	if err := st.Validate(); err != nil {
 		return nil, err
 	}
+	id, dir, err := allocateChatRoomID(topic, now)
+	if err != nil {
+		return nil, err
+	}
+	st.ID = id
 	if err := st.save(); err != nil {
+		_ = os.Remove(dir)
 		return nil, err
 	}
 	return st, nil
 }
 
+// allocateChatRoomID generates a fresh unique session id for a new local chat
+// room and atomically reserves its store directory so back-to-back opens —
+// even within the same second, under a fixed clock, or with identical topic
+// and roster — never collide or overwrite an existing room.
+func allocateChatRoomID(topic string, now time.Time) (string, string, error) {
+	base, err := baseDir()
+	if err != nil {
+		return "", "", err
+	}
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		return "", "", err
+	}
+	prefix := fmt.Sprintf("%s-%s-", now.Format("2006-01-02"), slugify(topic))
+	for i := 0; i < 32; i++ {
+		var rnd [6]byte
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return "", "", fmt.Errorf("meet: allocate chat room id: %w", err)
+		}
+		id := prefix + hex.EncodeToString(rnd[:])
+		dir := filepath.Join(base, id)
+		err := os.Mkdir(dir, 0o755)
+		if err == nil {
+			return id, dir, nil
+		}
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		return "", "", err
+	}
+	return "", "", fmt.Errorf("meet: could not allocate a unique chat room id")
+}
+
+// chatTeamMembers returns the actual local team roster (matching /api/team),
+// excluding arbitrary fleet agents that are not members of this team.
+func chatTeamMembers() ([]team.Member, error) {
+	current, _, err := team.TeamMemberList()
+	if err != nil {
+		return nil, fmt.Errorf("meet: load team roster: %w", err)
+	}
+	var roster []team.Member
+	for _, work := range team.GroupWork(current) {
+		m := work.Member
+		if !m.Bench && !m.Working() && len(m.Seats) == 0 {
+			continue
+		}
+		if strings.TrimSpace(m.Name) == "" {
+			continue
+		}
+		roster = append(roster, m)
+	}
+	return roster, nil
+}
+
+// resolveTeamMember matches a typed member name (canonical name or nickname)
+// against this computer's actual team roster and returns its canonical name.
+func resolveTeamMember(raw string, roster []team.Member) (string, bool) {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+	if trimmed == "" {
+		return "", false
+	}
+	canon := canonAgent(trimmed)
+	for _, m := range roster {
+		if strings.EqualFold(m.Name, canon) || strings.EqualFold(m.Name, trimmed) {
+			return m.Name, true
+		}
+		if m.Nick != "" && strings.EqualFold(m.Nick, trimmed) {
+			return m.Name, true
+		}
+	}
+	return "", false
+}
+
 // parseChatRoster canonicalizes and validates a chat room's mail lines: every
-// name must be a registered team member, at least one To is required,
+// name must belong to this team's actual roster, at least one To is required,
 // duplicates collapse to one addressee, To and Cc are disjoint, and one To
 // with no Cc is refused as the direct chat it is — the 1:1 conversation keeps
 // its own path (A-235, A-242).
 func parseChatRoster(to, cc []string) ([]string, []string, error) {
-	canon := func(names []string) []string {
+	roster, err := chatTeamMembers()
+	if err != nil {
+		return nil, nil, err
+	}
+	resolveLine := func(names []string) ([]string, error) {
 		var out []string
 		seen := map[string]bool{}
-		for _, name := range names {
-			name = canonAgent(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "@")))
-			if name == "" {
+		for _, raw := range names {
+			trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+			if trimmed == "" {
 				continue
 			}
-			key := seatIdentityKey(name)
+			member, ok := resolveTeamMember(trimmed, roster)
+			if !ok {
+				return nil, fmt.Errorf("meet: %q is not a member of this team — choose members from your team list (`bashy team show`)", trimmed)
+			}
+			if err := routableSeat(member); err != nil {
+				return nil, err
+			}
+			key := seatIdentityKey(member)
 			if seen[key] {
 				continue // a repeated name is one addressee, not two
 			}
 			seen[key] = true
-			out = append(out, name)
+			out = append(out, member)
 		}
-		return out
+		return out, nil
 	}
-	to, cc = canon(to), canon(cc)
-	// Team validation first, so a name that is no member is reported as that
-	// rather than as a direct chat with somebody who does not exist.
-	for _, name := range append(append([]string(nil), to...), cc...) {
-		if err := routableSeat(name); err != nil {
-			return nil, nil, err
-		}
+	// Team validation first, before single-To redirect, so any unknown name or
+	// registered agent outside this team is rejected as a nonmember rather than
+	// redirected to a 1:1 direct chat.
+	to, err = resolveLine(to)
+	if err != nil {
+		return nil, nil, err
+	}
+	cc, err = resolveLine(cc)
+	if err != nil {
+		return nil, nil, err
 	}
 	if len(to) == 0 {
 		if len(cc) > 0 {
 			return nil, nil, fmt.Errorf("meet: a chat room needs at least one To name; Cc only names readers")
 		}
 		return nil, nil, fmt.Errorf("meet: a chat room needs at least one To name")
-	}
-	if len(to) == 1 && len(cc) == 0 {
-		return nil, nil, fmt.Errorf("meet: one To with no Cc is a direct chat, not a room — keep the 1:1 with %s (bashy meet dm %s)", to[0], to[0])
 	}
 	for _, name := range cc {
 		for _, addressee := range to {
@@ -105,49 +199,10 @@ func parseChatRoster(to, cc []string) ([]string, []string, error) {
 			}
 		}
 	}
+	if len(to) == 1 && len(cc) == 0 {
+		return nil, nil, fmt.Errorf("meet: one To with no Cc is a direct chat, not a room — keep the 1:1 with %s (bashy meet dm %s)", to[0], to[0])
+	}
 	return to, cc, nil
-}
-
-// reuseChatRoom finds the OPEN chat room this human already owns with exactly
-// this To/Cc composition, so a follow-up on the same roster continues one
-// room. A closed room is never reused, and neither is a different roster.
-func reuseChatRoom(human string, to, cc []string) *State {
-	sessions, err := openRooms()
-	if err != nil {
-		return nil
-	}
-	for _, s := range sessions {
-		if s.Status != "open" || !s.chat() {
-			continue
-		}
-		if strings.TrimSpace(s.Human) == "" || !strings.EqualFold(strings.TrimSpace(s.Human), human) {
-			continue
-		}
-		if sameChatLine(s.ChatTo, to) && sameChatLine(s.ChatCc, cc) {
-			return s
-		}
-	}
-	return nil
-}
-
-// sameChatLine compares two mail lines as multisets of seats: the order a
-// caller typed names in does not change which room the composition names.
-func sameChatLine(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	counts := map[string]int{}
-	for _, name := range a {
-		counts[seatIdentityKey(name)]++
-	}
-	for _, name := range b {
-		key := seatIdentityKey(name)
-		counts[key]--
-		if counts[key] < 0 {
-			return false
-		}
-	}
-	return true
 }
 
 // chatTurnTargets resolves the seats that answer one person's message in a
@@ -181,6 +236,15 @@ func chatTurnTargets(st *State, ev Event) []string {
 func chatFailedNote(failed []string) string {
 	sort.Strings(failed)
 	return strings.Join(failed, ", ") + " did not answer this message: its turn stopped."
+}
+
+// chatCcRefusal is the refusal returned when a Cc reader tries to answer in a
+// chat room (A-236, A-242): Cc agents are not asked and their answers are not
+// taken.
+func chatCcRefusal(st *State, who string) error {
+	return wrongModeError{cause: fmt.Errorf(
+		"meet: %s is in Cc (reads only) in room %s — its answers are not taken",
+		who, st.roomRef())}
 }
 
 // chatRosterFixed is the refusal every roster verb answers for a chat room.

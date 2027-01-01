@@ -91,7 +91,7 @@ func answerPost(st *State, ev Event) func() {
 				// same visible acknowledgement as a live delivery, even
 				// when the observer misses the transient speaking frame.
 				answer, aerr := answerAddress(context.Background(), current, name, ev.Text, func() chat.Runner {
-					if len(targets) > 1 {
+					if !isChat && len(targets) > 1 {
 						_, _ = record(current, "note", otelServiceName, "", "starting a turn for "+name)
 					}
 					return runner()

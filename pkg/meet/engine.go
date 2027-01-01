@@ -305,13 +305,19 @@ func classifyTurn(st *State, name, question, out string, exit int, err error, el
 	switch {
 	case err != nil && isTimeout(err, elapsed, budget):
 		ev.Status = statusTimeout
-		ev.Text = fmt.Sprintf("(%s timed out after %s)", name, budget)
+		if !st.chat() {
+			ev.Text = fmt.Sprintf("(%s timed out after %s)", name, budget)
+		}
 	case err != nil:
 		// A failed turn is recorded as a SHORT marker — never the raw error
 		// output (agent CLI banners/tracebacks would pollute the transcript and,
 		// replayed as context, crash the next agent). It is not offloaded.
+		// In a chat room, leave Text empty so no private failure detail enters
+		// the transcript; answerPost records one clean room note instead (A-243).
 		ev.Status = statusError
-		ev.Text = fmt.Sprintf("(%s unavailable this turn: %s)", name, oneLine(sanitizeTurn(shortErr(out, err))))
+		if !st.chat() {
+			ev.Text = fmt.Sprintf("(%s unavailable this turn: %s)", name, oneLine(sanitizeTurn(shortErr(out, err))))
+		}
 	default:
 		// Extract the assistant's words from any structured transport (Claude
 		// stream-json, first-party NDJSON) BEFORE sanitizing, so the record holds

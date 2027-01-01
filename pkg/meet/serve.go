@@ -653,7 +653,7 @@ func handleRoomCreate(w http.ResponseWriter, r *http.Request) {
 	// A chat room is opened by its mail lines alone (today-chat first cut):
 	// there is no facilitator to pick and no participants list — the caller's
 	// verified identity is the human, and the roster is exactly To plus Cc.
-	if len(body.ChatTo) > 0 || len(body.ChatCc) > 0 {
+	if body.ChatTo != nil || body.ChatCc != nil {
 		if len(body.Participants) > 0 || strings.TrimSpace(body.Owner) != "" || strings.TrimSpace(body.Human) != "" {
 			apiErr(w, errors.New("meet: a chat room is opened by its To and Cc lines alone; drop participants/owner/human"))
 			return

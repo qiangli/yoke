@@ -1,15 +1,19 @@
 package meet
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/fleet/fleettest"
@@ -17,22 +21,55 @@ import (
 )
 
 // The local chat room of today-chat's first cut (INTERFACE.md, contract
-// A-235 through A-243): a To/Cc roster fixed at creation, in which only the
-// distinct names of the To line answer a person's message; a Cc name only
-// reads; an agent's reply addresses and wakes nobody; the transcript starts
-// empty and turns are built from it alone, never from a 1:1 chat.
+// A-235 through A-243): a To/Cc roster fixed at creation from this team's
+// actual roster, in which only the distinct names of the To line answer a
+// person's message; a Cc name only reads and its answers are not taken; an
+// agent's reply addresses and wakes nobody; every new composition opens a
+// brand new room with an empty transcript; and turns are built from that
+// room's transcript alone, never from a 1:1 chat.
 
-// chatRoomEnv isolates the room store the way newRoom does, for the chat-room
-// surface: fixture human "qiangli", the test ring as the team, and a live-room
-// registry the tests can claim seats in.
+const (
+	fixtureHuman    = "person"
+	fixtureToA      = "codex-gpt5.4-mini"
+	fixtureToB      = "claude-sonnet5"
+	fixtureCc       = "claude-fable5"
+	fixtureOutsider = "opencode-kimi-k2.6" // registered in fleet ring, NOT on this team
+)
+
+// chatRoomEnv isolates the room store and team roster with synthetic fixture
+// identities: human "person", the fleet test ring, and a fixture team bench
+// containing fixtureToA, fixtureToB, and fixtureCc (while excluding
+// fixtureOutsider even though it is registered in the fleet catalog).
 func chatRoomEnv(t *testing.T) {
 	t.Helper()
-	t.Setenv("BASHY_MEET_DIR", t.TempDir())
-	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
-	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	home := t.TempDir()
+	for _, key := range []string{"HOME", "USERPROFILE", "BASHY_HOME"} {
+		t.Setenv(key, home)
+	}
+	t.Setenv("BASHY_MEET_DIR", filepath.Join(home, "meet"))
+	t.Setenv("BASHY_CAPABILITY_DIR", filepath.Join(home, "capability"))
+	t.Setenv("BASHY_ROOM_DIR", filepath.Join(home, "room"))
+	t.Setenv("BASHY_BUS_DIR", filepath.Join(home, "bus"))
+	t.Setenv("BASHY_MB_DIR", filepath.Join(home, "mb"))
+	t.Setenv("BASHY_ASK_DIR", filepath.Join(home, "ask"))
+	runtimeDir := filepath.Join(home, "runtime")
+	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
 	fleettest.Ring(t)
-	t.Setenv("USER", "qiangli")
-	t.Setenv("BASHY_PRINCIPAL", "")
+	poolDir := filepath.Join(home, "fleet", "pool")
+	if err := os.MkdirAll(poolDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings := `{"bindings":["` + fixtureToA + `","` + fixtureToB + `","` + fixtureCc + `"]}`
+	if err := os.WriteFile(filepath.Join(poolDir, "settings.json"), []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("USER", fixtureHuman)
+	for _, key := range []string{"BASHY_PRINCIPAL", "BASHY_AGENT", "BASHY_AGENT_ID", "BASHY_INSTANCE", "WEAVE_AGENT", "WEAVE_STORY"} {
+		t.Setenv(key, "")
+	}
 	old := nowFn
 	nowFn = fixedNow
 	t.Cleanup(func() { nowFn = old })
@@ -71,30 +108,41 @@ func refuseChatRoomForTest(t *testing.T, srv *httptest.Server, body map[string]a
 	return apiErrorOf(t, raw)
 }
 
-// A-238: a new room starts with an empty transcript — no line of any 1:1 chat
-// and no line of any other room is copied into it. The roster is exactly To
-// plus Cc and the human; the same composition reuses the open room, a new
-// composition never does, and a roster verb cannot change a fixed roster.
+func transcriptContains(events []Event, needle string) bool {
+	for _, e := range events {
+		if strings.Contains(e.Text, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// A-238: every new composition opens a brand NEW room with a fresh unique ID
+// and an empty transcript — even immediately under a fixed clock, with the
+// same topic, and with identical or different rosters. Nothing from any 1:1
+// chat or prior room is copied into it, and prior rooms are never overwritten.
+// Only actual team members are accepted (rejected before single-To redirect).
 func TestRoomCreatedWithEmptyTranscript(t *testing.T) {
 	chatRoomEnv(t)
 	seatEverything(t)
+	withFakeAgent(t, "first room reply")
 
 	// A 1:1 chat with a private line exists before the room is opened.
-	dm, err := dmRoomFor("codex", "qiangli")
+	dm, err := dmRoomFor(fixtureToA, fixtureHuman)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := record(dm, "human", "qiangli", "human", "the private codeword is sapphire"); err != nil {
+	if _, err := record(dm, "human", fixtureHuman, "human", "the private codeword is sapphire"); err != nil {
 		t.Fatal(err)
 	}
 	srv := serveTest(t)
 
-	st := createChatRoomForTest(t, srv, "Check this", []string{"codex", "claude"}, []string{"claude-fable5"})
-	if st.Human != "qiangli" {
-		t.Errorf("human = %q, want the caller qiangli", st.Human)
+	st := createChatRoomForTest(t, srv, "Check this", []string{fixtureToA, fixtureToB}, []string{fixtureCc})
+	if st.Human != fixtureHuman {
+		t.Errorf("human = %q, want caller %q", st.Human, fixtureHuman)
 	}
-	if got := strings.Join(st.Participants, ","); got != "codex,claude,claude-fable5" {
-		t.Errorf("participants = %q, want exactly the To and Cc names plus nobody else", got)
+	if got := strings.Join(st.Participants, ","); got != fixtureToA+","+fixtureToB+","+fixtureCc {
+		t.Errorf("participants = %q, want exactly the To and Cc team members", got)
 	}
 	if st.Status != "open" {
 		t.Errorf("status = %q, want open", st.Status)
@@ -107,72 +155,138 @@ func TestRoomCreatedWithEmptyTranscript(t *testing.T) {
 		t.Fatalf("a new chat room must start with an empty transcript, got %+v", events)
 	}
 
-	// The same composition reuses the open room, so a follow-up continues it.
-	again := createChatRoomForTest(t, srv, "Check this", []string{"codex", "claude"}, []string{"claude-fable5"})
-	if again.ID != st.ID {
-		t.Errorf("the same To/Cc composition must reuse the open room: %q vs %q", again.ID, st.ID)
+	// Post a distinctive line into the first room.
+	const distinctive = "distinctive-first-room-line-9182"
+	resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": distinctive})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("post distinctive line: %d (%s)", resp.StatusCode, raw)
 	}
-	// A new composition never reuses the old room (its own topic, so the two
-	// sessions get distinct ids under the deterministic test clock).
-	fresh := createChatRoomForTest(t, srv, "Another roster", []string{"codex", "claude"}, nil)
-	if fresh.ID == st.ID {
-		t.Errorf("a new composition must open a new room, not reuse %q", st.ID)
+	awaitAnswers(t, &st)
+	firstEvents := mustTranscript(t, st.ID)
+	if !transcriptContains(firstEvents, distinctive) {
+		t.Fatalf("first room transcript missing posted line %q: %+v", distinctive, firstEvents)
+	}
+
+	// New composition immediately with the EXACT SAME topic and IDENTICAL
+	// To/Cc roster under fixedNow must create a NEW room with a distinct ID
+	// and an empty transcript carrying no prior line.
+	again := createChatRoomForTest(t, srv, "Check this", []string{fixtureToA, fixtureToB}, []string{fixtureCc})
+	if again.ID == st.ID {
+		t.Fatalf("a new composition with identical To/Cc must open a new room, not reuse %q", st.ID)
+	}
+	againEvents, err := readTranscript(again.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(againEvents) != 0 || transcriptContains(againEvents, distinctive) {
+		t.Fatalf("second room must start empty without prior line, got %+v", againEvents)
+	}
+	// First room's transcript must remain intact and unchanged.
+	afterSame := mustTranscript(t, st.ID)
+	if len(afterSame) != len(firstEvents) || !transcriptContains(afterSame, distinctive) {
+		t.Fatalf("first room transcript changed after opening identical-roster room: got %d vs %d", len(afterSame), len(firstEvents))
+	}
+
+	// New composition immediately with the EXACT SAME topic and a DIFFERENT
+	// roster under fixedNow must also get a distinct ID and never overwrite
+	// the first room's state or transcript.
+	diffRoster := createChatRoomForTest(t, srv, "Check this", []string{fixtureToA, fixtureToB}, nil)
+	if diffRoster.ID == st.ID || diffRoster.ID == again.ID {
+		t.Fatalf("same topic with different roster collided: %q vs %q / %q", diffRoster.ID, st.ID, again.ID)
+	}
+	if diffEvents, err := readTranscript(diffRoster.ID); err != nil || len(diffEvents) != 0 {
+		t.Fatalf("different-roster room must start empty, got err=%v events=%+v", err, diffEvents)
+	}
+	reloadedFirst, err := loadState(st.ID)
+	if err != nil {
+		t.Fatalf("reload first room after same-topic opens: %v", err)
+	}
+	if got := strings.Join(reloadedFirst.ChatCc, ","); got != fixtureCc {
+		t.Errorf("first room state was overwritten: chat_cc = %q, want %q", got, fixtureCc)
+	}
+	afterDiff := mustTranscript(t, st.ID)
+	if len(afterDiff) != len(firstEvents) || !transcriptContains(afterDiff, distinctive) {
+		t.Fatalf("first room transcript changed after opening different-roster room: got %d vs %d", len(afterDiff), len(firstEvents))
+	}
+
+	// One To plus Cc is a fresh room (not a 1:1 direct chat).
+	oneToOneCc := createChatRoomForTest(t, srv, "One To One Cc", []string{fixtureToA}, []string{fixtureCc})
+	if oneToOneCc.ID == "" || strings.Join(oneToOneCc.ChatTo, ",") != fixtureToA || strings.Join(oneToOneCc.ChatCc, ",") != fixtureCc {
+		t.Fatalf("one To + Cc state = %+v", oneToOneCc)
 	}
 
 	// The roster is fixed: invite is refused on a chat room.
-	resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/invite", map[string]string{"agent": "opencode"})
+	resp, raw = doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/invite", map[string]string{"agent": fixtureOutsider})
 	if resp.StatusCode != http.StatusConflict {
 		t.Errorf("invite into a chat room = %d (%s), want 409 — the roster is fixed", resp.StatusCode, raw)
 	}
-	if err := Kick(st.ID, "qiangli", "codex"); err == nil {
+	if err := Kick(st.ID, fixtureHuman, fixtureToA); err == nil {
 		t.Error("kick on a chat room must be refused — the roster is fixed")
 	}
 
-	// One To and no Cc is a direct chat, not a room.
-	if msg := refuseChatRoomForTest(t, srv, map[string]any{"chat_to": []string{"codex"}}); !strings.Contains(msg, "direct chat") {
+	// One To (actual team member) and no Cc is a direct chat, not a room.
+	if msg := refuseChatRoomForTest(t, srv, map[string]any{"chat_to": []string{fixtureToA}}); !strings.Contains(msg, "direct chat") {
 		t.Errorf("single-To refusal = %q, want it to name the direct chat", msg)
 	}
 	// A name in both lines is an overlap, not a reader.
-	if msg := refuseChatRoomForTest(t, srv, map[string]any{"chat_to": []string{"codex", "claude"}, "chat_cc": []string{"codex"}}); !strings.Contains(msg, "both To and Cc") {
+	if msg := refuseChatRoomForTest(t, srv, map[string]any{"chat_to": []string{fixtureToA, fixtureToB}, "chat_cc": []string{fixtureToA}}); !strings.Contains(msg, "both To and Cc") {
 		t.Errorf("overlap refusal = %q, want it to name the overlap", msg)
 	}
-	// A nonmember is refused by the team records.
-	if msg := refuseChatRoomForTest(t, srv, map[string]any{"chat_to": []string{"definitely-not-an-agent-xyz"}}); !strings.Contains(msg, "not a registered agent") {
-		t.Errorf("nonmember refusal = %q", msg)
+	// Registered fleet agent outside this team is rejected BEFORE single-To
+	// redirect, and also rejected in multi-member To or Cc lines.
+	if msg := refuseChatRoomForTest(t, srv, map[string]any{"chat_to": []string{fixtureOutsider}}); !strings.Contains(msg, "not a member of this team") {
+		t.Errorf("registered nonteam single-To refusal = %q, want team-membership refusal (not direct-chat redirect)", msg)
+	}
+	if msg := refuseChatRoomForTest(t, srv, map[string]any{"chat_to": []string{fixtureToA, fixtureOutsider}}); !strings.Contains(msg, "not a member of this team") {
+		t.Errorf("registered nonteam To refusal = %q", msg)
+	}
+	if msg := refuseChatRoomForTest(t, srv, map[string]any{"chat_to": []string{fixtureToA}, "chat_cc": []string{fixtureOutsider}}); !strings.Contains(msg, "not a member of this team") {
+		t.Errorf("registered nonteam Cc refusal = %q", msg)
+	}
+	// An unknown nonmember is rejected BEFORE single-To redirect.
+	if msg := refuseChatRoomForTest(t, srv, map[string]any{"chat_to": []string{"definitely-not-an-agent-xyz"}}); !strings.Contains(msg, "not a member of this team") {
+		t.Errorf("unknown nonmember single-To refusal = %q, want team-membership refusal", msg)
 	}
 	// Cc alone names no addressee.
-	if msg := refuseChatRoomForTest(t, srv, map[string]any{"chat_cc": []string{"claude-fable5"}}); !strings.Contains(msg, "at least one To") {
+	if msg := refuseChatRoomForTest(t, srv, map[string]any{"chat_cc": []string{fixtureCc}}); !strings.Contains(msg, "at least one To") {
 		t.Errorf("To-less refusal = %q", msg)
+	}
+	// Explicit empty chat_to names no addressee.
+	if msg := refuseChatRoomForTest(t, srv, map[string]any{"chat_to": []string{}}); !strings.Contains(msg, "at least one To") {
+		t.Errorf("empty chat_to refusal = %q", msg)
 	}
 }
 
 // A-238: the room routes keep hiding and 404-ing direct chats — the private
 // assistant chat is absent from the list and answers 404 on the room routes —
-// and a chat room's transcript never carries a 1:1 line.
+// GET /api/rooms carries chat_to and chat_cc summaries, WS /observe emits
+// info/event/history-end frames with RFC3339 ts and fields matching
+// INTERFACE.md and today_chat.js, and a chat room never carries a 1:1 line.
 func TestRoomRoutesHideDirectChats(t *testing.T) {
 	chatRoomEnv(t)
 	seatEverything(t)
+	withFakeAgent(t, "ws parity reply")
 
-	roleDM, err := EnsurePermanentRoom(roleDMRoomName("qiangli", "assistant"), CreateOptions{
-		Topic: "DM with assistant", Human: "qiangli", Initiator: "qiangli",
+	roleDM, err := EnsurePermanentRoom(roleDMRoomName(fixtureHuman, "assistant"), CreateOptions{
+		Topic: "DM with assistant", Human: fixtureHuman, Initiator: fixtureHuman,
 		NoSecretary: true, dmRole: "assistant",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := record(roleDM, "human", "qiangli", "human", "assistant dm private line"); err != nil {
+	if _, err := record(roleDM, "human", fixtureHuman, "human", "assistant dm private line"); err != nil {
 		t.Fatal(err)
 	}
-	dm, err := dmRoomFor("codex", "qiangli")
+	dm, err := dmRoomFor(fixtureToA, fixtureHuman)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := record(dm, "human", "qiangli", "human", "plain dm private line"); err != nil {
+	if _, err := record(dm, "human", fixtureHuman, "human", "plain dm private line"); err != nil {
 		t.Fatal(err)
 	}
 	srv := serveTest(t)
 
-	st := createChatRoomForTest(t, srv, "", []string{"codex", "claude"}, []string{"claude-fable5"})
+	st := createChatRoomForTest(t, srv, "Ada and Biba", []string{fixtureToA, fixtureToB}, []string{fixtureCc})
 
 	resp, raw := doJSON(t, srv, "GET", "/api/rooms", nil)
 	if resp.StatusCode != http.StatusOK {
@@ -189,8 +303,14 @@ func TestRoomRoutesHideDirectChats(t *testing.T) {
 		}
 		if r.ID == st.ID {
 			listed = true
-			if got := strings.Join(r.ChatTo, ","); got != "codex,claude" {
+			if got := strings.Join(r.ChatTo, ","); got != fixtureToA+","+fixtureToB {
 				t.Errorf("listed chat_to = %q, want the room's To line", got)
+			}
+			if got := strings.Join(r.ChatCc, ","); got != fixtureCc {
+				t.Errorf("listed chat_cc = %q, want the room's Cc line", got)
+			}
+			if r.Status != "open" || r.Topic != "Ada and Biba" {
+				t.Errorf("listed summary = %+v, want open topic Ada and Biba", r)
 			}
 		}
 	}
@@ -210,6 +330,81 @@ func TestRoomRoutesHideDirectChats(t *testing.T) {
 		}
 	}
 
+	// WS /observe field parity with INTERFACE.md and today_chat.js.
+	conn := dialObserve(t, srv, st.ID)
+	defer conn.Close()
+
+	infoFrame := readFrame(t, conn)
+	if infoFrame.Kind != "info" {
+		t.Fatalf("first ws frame kind = %q, want info", infoFrame.Kind)
+	}
+	var infoState State
+	if err := json.Unmarshal(infoFrame.Data, &infoState); err != nil {
+		t.Fatalf("decode info frame: %v (%s)", err, infoFrame.Data)
+	}
+	if infoState.ID != st.ID || infoState.Human != fixtureHuman || infoState.Status != "open" {
+		t.Errorf("ws info state = %+v", infoState)
+	}
+	if got := strings.Join(infoState.ChatTo, ","); got != fixtureToA+","+fixtureToB {
+		t.Errorf("ws info chat_to = %q", got)
+	}
+	if got := strings.Join(infoState.ChatCc, ","); got != fixtureCc {
+		t.Errorf("ws info chat_cc = %q", got)
+	}
+	if endFrame := readFrame(t, conn); endFrame.Kind != "history-end" {
+		t.Fatalf("second ws frame kind = %q, want history-end", endFrame.Kind)
+	}
+
+	resp, raw = doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "Please check this."})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("post: %d (%s)", resp.StatusCode, raw)
+	}
+
+	var gotHuman, gotToA, gotToB bool
+	for i := 0; i < 100 && !(gotHuman && gotToA && gotToB); i++ {
+		f := readFrame(t, conn)
+		if f.Kind != "event" {
+			continue
+		}
+		var wire map[string]any
+		if err := json.Unmarshal(f.Data, &wire); err != nil {
+			t.Fatalf("decode ws event wire map: %v (%s)", err, f.Data)
+		}
+		tsRaw, _ := wire["ts"].(string)
+		parsedTS, err := time.Parse(time.RFC3339Nano, tsRaw)
+		if err != nil || parsedTS.IsZero() {
+			t.Errorf("ws event ts = %q (err=%v), want valid RFC3339 timestamp", tsRaw, err)
+		}
+		var ev Event
+		if err := json.Unmarshal(f.Data, &ev); err != nil {
+			t.Fatalf("decode ws event: %v (%s)", err, f.Data)
+		}
+		switch {
+		case ev.Kind == "human":
+			gotHuman = true
+			if ev.Speaker != fixtureHuman || ev.Text != "Please check this." ||
+				ev.To != fixtureToA || strings.Join(ev.AlsoTo, ",") != fixtureToB {
+				t.Errorf("ws human event = %+v", ev)
+			}
+		case ev.Kind == "turn" && ev.Speaker == fixtureToA:
+			gotToA = true
+			if ev.Status != statusOK || ev.Text != "ws parity reply" || ev.To != "" || len(ev.AlsoTo) != 0 {
+				t.Errorf("ws turnA event = %+v", ev)
+			}
+		case ev.Kind == "turn" && ev.Speaker == fixtureToB:
+			gotToB = true
+			if ev.Status != statusOK || ev.Text != "ws parity reply" || ev.To != "" || len(ev.AlsoTo) != 0 {
+				t.Errorf("ws turnB event = %+v", ev)
+			}
+		case ev.Kind == "turn" && ev.Speaker == fixtureCc:
+			t.Errorf("ws emitted a turn for Cc reader %s: %+v", fixtureCc, ev)
+		}
+	}
+	awaitAnswers(t, &st)
+	if !gotHuman || !gotToA || !gotToB {
+		t.Fatalf("missing ws events: human=%v toA=%v toB=%v", gotHuman, gotToA, gotToB)
+	}
+
 	// And the chat room itself never carries the 1:1 lines.
 	for _, e := range mustTranscript(t, st.ID) {
 		if strings.Contains(e.Text, "private line") {
@@ -220,8 +415,9 @@ func TestRoomRoutesHideDirectChats(t *testing.T) {
 
 // A-237: only the distinct names in the To line answer a person's message,
 // each at most once per message; a Cc name is never asked — not via the
-// roster, not via a typed target, not via `all`, not via @ in the text — and
-// every human message may start turns, one answer per addressee each.
+// roster, not via a typed target, not via `all`, not via @ in the text — its
+// answers are not taken, and every human message may start turns, one answer
+// per addressee each.
 func TestRoomDistinctToAnswerOncePerHumanMessage(t *testing.T) {
 	chatRoomEnv(t)
 	seatEverything(t)
@@ -229,8 +425,8 @@ func TestRoomDistinctToAnswerOncePerHumanMessage(t *testing.T) {
 	srv := serveTest(t)
 
 	// A repeated To name is one addressee, not one per copy.
-	st := createChatRoomForTest(t, srv, "", []string{"codex", "claude", "claude"}, []string{"claude-fable5"})
-	if got := strings.Join(st.ChatTo, ","); got != "codex,claude" {
+	st := createChatRoomForTest(t, srv, "", []string{fixtureToA, fixtureToB, fixtureToB}, []string{fixtureCc})
+	if got := strings.Join(st.ChatTo, ","); got != fixtureToA+","+fixtureToB {
 		t.Fatalf("chat_to = %q, want the repeated name deduplicated", got)
 	}
 
@@ -248,40 +444,40 @@ func TestRoomDistinctToAnswerOncePerHumanMessage(t *testing.T) {
 	}
 
 	ev := post("first message")
-	if ev.Speaker != "qiangli" || ev.Kind != "human" || ev.Text != "first message" {
-		t.Fatalf("posted event = %+v, want the person's message", ev)
+	if ev.Speaker != fixtureHuman || ev.Kind != "human" || ev.Text != "first message" || ev.TS.IsZero() {
+		t.Fatalf("posted event = %+v, want the person's message with ts", ev)
 	}
 	// The To line of a message in a room names its addressees.
-	if ev.To != "codex" || strings.Join(ev.AlsoTo, ",") != "claude" {
+	if ev.To != fixtureToA || strings.Join(ev.AlsoTo, ",") != fixtureToB {
 		t.Fatalf("addressee line = to %q also %v, want the room's To names", ev.To, ev.AlsoTo)
 	}
 	awaitAnswers(t, &st)
-	if n := len(turnsBy(t, st.ID, "codex")); n != 1 {
-		t.Errorf("codex answered %d times for one message, want 1", n)
+	if n := len(turnsBy(t, st.ID, fixtureToA)); n != 1 {
+		t.Errorf("%s answered %d times for one message, want 1", fixtureToA, n)
 	}
-	if n := len(turnsBy(t, st.ID, "claude")); n != 1 {
-		t.Errorf("claude answered %d times for one message, want 1", n)
+	if n := len(turnsBy(t, st.ID, fixtureToB)); n != 1 {
+		t.Errorf("%s answered %d times for one message, want 1", fixtureToB, n)
 	}
-	if n := len(turnsBy(t, st.ID, "claude-fable5")); n != 0 {
+	if n := len(turnsBy(t, st.ID, fixtureCc)); n != 0 {
 		t.Errorf("the Cc name was asked: %d turns", n)
 	}
 
 	post("second message")
 	awaitAnswers(t, &st)
-	if n := len(turnsBy(t, st.ID, "codex")); n != 2 {
-		t.Errorf("codex answered %d times for two messages, want 2", n)
+	if n := len(turnsBy(t, st.ID, fixtureToA)); n != 2 {
+		t.Errorf("%s answered %d times for two messages, want 2", fixtureToA, n)
 	}
-	if n := len(turnsBy(t, st.ID, "claude")); n != 2 {
-		t.Errorf("claude answered %d times for two messages, want 2", n)
+	if n := len(turnsBy(t, st.ID, fixtureToB)); n != 2 {
+		t.Errorf("%s answered %d times for two messages, want 2", fixtureToB, n)
 	}
-	if n := len(turnsBy(t, st.ID, "claude-fable5")); n != 0 {
+	if n := len(turnsBy(t, st.ID, fixtureCc)); n != 0 {
 		t.Errorf("the Cc name was asked: %d turns", n)
 	}
 
 	// Neither a typed target (`to`), `all`, nor an @ in the text can turn a
 	// Cc name into an addressee: the To line is the room's, fixed.
 	for _, body := range []map[string]string{
-		{"text": "@claude-fable5 what about you", "to": "claude-fable5"},
+		{"text": "@" + fixtureCc + " what about you", "to": fixtureCc},
 		{"text": "everyone?", "to": "all"},
 	} {
 		resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", body)
@@ -292,43 +488,54 @@ func TestRoomDistinctToAnswerOncePerHumanMessage(t *testing.T) {
 		if err := json.Unmarshal(raw, &ccEv); err != nil {
 			t.Fatal(err)
 		}
-		if ccEv.To != "codex" || strings.Join(ccEv.AlsoTo, ",") != "claude" {
+		if ccEv.To != fixtureToA || strings.Join(ccEv.AlsoTo, ",") != fixtureToB {
 			t.Errorf("post %+v redirected the addressee line: to %q also %v", body, ccEv.To, ccEv.AlsoTo)
 		}
-		if body["to"] == "claude-fable5" && !strings.Contains(ccEv.Text, "@claude-fable5") {
+		if body["to"] == fixtureCc && !strings.Contains(ccEv.Text, "@"+fixtureCc) {
 			t.Errorf("the @ must stay text, not become an addressee: %q", ccEv.Text)
 		}
 	}
 	awaitAnswers(t, &st)
-	if n := len(turnsBy(t, st.ID, "claude-fable5")); n != 0 {
+	if n := len(turnsBy(t, st.ID, fixtureCc)); n != 0 {
 		t.Errorf("the Cc name was asked through a typed target: %d turns", n)
+	}
+
+	// A Cc agent's answer is not taken even if it attempts to post directly.
+	resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post",
+		map[string]string{"author": fixtureCc, "text": "unsolicited cc answer"})
+	if resp.StatusCode != http.StatusConflict {
+		t.Errorf("cc agent post = %d (%s), want 409 refusal", resp.StatusCode, raw)
+	}
+	if transcriptContains(mustTranscript(t, st.ID), "unsolicited cc answer") {
+		t.Errorf("cc agent's refused answer entered the room transcript")
 	}
 }
 
 // A-237: only a person's message may start an agent turn. An agent's reply
 // addresses no other agent and wakes none — neither by posting with an
-// explicit target, nor by mentioning @claude — and its own turn's mentions
+// explicit target, nor by mentioning @fixtureToB — and its own turn's mentions
 // stay text, never directed mail.
 func TestRoomAgentReplyStartsNoOtherAgent(t *testing.T) {
 	chatRoomEnv(t)
 	seatEverything(t)
 	// The reply text carries a mention, so a turn annotation would address
 	// another agent if the room allowed one.
-	withFakeAgent(t, "noted; @claude, your call")
+	withFakeAgent(t, "noted; @"+fixtureToB+", your call")
 	srv := serveTest(t)
 
-	st := createChatRoomForTest(t, srv, "", []string{"codex", "claude"}, nil)
+	st := createChatRoomForTest(t, srv, "", []string{fixtureToA, fixtureToB}, nil)
 	resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "wake up"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("post: %d (%s)", resp.StatusCode, raw)
 	}
 	awaitAnswers(t, &st)
-	if len(turnsBy(t, st.ID, "codex")) != 1 || len(turnsBy(t, st.ID, "claude")) != 1 {
-		t.Fatalf("want one turn per To name; got codex %d, claude %d",
-			len(turnsBy(t, st.ID, "codex")), len(turnsBy(t, st.ID, "claude")))
+	if len(turnsBy(t, st.ID, fixtureToA)) != 1 || len(turnsBy(t, st.ID, fixtureToB)) != 1 {
+		t.Fatalf("want one turn per To name; got %s=%d, %s=%d",
+			fixtureToA, len(turnsBy(t, st.ID, fixtureToA)),
+			fixtureToB, len(turnsBy(t, st.ID, fixtureToB)))
 	}
 	// A turn's own @mention stays text: the recorded turn addresses nobody.
-	for _, seat := range []string{"codex", "claude"} {
+	for _, seat := range []string{fixtureToA, fixtureToB} {
 		for _, ev := range turnsBy(t, st.ID, seat) {
 			if ev.To != "" || len(ev.AlsoTo) > 0 {
 				t.Errorf("%s's turn addresses %q %+v — an agent's reply must address nobody", seat, ev.To, ev.AlsoTo)
@@ -339,7 +546,7 @@ func TestRoomAgentReplyStartsNoOtherAgent(t *testing.T) {
 	// An agent posts a reply into the room with an explicit target and a
 	// mention: no other agent may start a turn from it.
 	resp, raw = doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post",
-		map[string]string{"author": "codex", "text": "@claude, please take this", "to": "claude"})
+		map[string]string{"author": fixtureToA, "text": "@" + fixtureToB + ", please take this", "to": fixtureToB})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("agent post: %d (%s)", resp.StatusCode, raw)
 	}
@@ -347,21 +554,21 @@ func TestRoomAgentReplyStartsNoOtherAgent(t *testing.T) {
 	if err := json.Unmarshal(raw, &reply); err != nil {
 		t.Fatal(err)
 	}
-	if reply.Speaker != "codex" || reply.Kind != "message" {
-		t.Fatalf("agent reply = %+v, want a participant message from codex", reply)
+	if reply.Speaker != fixtureToA || reply.Kind != "message" {
+		t.Fatalf("agent reply = %+v, want a participant message from %s", reply, fixtureToA)
 	}
 	if reply.To != "" || len(reply.AlsoTo) > 0 {
 		t.Errorf("the agent's reply addresses %q %+v — no agent may address or wake another", reply.To, reply.AlsoTo)
 	}
 	awaitAnswers(t, &st)
-	if n := len(turnsBy(t, st.ID, "claude")); n != 1 {
-		t.Fatalf("claude took %d turns after codex's reply, want the original 1 — no cascade", n)
+	if n := len(turnsBy(t, st.ID, fixtureToB)); n != 1 {
+		t.Fatalf("%s took %d turns after %s's reply, want the original 1 — no cascade", fixtureToB, n, fixtureToA)
 	}
-	// And no directed mail from codex for claude: nothing a later dispatch
-	// could wake claude with.
+	// And no directed mail from fixtureToA for fixtureToB: nothing a later
+	// dispatch could wake fixtureToB with.
 	for _, ev := range mustTranscript(t, st.ID) {
-		if ev.Speaker == "codex" && (ev.To == "claude" || contains(ev.AlsoTo, "claude")) {
-			t.Errorf("codex left directed mail for claude: %+v", ev)
+		if ev.Speaker == fixtureToA && (ev.To == fixtureToB || contains(ev.AlsoTo, fixtureToB)) {
+			t.Errorf("%s left directed mail for %s: %+v", fixtureToA, fixtureToB, ev)
 		}
 	}
 }
@@ -374,15 +581,15 @@ func TestRoomTurnBuiltFromRoomTranscriptOnly(t *testing.T) {
 	seatEverything(t)
 
 	// The private 1:1 with one of the To members.
-	dm, err := dmRoomFor("codex", "qiangli")
+	dm, err := dmRoomFor(fixtureToA, fixtureHuman)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := record(dm, "human", "qiangli", "human", "the private codeword is sapphire"); err != nil {
+	if _, err := record(dm, "human", fixtureHuman, "human", "the private codeword is sapphire"); err != nil {
 		t.Fatal(err)
 	}
 	// That member also holds a live session: the room must not steer into it.
-	claimSeat(t, "codex", "interactive", "chat-room-test.sock")
+	claimSeat(t, fixtureToA, "interactive", "chat-room-test.sock")
 	pushed := captureSteer(t)
 
 	// Record the prompt each turn was built from.
@@ -393,7 +600,7 @@ func TestRoomTurnBuiltFromRoomTranscriptOnly(t *testing.T) {
 	t.Cleanup(func() { apiRunner = old })
 
 	srv := serveTest(t)
-	st := createChatRoomForTest(t, srv, "", []string{"codex", "claude"}, nil)
+	st := createChatRoomForTest(t, srv, "", []string{fixtureToA, fixtureToB}, nil)
 	resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "what do you two see?"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("post: %d (%s)", resp.StatusCode, raw)
@@ -420,7 +627,8 @@ func TestRoomTurnBuiltFromRoomTranscriptOnly(t *testing.T) {
 
 // A-243 (commands side): when one agent in To stops during its turn, the
 // others still answer, and the room emits exactly ONE note naming the member
-// that did not answer — with no private details of the failure.
+// that did not answer — with no private details of the failure anywhere in
+// the room transcript.
 func TestRoomStoppedToStillGetsOtherReplies(t *testing.T) {
 	chatRoomEnv(t)
 	seatEverything(t)
@@ -430,7 +638,7 @@ func TestRoomStoppedToStillGetsOtherReplies(t *testing.T) {
 	t.Cleanup(func() { apiRunner = old })
 
 	srv := serveTest(t)
-	st := createChatRoomForTest(t, srv, "", []string{"codex", "claude"}, nil)
+	st := createChatRoomForTest(t, srv, "", []string{fixtureToA, fixtureToB}, nil)
 	resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "both answer please"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("post: %d (%s)", resp.StatusCode, raw)
@@ -438,36 +646,38 @@ func TestRoomStoppedToStillGetsOtherReplies(t *testing.T) {
 	awaitAnswers(t, &st)
 
 	// The other addressee still answered.
-	if n := len(turnsBy(t, st.ID, "claude")); n != 1 {
-		t.Fatalf("claude answered %d times while codex stopped, want 1", n)
+	if n := len(turnsBy(t, st.ID, fixtureToB)); n != 1 {
+		t.Fatalf("%s answered %d times while %s stopped, want 1", fixtureToB, n, fixtureToA)
 	}
-	// The stopped turn is recorded as a failed turn.
-	failed := turnsBy(t, st.ID, "codex")
+	// The stopped turn is recorded as a failed turn without private detail.
+	failed := turnsBy(t, st.ID, fixtureToA)
 	if len(failed) != 1 || failed[0].Status != statusError {
-		t.Fatalf("codex's stopped turn = %+v, want one turn with an error status", failed)
+		t.Fatalf("%s's stopped turn = %+v, want one turn with an error status", fixtureToA, failed)
 	}
 	// And the room carries exactly one note naming who did not answer,
-	// without the failure's private details.
+	// without the failure's private details anywhere in the transcript.
+	allEvents := mustTranscript(t, st.ID)
 	var notes []Event
-	for _, e := range mustTranscript(t, st.ID) {
-		if e.Kind == "note" && strings.Contains(e.Text, "did not answer") {
+	for _, e := range allEvents {
+		if strings.Contains(e.Text, "meet_test") {
+			t.Errorf("transcript event carries private failure detail: %+v", e)
+		}
+		if e.Kind == "note" {
 			notes = append(notes, e)
 		}
 	}
 	if len(notes) != 1 {
 		t.Fatalf("want exactly one failed-member note, got %d: %+v", len(notes), notes)
 	}
-	if !strings.Contains(notes[0].Text, "codex") {
+	if !strings.Contains(notes[0].Text, fixtureToA) || !strings.Contains(notes[0].Text, "did not answer") {
 		t.Errorf("the note must name the member that did not answer: %q", notes[0].Text)
-	}
-	if strings.Contains(notes[0].Text, "meet_test") {
-		t.Errorf("the note carries the failure's private detail: %q", notes[0].Text)
 	}
 }
 
 // A-242: creating a group, sending to it and reading it work with JSON from
-// the command line; only the selected team members and the sender belong; a
-// Cc name is not asked; one To and no Cc keeps the direct chat.
+// the command line; only the selected actual team members and the sender
+// belong; a Cc name is not asked and its answers are not taken; one To and no
+// Cc keeps the direct chat; every `meet open --chat-to` creates a NEW room.
 func TestLocalChatCommandsJSON(t *testing.T) {
 	chatRoomEnv(t)
 	seatEverything(t)
@@ -484,13 +694,21 @@ func TestLocalChatCommandsJSON(t *testing.T) {
 		return out.String(), err
 	}
 
-	// One To and no Cc is a direct chat: the room command refuses and says so.
-	if _, err := run(newOpenCmd(), "--chat-to", "codex", "--json"); err == nil || !strings.Contains(err.Error(), "direct chat") {
+	// Nonmember (registered outsider or unknown) is rejected BEFORE single-To redirect.
+	if _, err := run(newOpenCmd(), "--chat-to", fixtureOutsider, "--json"); err == nil || !strings.Contains(err.Error(), "not a member of this team") {
+		t.Fatalf("nonteam single To through CLI = %v, want team-membership refusal", err)
+	}
+	if _, err := run(newOpenCmd(), "--chat-to", "definitely-not-an-agent-xyz", "--json"); err == nil || !strings.Contains(err.Error(), "not a member of this team") {
+		t.Fatalf("unknown single To through CLI = %v, want team-membership refusal", err)
+	}
+
+	// One actual team member in To and no Cc is a direct chat: refused and says so.
+	if _, err := run(newOpenCmd(), "--chat-to", fixtureToA, "--json"); err == nil || !strings.Contains(err.Error(), "direct chat") {
 		t.Fatalf("single To through the CLI = %v, want the direct-chat refusal", err)
 	}
 
 	// Create: --chat-to/--chat-cc with --json returns the State, no REPL.
-	out, err := run(newOpenCmd(), "--chat-to", "codex", "--chat-to", "claude", "--chat-cc", "claude-fable5", "--json")
+	out, err := run(newOpenCmd(), "--topic", "Check this", "--chat-to", fixtureToA, "--chat-to", fixtureToB, "--chat-cc", fixtureCc, "--json")
 	if err != nil {
 		t.Fatalf("meet open --chat-to --json: %v (%s)", err, out)
 	}
@@ -498,45 +716,22 @@ func TestLocalChatCommandsJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &st); err != nil {
 		t.Fatalf("open --json must emit the State: %v (%s)", err, out)
 	}
-	if st.ID == "" || st.Status != "open" || st.Human != "qiangli" {
+	if st.ID == "" || st.Status != "open" || st.Human != fixtureHuman {
 		t.Fatalf("created state = %+v", st)
 	}
-	if got := strings.Join(st.Participants, ","); got != "codex,claude,claude-fable5" {
+	if got := strings.Join(st.Participants, ","); got != fixtureToA+","+fixtureToB+","+fixtureCc {
 		t.Errorf("participants = %q, want exactly the selected team members", got)
 	}
-	if got := strings.Join(st.ChatTo, ","); got != "codex,claude" {
+	if got := strings.Join(st.ChatTo, ","); got != fixtureToA+","+fixtureToB {
 		t.Errorf("chat_to = %q", got)
 	}
-	if got := strings.Join(st.ChatCc, ","); got != "claude-fable5" {
+	if got := strings.Join(st.ChatCc, ","); got != fixtureCc {
 		t.Errorf("chat_cc = %q", got)
 	}
 
-	// The same composition reuses the open room; a new composition does not.
-	out, err = run(newOpenCmd(), "--chat-to", "codex", "--chat-to", "claude", "--chat-cc", "claude-fable5", "--json")
-	if err != nil {
-		t.Fatalf("reopen: %v (%s)", err, out)
-	}
-	var again State
-	if err := json.Unmarshal([]byte(out), &again); err != nil {
-		t.Fatalf("reopen --json must emit the State: %v (%s)", err, out)
-	}
-	if again.ID != st.ID {
-		t.Errorf("the same composition must reuse the open room: %q vs %q", again.ID, st.ID)
-	}
-	out, err = run(newOpenCmd(), "--chat-to", "codex", "--chat-to", "claude", "--json")
-	if err != nil {
-		t.Fatalf("new composition: %v (%s)", err, out)
-	}
-	var fresh State
-	if err := json.Unmarshal([]byte(out), &fresh); err != nil {
-		t.Fatalf("new composition --json must emit the State: %v (%s)", err, out)
-	}
-	if fresh.ID == st.ID {
-		t.Errorf("a new composition must open a new room, not reuse %q", st.ID)
-	}
-
-	// Send: tell --json returns the Event and delivers before the CLI exits.
-	out, err = run(newTellCmd(), st.ID, "--json", "--", "Please check this.")
+	// Send: tell --json returns the Event with ts and delivers before the CLI exits.
+	const cliLine = "Please check this."
+	out, err = run(newTellCmd(), st.ID, "--json", "--", cliLine)
 	if err != nil {
 		t.Fatalf("meet tell --json: %v (%s)", err, out)
 	}
@@ -544,24 +739,59 @@ func TestLocalChatCommandsJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &ev); err != nil {
 		t.Fatalf("tell --json must emit the Event: %v (%s)", err, out)
 	}
-	if ev.Speaker != "qiangli" || ev.Kind != "human" || ev.Text != "Please check this." {
+	if ev.Speaker != fixtureHuman || ev.Kind != "human" || ev.Text != cliLine || ev.TS.IsZero() {
 		t.Fatalf("told event = %+v", ev)
 	}
-	if ev.To != "codex" || strings.Join(ev.AlsoTo, ",") != "claude" {
+	if ev.To != fixtureToA || strings.Join(ev.AlsoTo, ",") != fixtureToB {
 		t.Fatalf("addressee line = to %q also %v, want the room's To names", ev.To, ev.AlsoTo)
 	}
 	// The To members answered before the CLI exited; the Cc member never did.
-	if n := len(turnsBy(t, st.ID, "codex")); n != 1 {
-		t.Errorf("codex answered %d times, want the delivery before exit", n)
+	if n := len(turnsBy(t, st.ID, fixtureToA)); n != 1 {
+		t.Errorf("%s answered %d times, want the delivery before exit", fixtureToA, n)
 	}
-	if n := len(turnsBy(t, st.ID, "claude")); n != 1 {
-		t.Errorf("claude answered %d times, want the delivery before exit", n)
+	if n := len(turnsBy(t, st.ID, fixtureToB)); n != 1 {
+		t.Errorf("%s answered %d times, want the delivery before exit", fixtureToB, n)
 	}
-	if n := len(turnsBy(t, st.ID, "claude-fable5")); n != 0 {
+	if n := len(turnsBy(t, st.ID, fixtureCc)); n != 0 {
 		t.Errorf("the Cc name was asked: %d turns", n)
 	}
 
-	// Read: show --json returns the durable room with its roster.
+	// A second `meet open` with the EXACT SAME topic and IDENTICAL roster
+	// immediately under fixedNow MUST create a NEW room with a distinct ID
+	// and an empty transcript (never reusing or overwriting st.ID).
+	out, err = run(newOpenCmd(), "--topic", "Check this", "--chat-to", fixtureToA, "--chat-to", fixtureToB, "--chat-cc", fixtureCc, "--json")
+	if err != nil {
+		t.Fatalf("second open same roster: %v (%s)", err, out)
+	}
+	var again State
+	if err := json.Unmarshal([]byte(out), &again); err != nil {
+		t.Fatalf("second open --json must emit the State: %v (%s)", err, out)
+	}
+	if again.ID == st.ID {
+		t.Fatalf("new composition with identical To/Cc must not reuse %q", st.ID)
+	}
+	if evs, err := readTranscript(again.ID); err != nil || len(evs) != 0 || transcriptContains(evs, cliLine) {
+		t.Fatalf("new room must start empty without prior line, got err=%v evs=%+v", err, evs)
+	}
+	if !transcriptContains(mustTranscript(t, st.ID), cliLine) {
+		t.Fatalf("original room transcript lost its line after second open")
+	}
+
+	// Same topic with a DIFFERENT roster immediately under fixedNow also opens
+	// a brand new room without colliding or overwriting.
+	out, err = run(newOpenCmd(), "--topic", "Check this", "--chat-to", fixtureToA, "--chat-to", fixtureToB, "--json")
+	if err != nil {
+		t.Fatalf("new composition different roster: %v (%s)", err, out)
+	}
+	var fresh State
+	if err := json.Unmarshal([]byte(out), &fresh); err != nil {
+		t.Fatalf("new composition --json must emit the State: %v (%s)", err, out)
+	}
+	if fresh.ID == st.ID || fresh.ID == again.ID {
+		t.Fatalf("a new composition must open a distinct room, got %q vs %q / %q", fresh.ID, st.ID, again.ID)
+	}
+
+	// Read: show --json returns the durable room with its To/Cc roster.
 	out, err = run(newShowCmd(), st.ID, "--json")
 	if err != nil {
 		t.Fatalf("meet show --json: %v (%s)", err, out)
@@ -572,11 +802,39 @@ func TestLocalChatCommandsJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &shown); err != nil {
 		t.Fatalf("show --json must emit the session: %v (%s)", err, out)
 	}
-	if shown.State.ID != st.ID {
-		t.Errorf("show --json state id = %q, want the durable room %q", shown.State.ID, st.ID)
+	if shown.State.ID != st.ID || shown.State.Human != fixtureHuman {
+		t.Errorf("show --json state = %+v, want durable room %q", shown.State, st.ID)
 	}
-	if got := strings.Join(shown.State.ChatTo, ","); got != "codex,claude" {
+	if got := strings.Join(shown.State.ChatTo, ","); got != fixtureToA+","+fixtureToB {
 		t.Errorf("shown chat_to = %q", got)
+	}
+	if got := strings.Join(shown.State.ChatCc, ","); got != fixtureCc {
+		t.Errorf("shown chat_cc = %q", got)
+	}
+
+	// Read: meet read --json works for a chat room (including a Cc reader).
+	out, err = run(newReadCmd(), st.ID, "--as", fixtureCc, "--peek", "--json")
+	if err != nil {
+		t.Fatalf("meet read --json: %v (%s)", err, out)
+	}
+	var readEvents []Event
+	sc := bufio.NewScanner(strings.NewReader(out))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var re Event
+		if err := json.Unmarshal([]byte(line), &re); err != nil {
+			t.Fatalf("meet read --json line: %v (%q)", err, line)
+		}
+		readEvents = append(readEvents, re)
+	}
+	if !transcriptContains(readEvents, cliLine) {
+		t.Errorf("meet read --json missing human message %q: %+v", cliLine, readEvents)
+	}
+	if !transcriptContains(readEvents, "cli answer") {
+		t.Errorf("meet read --json missing agent answers: %+v", readEvents)
 	}
 }
 

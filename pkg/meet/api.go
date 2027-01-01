@@ -186,7 +186,7 @@ type CreateOptions struct {
 	// ChatTo / ChatCc open a LOCAL CHAT ROOM (today-chat first cut): the To
 	// names answer the sender's posts, the Cc names only read. At least one
 	// To is required, and one To with no Cc is refused as the direct chat it
-	// is. The same open composition reuses its room.
+	// is. Every new composition opens a new room; follow-ups continue via ID.
 	ChatTo []string
 	ChatCc []string
 }
@@ -293,7 +293,7 @@ func Create(opts CreateOptions) (*State, error) {
 	if len(opts.FromMB) > 0 && !opts.Board {
 		return nil, fmt.Errorf("meet: --from-mb seeds a board; pass --board")
 	}
-	if len(opts.ChatTo) > 0 || len(opts.ChatCc) > 0 {
+	if opts.ChatTo != nil || opts.ChatCc != nil {
 		if opts.Board || len(opts.FromMB) > 0 {
 			return nil, fmt.Errorf("meet: a chat room is opened by its To and Cc lines alone; drop --board/--from-mb")
 		}
@@ -635,9 +635,21 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 		// A-237): a person's post addresses the room's To names — first
 		// primary, the rest in also_to — whatever `to` the caller typed, and
 		// an agent's post addresses nobody, so no reply can wake a peer.
+		// A Cc agent only reads and its answers are not taken (A-236, A-242).
 		target = ""
 		if st.humanAttendee(who) {
 			target, alsoTo = st.chatAddressLine()
+		} else {
+			who = canonAgent(who)
+			if seat, ok := resolveParticipantSeat(st, who); ok {
+				who = seat
+			}
+			if containsFold(st.ChatCc, who) {
+				return Event{}, chatCcRefusal(st, who)
+			}
+			if !containsFold(st.ChatTo, who) {
+				return Event{}, fmt.Errorf("meet: %s is not an answering member of chat room %s", who, st.roomRef())
+			}
 		}
 	} else {
 		switch {
