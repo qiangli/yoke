@@ -187,22 +187,31 @@ func bufferSender(msg SharedEvent) string {
 }
 
 func bufferRecipients(msg SharedEvent) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(seat string) {
+		key := strings.ToLower(strings.TrimSpace(seat))
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, strings.TrimSpace(seat))
+	}
 	if msg.ChatCircle != "" {
-		var out []string
 		for _, id := range msg.Roster {
 			if id != "" && id != msg.From {
-				out = append(out, contactHumanSeat(id))
+				add(contactHumanSeat(id))
 			}
 		}
 		return out
 	}
 	if strings.TrimSpace(msg.To) != "" {
-		return []string{msg.To}
+		add(msg.To)
+		return out
 	}
-	var out []string
 	for _, seat := range msg.Roster {
 		if seat != "" && !strings.EqualFold(seat, msg.From) {
-			out = append(out, seat)
+			add(seat)
 		}
 	}
 	return out
@@ -292,6 +301,25 @@ func saveBufferCursor(circle, seat, cursor string) error {
 	return nil
 }
 
+// singleBufferAddressee returns the single addressee of a buffer post when
+// there is only one recipient, or when the sender echoed itself alongside one
+// addressee (as the browser room card does). Broadcasts return "".
+func singleBufferAddressee(from string, to []string) string {
+	if len(to) == 1 {
+		return to[0]
+	}
+	var others []string
+	for _, seat := range to {
+		if seat != "" && !strings.EqualFold(seat, from) {
+			others = append(others, seat)
+		}
+	}
+	if len(others) == 1 {
+		return others[0]
+	}
+	return ""
+}
+
 // DeliverFromBuffer waits once on the hub buffer for seat in circle (long
 // poll with the persisted cursor, never a timer), files each post into its
 // room transcript once (dedupe by post id in DeliverShared), acks it, and
@@ -368,8 +396,8 @@ func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, memb
 			if ev.Circle == "" && ev.ChatCircle == "" {
 				ev.Circle = circle
 			}
-			if ev.To == "" && len(p.To) == 1 {
-				ev.To = p.To[0]
+			if ev.To == "" {
+				ev.To = singleBufferAddressee(p.From, p.To)
 			}
 		} else {
 			st, serr := loadState(p.Room)
@@ -381,9 +409,7 @@ func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, memb
 				Roster: sharedRoster(st, host),
 				From:   p.From, Body: p.Body, At: p.At, Kind: "message",
 			}
-			if len(p.To) == 1 {
-				ev.To = p.To[0]
-			}
+			ev.To = singleBufferAddressee(p.From, p.To)
 		}
 		ev.buffered = true
 		if ev.Account != "" && ev.From != p.From {

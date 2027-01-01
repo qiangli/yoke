@@ -462,3 +462,59 @@ func TestGitIntakeAcceptsMinimalEnvelopeForKnownRoomAndHoldsUnknown(t *testing.T
 		t.Fatalf("second intake delivered %d, want 0", intake.Delivered)
 	}
 }
+
+func TestBufferIntakePreservesSingleAddresseeWithSenderEcho(t *testing.T) {
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	t.Setenv("BASHY_PRINCIPAL", "")
+	fleettest.Ring(t)
+	_, client := startFakeBuffer(t)
+	useBuffer(t, client)
+	ctx := context.Background()
+	st := &State{ID: "buf-room-direct", Topic: "Direct from browser", Circle: "teamE",
+		Participants: []string{"human@u1", "adaagent@hostA", "bert@hostB"},
+		Board: true, Shared: true, Status: "open", Cwd: t.TempDir(), Created: time.Now().UTC()}
+	if err := st.save(); err != nil {
+		t.Fatal(err)
+	}
+	// Browser room card always includes the sender seat in "to" alongside a
+	// single direct addressee.
+	if _, err := client.Post(ctx, "teamE", chatbuffer.Post{
+		Room: "buf-room-direct", ID: "direct-1", From: "human@u1",
+		To: []string{"adaagent@hostA", "human@u1"}, Body: "please summarize",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A broadcast to two other seats stays addressed to everyone (To == "").
+	if _, err := client.Post(ctx, "teamE", chatbuffer.Post{
+		Room: "buf-room-direct", ID: "bcast-1", From: "human@u1",
+		To: []string{"adaagent@hostA", "bert@hostB", "human@u1"}, Body: "hello all",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := DeliverFromBuffer(ctx, "teamE", "adaagent@hostA")
+	if err != nil || n != 2 {
+		t.Fatalf("intake: n=%d err=%v", n, err)
+	}
+	events, err := readRoomTranscript("buf-room-direct")
+	if err != nil || len(events) != 2 {
+		t.Fatalf("transcript: %+v err=%v", events, err)
+	}
+	if events[0].To != "adaagent@hostA" {
+		t.Fatalf("direct post To = %q, want adaagent@hostA", events[0].To)
+	}
+	if events[1].To != "" {
+		t.Fatalf("broadcast post To = %q, want empty", events[1].To)
+	}
+}
+
+func TestBufferRecipientsDeduplicatesRoster(t *testing.T) {
+	got := bufferRecipients(SharedEvent{
+		From:   "adaagent@host-ada",
+		Roster: []string{"ada@host-ada", "bert@host-bert", "adaagent@host-ada", "ada@host-ada"},
+	})
+	want := []string{"ada@host-ada", "bert@host-bert"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("bufferRecipients = %v, want %v", got, want)
+	}
+}
