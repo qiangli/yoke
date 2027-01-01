@@ -79,7 +79,7 @@
   #today-chat-card #today-chat-to .agent-badge {border:1px solid var(--border);padding:4px 10px;border-radius:10px;font-size:13px;font-weight:600;min-height:38px;align-self:center}
   .tc-label > .agent-badge {display:flex;margin-top:3px}
   @container (max-width:560px){#today-chat-to :is(.ab-word,.agent-badge:not([data-how=unknown]) .ab-how){display:none} #today-chat-to [data-how=estimate] .ab-level span:not(.ab-how)::after{content:'~'} #today-chat-to .ab-level svg{font-size:.8em} #today-chat-to .agent-badge{column-gap:.35rem}}
-  @container (max-width:410px){.tc-label > span:not(.agent-badge){display:block}.tc-state{margin:0} .tc-label > .agent-badge{font-size:.72rem;column-gap:.4rem} #today-chat-card #today-chat-agent{flex-basis:9rem}}
+  @container (max-width:410px){.tc-label > span:not(.agent-badge):not(:empty){display:block}.tc-label > span:not(.agent-badge):not(:empty) + .tc-state{margin:0} .tc-label > .agent-badge{font-size:.72rem;column-gap:.4rem} #today-chat-card #today-chat-agent{flex-basis:9rem} #today-chat-card #today-chat-new-message{padding:6px 9px;font-size:12.5px}}
   #today-chat-card #today-chat-agent:hover{background:var(--muted)}
   #today-chat-card #today-chat-send {white-space:normal;max-width:42%}
   .tc-pop #today-chat-assign {display:block;text-align:left;width:100%;padding:10px;border-top:1px solid var(--border);border-radius:0;color:var(--primary);font-weight:600}
@@ -130,21 +130,23 @@
   #today-chat-menu a {display:block;padding:9px 14px;color:inherit;border-radius:8px;text-decoration:none}
   #today-chat-menu a:hover {background:var(--muted)}
   #today-chat-card #today-chat-sound{font-size:13px;border:1px solid var(--border);padding:5px 9px}
-  #today-chat-card #today-chat-cc-toggle{border:1px solid var(--border);border-radius:10px;padding:6px 10px;font-size:13px;font-weight:600;white-space:nowrap;min-height:38px;align-self:center}
-  #today-chat-card #today-chat-cc-toggle[aria-expanded=true]{border-color:var(--primary);background:var(--muted)}
-  #today-chat-recipients{display:flex;flex-direction:column;flex:none;gap:6px;padding:8px 16px;border-bottom:1px solid var(--border);font-size:13px;background:color-mix(in srgb,var(--muted) 45%,transparent)}
+  #today-chat-card #today-chat-new-message{border:1px solid var(--border);border-radius:10px;padding:6px 10px;font-size:13px;font-weight:600;white-space:nowrap;min-height:38px;align-self:center}
+  #today-chat-card #today-chat-new-message[aria-expanded=true]{border-color:var(--primary);background:var(--muted)}
+  #today-chat-recipients{display:flex;flex-direction:column;flex:none;gap:6px;padding:6px 16px;border-bottom:1px solid var(--border);font-size:13px;background:color-mix(in srgb,var(--muted) 45%,transparent)}
+  #today-chat-card .tc-rcpt-toggle{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:26px;padding:3px 4px;border-radius:6px;text-align:left;font-size:13px}
+  .tc-rcpt-summary{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tc-rcpt-toggle::after{content:'';flex:none;width:6px;height:6px;margin:-2px 2px 0 auto;border:solid var(--muted-foreground);border-width:0 1.75px 1.75px 0;transform:rotate(45deg)}
+  .tc-rcpt-toggle[aria-expanded=true]::after{margin-top:3px;transform:rotate(-135deg)}
   .tc-rcpt-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
   .tc-rcpt-label{font-weight:600;color:var(--muted-foreground);min-width:22px}
   .tc-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);background:var(--card);font-size:13px;max-width:100%}
   .tc-chip.tc-chip-cc{opacity:.85;border-style:dashed}
   #today-chat-card .tc-chip button{padding:0 3px;border-radius:50%;font-size:13px;line-height:1.2}
   #today-chat-card .tc-rcpt-select{border:1px solid var(--border);border-radius:8px;padding:3px 6px;font-size:13px;background:var(--card);max-width:100%;min-width:0}
-  .tc-rcpt-readers{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;color:var(--muted-foreground);font-size:12px;overflow-wrap:anywhere}
-  #today-chat-card .tc-rcpt-action{border:1px solid var(--border);padding:3px 8px;font-size:12px;border-radius:7px;white-space:nowrap}
-  #today-chat-history{display:flex;flex-wrap:wrap;flex:none;align-items:center;justify-content:space-between;gap:6px;padding:6px 16px;font-size:12px;color:var(--muted-foreground);border-bottom:1px solid color-mix(in srgb,var(--border) 50%,transparent)}
-  #today-chat-history a{color:var(--primary);text-decoration:none;font-weight:500}
+  #today-chat-history{display:flex;flex-wrap:wrap;flex:none;align-items:center;justify-content:space-between;gap:6px;padding:5px 16px;font-size:12px;color:var(--muted-foreground);border-bottom:1px solid color-mix(in srgb,var(--border) 50%,transparent)}
+  #today-chat-history a{margin-left:auto;color:var(--primary);text-decoration:none;font-weight:500}
   #today-chat-history a:hover{text-decoration:underline}
-  #today-chat-card #today-chat-history button.tc-messages-link{padding:2px 6px;border-radius:6px;color:var(--primary);font-weight:500}
+  #today-chat-card #today-chat-history button.tc-messages-link{margin-left:auto;padding:2px 6px;border-radius:6px;color:var(--primary);font-weight:500}
   #today-chat-card #today-chat-history button.tc-messages-link:hover{text-decoration:underline}
   .tc-room-notice{flex:none;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--muted);color:var(--foreground);font-size:13px;line-height:1.45}
   .tc-room-note{flex:none;align-self:center;max-width:92%;padding:6px 12px;border-radius:10px;border:1px solid var(--border);background:var(--card);color:var(--muted-foreground);font-size:13px;text-align:center;overflow-wrap:anywhere}
@@ -189,12 +191,12 @@
     class: 'tc-pop',
     id: 'today-chat-people'
   });
-  const ccToggle = button('cc-toggle', '+ To / Cc');
-  ccToggle.hidden = true;
-  ccToggle.setAttribute('aria-expanded', 'false');
+  const newMsgBtn = button('new-message', 'New message');
+  newMsgBtn.hidden = true;
+  newMsgBtn.setAttribute('aria-expanded', 'false');
   const to = el('div', {
     id: 'today-chat-to'
-  }, agent, ccToggle);
+  }, agent, newMsgBtn);
   const recipients = el('div', {
     id: 'today-chat-recipients',
     'aria-label': 'Recipients'
@@ -208,6 +210,19 @@
     id: 'today-chat-list',
     'aria-live': 'polite'
   });
+  let listAtBottom = true;
+  list.addEventListener('scroll', () => {
+    listAtBottom = list.scrollHeight - list.clientHeight - list.scrollTop < 40;
+  }, {passive: true});
+  function scrollListToBottom() {
+    list.scrollTop = list.scrollHeight;
+    listAtBottom = true;
+  }
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => {
+      if (listAtBottom) list.scrollTop = list.scrollHeight;
+    }).observe(list);
+  }
   const availability = el('div', {
     class: 'tc-empty',
     role: 'status'
@@ -963,7 +978,9 @@
   const roomStorageKey = () => 'today.room.' + account;
   let roomMode = ''; // '' | 'compose' | 'room'
   let composeTo = [], composeCc = [];
-  let activeRoom = null, roomEvents = [], openRooms = [];
+  let activeRoom = null, priorRoom = null, roomEvents = [], openRooms = [];
+  let roomRecipientsOpen = false;
+  let recipientsSig = '', roomTitleSig = '';
   let roomWS = null, roomReconnect = null, roomWSEpoch = 0;
   let savedRoomID = '';
   try {
@@ -973,9 +990,10 @@
   const roomDraftKey = id => JSON.stringify([machine, 'room:' + id]);
   const composeDraftKey = () => JSON.stringify([machine, 'compose']);
   const isGroupCompose = () => roomMode === 'compose' && (composeTo.length > 1 || composeCc.length > 0);
+  const isFreshCompose = () => roomMode === 'compose' && (composeTo.length !== 1 || composeCc.length > 0);
   function activeDraftKey() {
     if (roomMode === 'room' && activeRoom?.id) return roomDraftKey(activeRoom.id);
-    if (isGroupCompose()) return composeDraftKey();
+    if (isFreshCompose()) return composeDraftKey();
     return key();
   }
   function saveCurrentDraft() {
@@ -1038,7 +1056,17 @@
   function roomTopic(toList) {
     const names = uniqueNames(toList).map(teamDisplayName);
     if (names.length === 2) return names[0] + ' and ' + names[1];
-    return names.join(', ') || 'Room';
+    return names.join(', ') || 'Conversation';
+  }
+  function recipientSummary(toList, ccList) {
+    const toClean = uniqueNames(toList || []);
+    const toSet = new Set(toClean.map(n => n.toLowerCase()));
+    const ccClean = uniqueNames(ccList || []).filter(n => !toSet.has(n.toLowerCase()));
+    const toPart = toClean.map(teamDisplayName).join(', ');
+    const ccPart = ccClean.map(teamDisplayName).join(', ');
+    if (toPart && ccPart) return toPart + ' · Cc ' + ccPart;
+    if (ccPart) return 'Cc ' + ccPart;
+    return toPart;
   }
   function roomEventSig(ev) {
     return [ev.kind || '', ev.speaker || '', ev.to || '', (ev.also_to || []).join(','), ev.text || '', ev.ts || '', ev.status || ''].join('\u0000');
@@ -1123,23 +1151,23 @@
   let lastHistoryMode = '';
   function historyScopeKey() {
     if (roomMode === 'room' && activeRoom?.id) return roomDraftKey(activeRoom.id);
-    if (isGroupCompose()) return '';
+    if (isFreshCompose()) return '';
     return key();
   }
   function renderHistoryBar(olderCount, showingOlder = false) {
-    if (account) {
+    if (account || isFreshCompose()) {
       historyBar.hidden = true;
+      historyBar.replaceChildren();
       delete historyBar.dataset.state;
+      if (isFreshCompose()) {
+        olderHistoryKey = '';
+        lastHistoryMode = roomMode;
+      }
       return;
     }
-    historyBar.hidden = false;
     const inRoom = roomMode === 'room' && !!activeRoom?.id;
-    const inGroupCompose = isGroupCompose();
-    if (inGroupCompose) {
-      olderHistoryKey = '';
-      lastHistoryMode = roomMode;
-    }
-    const barState = (inGroupCompose ? 'compose' : inRoom ? 'room:' : 'dm:') + (showingOlder ? 'all' : 'day:' + olderCount);
+    historyBar.hidden = false;
+    const barState = (inRoom ? 'room:' : 'dm:') + (showingOlder ? 'all:' : 'day:') + (olderCount > 0 ? 'has' : 'none');
     if (historyBar.dataset.state === barState) return;
     historyBar.dataset.state = barState;
     const toggle = el('button', {
@@ -1154,11 +1182,11 @@
       draw();
     };
     if (showingOlder) {
-      historyBar.replaceChildren(el('span', {}, 'Showing earlier messages'), toggle);
-    } else if (inRoom || inGroupCompose) {
-      historyBar.replaceChildren(el('span', {}, 'Local room'), toggle);
+      historyBar.replaceChildren(el('span', {}, olderCount > 0 ? 'Showing earlier messages' : 'No earlier messages'), toggle);
     } else if (olderCount > 0) {
       historyBar.replaceChildren(el('span', {}, 'Showing last 24 hours'), toggle);
+    } else if (inRoom) {
+      historyBar.replaceChildren(toggle);
     } else {
       historyBar.replaceChildren(el('span', {}, 'Last 24 hours'), toggle);
     }
@@ -1169,17 +1197,19 @@
     saveCurrentDraft();
     closeRoomSocket();
     closeMenus();
-    const prevWasGroup = isGroupCompose();
+    const prevWasFresh = isFreshCompose();
     const cur = current();
     const curCanon = !fromExistingRoom && cur ? (cur.memberName || teamMembers().find(m => m.name === cur.name || m.nick === cur.nick)?.name || '') : '';
+    priorRoom = fromExistingRoom && activeRoom?.id ? {...activeRoom} : null;
+    roomRecipientsOpen = false;
     roomMode = 'compose';
     activeRoom = null;
     roomEvents = [];
     try { sessionStorage.removeItem(roomStorageKey()); } catch {}
     composeTo = curCanon ? [curCanon] : [];
     composeCc = [];
-    ccToggle.setAttribute('aria-expanded', 'true');
-    if (fromExistingRoom || (prevWasGroup !== isGroupCompose())) {
+    newMsgBtn.setAttribute('aria-expanded', 'true');
+    if (fromExistingRoom || (prevWasFresh !== isFreshCompose())) {
       input.value = drafts.get(activeDraftKey()) || '';
     }
     if (fromExistingRoom) {
@@ -1192,11 +1222,13 @@
 
   function exitComposeToDirect(targetAgent) {
     saveCurrentDraft();
+    priorRoom = null;
+    roomRecipientsOpen = false;
     roomMode = '';
     composeTo = [];
     composeCc = [];
     recipients.hidden = true;
-    ccToggle.setAttribute('aria-expanded', 'false');
+    newMsgBtn.setAttribute('aria-expanded', 'false');
     const a = targetAgent || current() || agents[0];
     if (a) {
       if (a.id !== active) choose(a, false);
@@ -1209,14 +1241,14 @@
   }
 
   function updateComposeRoster(nextTo, nextCc) {
-    const wasGroup = isGroupCompose();
-    if (!wasGroup) drafts.set(key(), input.value);
+    const wasFresh = isFreshCompose();
+    if (!wasFresh) drafts.set(key(), input.value);
     else drafts.set(composeDraftKey(), input.value);
     composeTo = uniqueNames(nextTo.map(canonMemberName));
     const toSet = new Set(composeTo.map(n => n.toLowerCase()));
     composeCc = uniqueNames(nextCc.map(canonMemberName)).filter(n => !toSet.has(n.toLowerCase()));
-    const nowGroup = isGroupCompose();
-    if (nowGroup && !wasGroup) {
+    const nowFresh = isFreshCompose();
+    if (nowFresh && !wasFresh) {
       closeViewer();
       replying.onclick();
       launch.hidden = true;
@@ -1225,7 +1257,7 @@
       rendered = '';
       list.replaceChildren();
       input.value = drafts.get(composeDraftKey()) || '';
-    } else if (!nowGroup) {
+    } else if (!nowFresh) {
       const single = composeTo.length === 1 ? findAgentByMember(composeTo[0]) : null;
       if (single && single.id !== active) {
         active = single.id;
@@ -1234,10 +1266,10 @@
         if (!single.seat && !single.busy && !single.stopped) {
           prepareStart(single).catch(() => { if (active === single.id) unavailable('Could not load sprints.'); });
         }
-      } else if (wasGroup) {
+      } else if (wasFresh) {
         rendered = '';
       }
-      if (wasGroup || (single && single.id === active)) {
+      if (wasFresh || (single && single.id === active)) {
         input.value = drafts.get(key()) || '';
       }
     }
@@ -1253,13 +1285,15 @@
     launch.hidden = true;
     availability.hidden = true;
     notice.replaceChildren();
+    priorRoom = null;
+    roomRecipientsOpen = false;
     roomMode = 'room';
     activeRoom = {...room};
     roomEvents = [];
     rendered = '';
     list.replaceChildren();
     try { sessionStorage.setItem(roomStorageKey(), activeRoom.id); } catch {}
-    ccToggle.setAttribute('aria-expanded', 'false');
+    newMsgBtn.setAttribute('aria-expanded', 'false');
     input.value = drafts.get(roomDraftKey(activeRoom.id)) || '';
     connectRoomSocket(activeRoom.id);
     if (people.hidden) renderAgents();
@@ -1270,12 +1304,16 @@
   function renderRecipientsBar() {
     if (!canUseLocalRooms() || !roomMode) {
       recipients.hidden = true;
+      recipientsSig = '';
       return;
     }
     recipients.hidden = false;
-    recipients.replaceChildren();
     if (roomMode === 'compose') {
       const allMembers = teamMembers();
+      const sig = JSON.stringify(['compose', composeTo, composeCc, allMembers]);
+      if (recipientsSig === sig) return;
+      recipientsSig = sig;
+      recipients.replaceChildren();
       const toSet = new Set(composeTo.map(n => n.toLowerCase()));
       const ccSet = new Set(composeCc.map(n => n.toLowerCase()));
 
@@ -1315,44 +1353,48 @@
         ccRow.append(sel);
       }
 
-      let previewText = '';
-      if (!composeTo.length) previewText = 'Choose at least one team member in To.';
-      else if (composeTo.length === 1 && !composeCc.length) previewText = '1:1 chat with ' + teamDisplayName(composeTo[0]) + ' · Last 24 hours shown here.';
-      else {
-        const parts = ['You', ...composeTo.map(n => teamDisplayName(n) + ' (To)')];
-        if (composeCc.length) parts.push(...composeCc.map(n => teamDisplayName(n) + ' (Cc — reads only, will not answer)'));
-        previewText = 'Readers: ' + parts.join(', ');
-      }
-      const cancelBtn = el('button', {type: 'button', class: 'tc-rcpt-action', id: 'today-chat-compose-cancel'}, 'Cancel');
-      cancelBtn.onclick = () => exitComposeToDirect();
-      const readers = el('div', {class: 'tc-rcpt-readers', id: 'today-chat-readers'}, el('span', {}, previewText), cancelBtn);
-      recipients.append(toRow, ccRow, readers);
+      recipients.append(toRow, ccRow);
       return;
     }
 
     if (roomMode === 'room' && activeRoom) {
       const chatTo = uniqueNames(activeRoom.chat_to || []);
       const chatCc = uniqueNames(activeRoom.chat_cc || []).filter(n => !chatTo.some(t => t.toLowerCase() === n.toLowerCase()));
-      const toRow = el('div', {class: 'tc-rcpt-row', 'data-rcpt': 'to'}, el('span', {class: 'tc-rcpt-label'}, 'To'),
-        ...chatTo.map(n => el('span', {class: 'tc-chip tc-chip-to', 'data-member': n}, teamDisplayName(n))));
-      recipients.append(toRow);
-      if (chatCc.length) {
-        const ccRow = el('div', {class: 'tc-rcpt-row', 'data-rcpt': 'cc'}, el('span', {class: 'tc-rcpt-label'}, 'Cc'),
-          ...chatCc.map(n => el('span', {class: 'tc-chip tc-chip-cc', 'data-member': n}, teamDisplayName(n) + ' (reads only)')));
-        recipients.append(ccRow);
+      const summary = recipientSummary(chatTo, chatCc);
+      const sig = JSON.stringify(['room', activeRoom.id, summary, chatTo.map(teamDisplayName), chatCc.map(teamDisplayName), roomRecipientsOpen]);
+      if (recipientsSig === sig) return;
+      recipientsSig = sig;
+      recipients.replaceChildren();
+      const toggleBtn = el('button', {
+        type: 'button',
+        id: 'today-chat-recipients-toggle',
+        class: 'tc-rcpt-toggle',
+        'aria-expanded': String(roomRecipientsOpen)
+      }, el('span', {class: 'tc-rcpt-summary'}, summary));
+      toggleBtn.onclick = () => {
+        const keepBottom = listAtBottom;
+        roomRecipientsOpen = !roomRecipientsOpen;
+        renderRecipientsBar();
+        if (keepBottom) scrollListToBottom();
+      };
+      recipients.append(toggleBtn);
+      if (roomRecipientsOpen) {
+        const toRow = el('div', {class: 'tc-rcpt-row', 'data-rcpt': 'to'}, el('span', {class: 'tc-rcpt-label'}, 'To'),
+          ...chatTo.map(n => el('span', {class: 'tc-chip tc-chip-to', 'data-member': n}, teamDisplayName(n))));
+        recipients.append(toRow);
+        if (chatCc.length) {
+          const ccRow = el('div', {class: 'tc-rcpt-row', 'data-rcpt': 'cc'}, el('span', {class: 'tc-rcpt-label'}, 'Cc'),
+            ...chatCc.map(n => el('span', {class: 'tc-chip tc-chip-cc', 'data-member': n}, teamDisplayName(n) + ' (reads only)')));
+          recipients.append(ccRow);
+        }
       }
-      const parts = ['You', ...chatTo.map(n => teamDisplayName(n) + ' (To)')];
-      if (chatCc.length) parts.push(...chatCc.map(n => teamDisplayName(n) + ' (Cc — reads only)'));
-      const newBtn = el('button', {type: 'button', class: 'tc-rcpt-action', id: 'today-chat-new-room'}, 'New room');
-      newBtn.onclick = () => enterCompose(true);
-      const readers = el('div', {class: 'tc-rcpt-readers', id: 'today-chat-readers'}, el('span', {}, 'Readers: ' + parts.join(', ')), newBtn);
-      recipients.append(readers);
     }
   }
 
   function drawRoom() {
     if (!canUseLocalRooms()) return;
-    ccToggle.hidden = teamMembers().length < 2;
+    newMsgBtn.hidden = teamMembers().length < 2;
+    newMsgBtn.setAttribute('aria-expanded', String(roomMode === 'compose'));
     terminal.hidden = true;
     phoneHint.hidden = true;
     launch.hidden = true;
@@ -1363,31 +1405,41 @@
     if (roomMode === 'compose') {
       renderHistoryBar(0, false);
       const toNames = composeTo.map(teamDisplayName);
-      agent.replaceChildren(el('span', {class: 'tc-dot live', title: 'new room', 'aria-label': 'new room'}),
-        el('span', {class: 'tc-label'}, el('strong', {id: 'today-chat-title'}, roomTopic(composeTo)), ' ',
-          el('small', {class: 'tc-state'}, 'new room')));
+      if (roomTitleSig !== 'compose') {
+        roomTitleSig = 'compose';
+        agent.replaceChildren(el('span', {class: 'tc-dot', title: 'draft', 'aria-label': 'draft'}),
+          el('span', {class: 'tc-label'}, el('strong', {id: 'today-chat-title'}, 'Conversation'), ' ',
+            el('small', {class: 'tc-state'}, 'draft')));
+      }
       form.hidden = false;
       send.textContent = 'Send';
       send.disabled = composeTo.length === 0;
       input.placeholder = toNames.length ? 'Message ' + toNames.join(', ') : 'Choose a recipient in To';
-      const freshNotice = el('div', {class: 'tc-room-notice', id: 'today-chat-fresh-notice', role: 'note'},
-        'New local room. Agents start fresh here and do not know your private 1:1 chats.');
-      list.replaceChildren(freshNotice);
-      rendered = 'compose';
+      if (rendered !== 'compose') {
+        const freshNotice = el('div', {class: 'tc-room-notice', id: 'today-chat-fresh-notice', role: 'note'},
+          'Agents start fresh here and do not know your private 1:1 chats.');
+        list.replaceChildren(freshNotice);
+        listAtBottom = true;
+        rendered = 'compose';
+      }
       return;
     }
 
     if (roomMode === 'room' && activeRoom) {
       const chatTo = uniqueNames(activeRoom.chat_to || []);
-      const title = activeRoom.topic || roomTopic(chatTo);
       const closed = activeRoom.status === 'closed';
-      agent.replaceChildren(el('span', {class: 'tc-dot' + (closed ? '' : ' live'), title: closed ? 'closed' : 'room', 'aria-label': closed ? 'closed' : 'room'}),
-        el('span', {class: 'tc-label'}, el('strong', {id: 'today-chat-title'}, title), ' ',
-          el('small', {class: 'tc-state'}, closed ? 'closed' : 'room')));
+      const state = closed ? 'closed' : 'open';
+      const titleSig = 'room:' + state;
+      if (roomTitleSig !== titleSig) {
+        roomTitleSig = titleSig;
+        agent.replaceChildren(el('span', {class: 'tc-dot' + (closed ? '' : ' live'), title: state, 'aria-label': state}),
+          el('span', {class: 'tc-label'}, el('strong', {id: 'today-chat-title'}, 'Conversation'), ' ',
+            el('small', {class: 'tc-state'}, state)));
+      }
       form.hidden = closed;
       send.textContent = 'Send';
       send.disabled = closed;
-      input.placeholder = chatTo.length ? 'Message ' + chatTo.map(teamDisplayName).join(', ') : 'Message room';
+      input.placeholder = chatTo.length ? 'Message ' + chatTo.map(teamDisplayName).join(', ') : 'Message';
 
       const roomKey = roomDraftKey(activeRoom.id);
       if (olderHistoryKey && olderHistoryKey !== roomKey) olderHistoryKey = '';
@@ -1414,7 +1466,7 @@
       renderHistoryBar(olderCount, showingOlder);
       const hash = JSON.stringify(['room', activeRoom.id, activeRoom.status, chatTo, activeRoom.chat_cc || [], showingOlder, olderCount, visibleEvents]);
       if (rendered === hash) return;
-      const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
+      const bottom = !rendered || listAtBottom || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
       rendered = hash;
       list.replaceChildren();
       if (!visibleEvents.length) {
@@ -1422,7 +1474,7 @@
           list.append(el('div', {class: 'tc-empty'}, 'No messages in the last 24 hours.'));
         } else {
           list.append(el('div', {class: 'tc-room-notice', id: 'today-chat-fresh-notice', role: 'note'},
-            'New local room. Agents start fresh here and do not know your private 1:1 chats.'));
+            'Agents start fresh here and do not know your private 1:1 chats.'));
         }
       }
       let lastDay = '';
@@ -1466,14 +1518,23 @@
         }
         list.append(box);
       }
-      if (bottom) list.scrollTop = list.scrollHeight;
+      if (bottom) scrollListToBottom();
     }
   }
 
-  ccToggle.onclick = () => {
+  newMsgBtn.onclick = () => {
     if (!canUseLocalRooms() || agent.disabled) return;
-    if (roomMode === 'compose') exitComposeToDirect();
-    else enterCompose(roomMode === 'room');
+    if (roomMode === 'compose') {
+      if (priorRoom?.id) {
+        const back = priorRoom;
+        priorRoom = null;
+        openRoom(back);
+      } else {
+        exitComposeToDirect();
+      }
+      return;
+    }
+    enterCompose(roomMode === 'room');
   };
 
   async function postToRoom(roomID, text) {
@@ -1548,12 +1609,14 @@
         chat_cc: Array.isArray(st.chat_cc) ? st.chat_cc : chatCc
       };
       openRooms = [normalized, ...openRooms.filter(r => r.id !== normalized.id)];
+      priorRoom = null;
+      roomRecipientsOpen = false;
       roomMode = 'room';
       activeRoom = normalized;
       roomEvents = [];
       rendered = '';
       try { sessionStorage.setItem(roomStorageKey(), normalized.id); } catch {}
-      ccToggle.setAttribute('aria-expanded', 'false');
+      newMsgBtn.setAttribute('aria-expanded', 'false');
       connectRoomSocket(normalized.id);
       if (people.hidden) renderAgents();
       drawRoom();
@@ -1859,7 +1922,7 @@
       openWanted();
       if (active) return;
     }
-    if (roomMode === 'room' || isGroupCompose()) {
+    if (roomMode === 'room' || isFreshCompose()) {
       drawRoom();
       return;
     }
@@ -1920,7 +1983,9 @@
   }
   function choose(a, focus = true) {
     if (!a || agent.disabled) return;
-    const leavingRoom = roomMode === 'room' || isGroupCompose();
+    const leavingRoom = roomMode === 'room' || isFreshCompose();
+    priorRoom = null;
+    roomRecipientsOpen = false;
     if (leavingRoom) {
       saveCurrentDraft();
       closeRoomSocket();
@@ -1930,14 +1995,14 @@
       composeTo = [];
       composeCc = [];
       recipients.hidden = true;
-      ccToggle.setAttribute('aria-expanded', 'false');
+      newMsgBtn.setAttribute('aria-expanded', 'false');
       try { sessionStorage.removeItem(roomStorageKey()); } catch {}
     } else if (roomMode === 'compose') {
       roomMode = '';
       composeTo = [];
       composeCc = [];
       recipients.hidden = true;
-      ccToggle.setAttribute('aria-expanded', 'false');
+      newMsgBtn.setAttribute('aria-expanded', 'false');
     } else if (active) {
       drafts.set(key(), input.value);
     }
@@ -2122,7 +2187,8 @@
   });
 
   function draw() {
-    if (roomMode === 'room' || isGroupCompose()) return drawRoom();
+    if (roomMode === 'room' || isFreshCompose()) return drawRoom();
+    roomTitleSig = '';
     const a = current();
     if (!a) return;
     if (roomMode !== lastHistoryMode) {
@@ -2130,8 +2196,8 @@
       lastHistoryMode = roomMode;
     }
     if (olderHistoryKey && olderHistoryKey !== key()) olderHistoryKey = '';
-    ccToggle.hidden = !(canUseLocalRooms() && teamMembers().length >= 2);
-    ccToggle.setAttribute('aria-expanded', String(roomMode === 'compose'));
+    newMsgBtn.hidden = !(canUseLocalRooms() && teamMembers().length >= 2);
+    newMsgBtn.setAttribute('aria-expanded', String(roomMode === 'compose'));
     renderRecipientsBar();
     terminalButton(a);
     form.hidden = !!a.one_shot || !!a.busy || !!ended || !!a.stopped;
@@ -2281,7 +2347,7 @@
       list.append(stop);
     }
     if (!ended && !a.stopped && failures.has(key())) showFailed();
-    if (bottom) list.scrollTop = list.scrollHeight;
+    if (bottom) scrollListToBottom();
     if (focused) Array.from(list.querySelectorAll('.tc-time')).find(b => b.dataset.time === focused)?.focus({preventScroll: true});
   }
 
@@ -2415,14 +2481,12 @@
       people.append(row);
     }
     if (canUseLocalRooms() && openRooms.length) {
-      people.append(el('small', {class: 'tc-room-heading'}, 'Local rooms'));
+      people.append(el('small', {class: 'tc-room-heading'}, 'Conversations'));
       for (const r of openRooms) {
-        const title = r.topic || roomTopic(r.chat_to || []);
-        const summary = 'To: ' + (r.chat_to || []).map(teamDisplayName).join(', ') +
-          (r.chat_cc?.length ? ' · Cc: ' + r.chat_cc.map(teamDisplayName).join(', ') : '');
+        const summary = recipientSummary(r.chat_to, r.chat_cc) || r.topic || 'Conversation';
         const row = el('button', {type: 'button', class: 'tc-room-row', 'data-room': r.id},
-          el('span', {class: 'tc-dot live', title: 'room', 'aria-label': 'room'}),
-          el('span', {class: 'tc-label'}, el('span', {class: 'tc-room-title'}, title), el('small', {}, summary)));
+          el('span', {class: 'tc-dot live', title: 'open', 'aria-label': 'open'}),
+          el('span', {class: 'tc-label'}, el('span', {class: 'tc-room-title'}, summary)));
         row.setAttribute('aria-current', String(roomMode === 'room' && activeRoom?.id === r.id));
         row.onclick = () => openRoom(r, {focus: true});
         people.append(row);
@@ -2700,11 +2764,13 @@
       }
       if (isGroupCompose()) return createAndSendRoom(text);
       const single = findAgentByMember(composeTo[0]);
+      priorRoom = null;
+      roomRecipientsOpen = false;
       roomMode = '';
       composeTo = [];
       composeCc = [];
       recipients.hidden = true;
-      ccToggle.setAttribute('aria-expanded', 'false');
+      newMsgBtn.setAttribute('aria-expanded', 'false');
       if (single && single.id !== active) active = single.id;
       draw();
     }

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 	"github.com/gorilla/websocket"
 )
@@ -302,6 +303,134 @@ func selectOption(sel, val string) chromedp.Action {
 	return chromedp.Evaluate(`(()=>{const s=document.querySelector(`+string(sb)+`);if(!s)throw new Error('missing '+`+string(sb)+`);s.value=`+string(vb)+`;s.dispatchEvent(new Event('change',{bubbles:true}))})()`, nil)
 }
 
+func awaitRepaint() chromedp.Action {
+	return chromedp.Evaluate(
+		`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`,
+		nil,
+		func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) },
+	)
+}
+
+// focusChatCardAtViewport changes viewport size, waits for layout to settle,
+// scrolls #today-chat-card into view, and waits for repaint before any bounds
+// check or screenshot capture.
+func focusChatCardAtViewport(t *testing.T, ctx context.Context, w, h int64) {
+	t.Helper()
+	wantStack := w <= 900
+	if err := chromedp.Run(ctx,
+		chromedp.EmulateViewport(w, h),
+		chromedp.Poll(fmt.Sprintf(`(()=>{const l=document.querySelector('#today-layout');return window.innerWidth===%d&&(!l||l.classList.contains('tc-stack')===%t)})()`, w, wantStack), nil, chromedp.WithPollingTimeout(5*time.Second)),
+		awaitRepaint(),
+		chromedp.Evaluate(`document.querySelector('#today-chat-card')?.scrollIntoView({block:'start',inline:'nearest'})`, nil),
+		awaitRepaint(),
+		layoutStill("#today-chat-card"),
+		chromedp.Evaluate(`document.querySelector('#today-chat-card')?.scrollIntoView({block:'start',inline:'nearest'})`, nil),
+		awaitRepaint(),
+	); err != nil {
+		t.Fatalf("viewport %dx%d focus/repaint: %v", w, h, err)
+	}
+}
+
+const chatmailShotsNote = `# Synthetic fixture screenshots (shots-page2)
+
+All names (Ada, Biba, Cai), messages, and status notes in these 1280x844 and
+390x844 captures are made-up test fixture data rendered by today_room_dom_test.go.
+No real users, live sessions, or personal conversations are shown.
+`
+
+func maybeCaptureChatmailShot(t *testing.T, ctx context.Context, name string) {
+	t.Helper()
+	dir := os.Getenv("CHATMAIL_SHOTS_DIR")
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notePath := filepath.Join(dir, "README.md")
+	if _, err := os.Stat(notePath); os.IsNotExist(err) {
+		if err := os.WriteFile(notePath, []byte(chatmailShotsNote), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var png []byte
+	if err := chromedp.Run(ctx, chromedp.CaptureScreenshot(&png)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), png, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// assertChatCardChromeAndBounds verifies card viewport fit, no horizontal
+// overflow, title-to-state spacing (including narrow phones), history control
+// presence in existing conversations only (never in fresh unsent groups), and
+// absence of banned labels (Readers, Local room, Messages, /mb/, room/new room in title).
+func assertChatCardChromeAndBounds(t *testing.T, ctx context.Context, label string, inConversation, expectHistory bool) {
+	t.Helper()
+	var problem string
+	useChat(t, ctx, chromedp.Evaluate(fmt.Sprintf(`(()=>{
+		const bad=[];
+		const card=document.querySelector('#today-chat-card');
+		const list=document.querySelector('#today-chat-list');
+		const form=document.querySelector('#today-chat-form');
+		const send=document.querySelector('#today-chat-send');
+		const title=document.querySelector('#today-chat-title');
+		const state=document.querySelector('#today-chat-agent .tc-state');
+		const agentBtn=document.querySelector('#today-chat-agent');
+		const newBtn=document.querySelector('#today-chat-new-message');
+		const hist=document.querySelector('#today-chat-history');
+		const msgBtn=document.querySelector('#today-chat-history button.tc-messages-link');
+		if(!card||!list||!form||!send||!title||!agentBtn)return 'missing core chat elements';
+		const cr=card.getBoundingClientRect(),lr=list.getBoundingClientRect(),fr=form.getBoundingClientRect(),sr=send.getBoundingClientRect();
+		if(cr.top<-1||cr.bottom>window.innerHeight+1||cr.left<0||cr.right>window.innerWidth+1)
+			bad.push('card out of viewport '+JSON.stringify([cr.top,cr.bottom,window.innerHeight,cr.left,cr.right,window.innerWidth]));
+		if(document.documentElement.scrollWidth>window.innerWidth+1)
+			bad.push('page horizontal overflow '+document.documentElement.scrollWidth+'>'+window.innerWidth);
+		if(list.scrollWidth>list.clientWidth+1)
+			bad.push('list horizontal overflow '+list.scrollWidth+'>'+list.clientWidth);
+		if(fr.top<lr.bottom-1||fr.bottom>cr.bottom+1||sr.right>fr.right+1)
+			bad.push('form/send bounds '+JSON.stringify([lr.bottom,fr.top,fr.bottom,cr.bottom]));
+		if(state){
+			const tr=title.getBoundingClientRect(),str=state.getBoundingClientRect();
+			if(Math.abs(str.top-tr.top)<tr.height*0.75 && str.left-tr.right<4)
+				bad.push('title-state gap too small: '+(str.left-tr.right));
+		}
+		if(document.querySelector('#today-chat-readers')||card.innerText.includes('Readers:'))
+			bad.push('Readers line still present');
+		if(document.querySelector('#today-chat-cc-toggle')||document.querySelector('#today-chat-new-room'))
+			bad.push('legacy + To / Cc or New room button present');
+		if(!newBtn||newBtn.hidden||newBtn.textContent.trim()!=='New message')
+			bad.push('New message button missing or wrong label');
+		if(document.querySelector('#today-chat-history a[href="/mb/"]')||document.querySelector('#today-chat-history a.tc-messages-link'))
+			bad.push('/mb/ or anchor Messages link present');
+		if((hist?.textContent||'').includes('Local room'))
+			bad.push('Local room label still present');
+		if((hist?.textContent||'').includes('Messages'))
+			bad.push('Messages label still present');
+		if(%t){
+			if(!hist||hist.hidden||!msgBtn||!msgBtn.offsetWidth||msgBtn.textContent!=='Earlier messages')
+				bad.push('Earlier messages button missing');
+		}else{
+			if(hist&&!hist.hidden)
+				bad.push('history bar visible in fresh unsent group');
+			if(document.querySelector('#today-chat-history .tc-messages-link'))
+				bad.push('dead Earlier messages control in fresh unsent group');
+		}
+		if(%t){
+			const headText=(agentBtn.textContent||'').toLowerCase();
+			if(/\broom\b/.test(headText))bad.push('room word in title button: '+agentBtn.textContent);
+			for(const n of ['ada','biba','cai','dora']){
+				if(headText.includes(n))bad.push('repeated name in title: '+n);
+			}
+		}
+		return bad.join('; ');
+	})()`, expectHistory, inConversation), &problem))
+	if problem != "" {
+		t.Fatalf("%s: %s", label, problem)
+	}
+}
+
 // A-235: One name in To with no Cc is the existing 1:1 chat of that seat, not
 // a room: last 24 hours in front, a 25h-old line absent normally, visible in
 // place after clicking Earlier messages, hidden again on return, compose, and
@@ -335,7 +464,7 @@ func TestTodayChatSingleToReusesDirectChat(t *testing.T) {
 		seeChat("RECENT_2H_DM_LINE"),
 		seeChat("MISSING_TS_DM_LINE"),
 		chromedp.Poll(`!document.body.innerText.includes('OLD_25H_DM_LINE')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
-		chromedp.Poll(`(()=>{const b=document.querySelector('#today-chat-history button.tc-messages-link');return !!b&&b.textContent==='Earlier messages'&&!document.querySelector('#today-chat-history a[href="/mb/"]')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`(()=>{const b=document.querySelector('#today-chat-history button.tc-messages-link');const h=document.querySelector('#today-chat-history')?.textContent||'';return !!b&&b.textContent==='Earlier messages'&&!document.querySelector('#today-chat-history a[href="/mb/"]')&&h.includes('Showing last 24 hours')&&!h.includes('Local room')&&!h.includes('Messages')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		typeChat("Direct ping"),
 		clickStill("#today-chat-history .tc-messages-link"),
 		seeChat("OLD_25H_DM_LINE"),
@@ -358,10 +487,10 @@ func TestTodayChatSingleToReusesDirectChat(t *testing.T) {
 		clickStill("#today-chat-agent"),
 		clickStill(".tc-room-row"),
 		seeChat("ROOM_RECENT_2H_LINE"),
-		chromedp.Poll(`(()=>{const b=document.querySelector('#today-chat-history button.tc-messages-link');const t=document.body.innerText;return !!b&&b.textContent==='Earlier messages'&&!document.querySelector('#today-chat-history a[href="/mb/"]')&&!t.includes('OLD_25H_DM_LINE')&&!t.includes('ROOM_OLD_25H_LINE')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`(()=>{const b=document.querySelector('#today-chat-history button.tc-messages-link');const h=document.querySelector('#today-chat-history')?.textContent||'';const t=document.body.innerText;const sum=document.querySelector('#today-chat-recipients .tc-rcpt-summary')?.textContent||'';return !!b&&b.textContent==='Earlier messages'&&!document.querySelector('#today-chat-history a[href="/mb/"]')&&h.includes('Showing last 24 hours')&&!h.includes('Local room')&&!h.includes('Messages')&&sum==='Ada, Biba'&&document.querySelector('#today-chat-title')?.textContent==='Conversation'&&!document.querySelector('#today-chat-readers')&&!t.includes('OLD_25H_DM_LINE')&&!t.includes('ROOM_OLD_25H_LINE')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		clickStill("#today-chat-history .tc-messages-link"),
 		seeChat("ROOM_OLD_25H_LINE"),
-		chromedp.Poll(`!document.body.innerText.includes('OLD_25H_DM_LINE')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`(()=>{const b=document.querySelector('#today-chat-history button.tc-messages-link');return !!b&&b.textContent==='Back to last 24 hours'&&!document.body.innerText.includes('OLD_25H_DM_LINE')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		clickStill("#today-chat-history .tc-messages-link"),
 		chromedp.Poll(`!document.body.innerText.includes('ROOM_OLD_25H_LINE')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 	)
@@ -376,19 +505,22 @@ func TestTodayChatSingleToReusesDirectChat(t *testing.T) {
 		seeChat("Direct ping"),
 	)
 
-	// Opening + To / Cc clears older view on compose, and with one To (Ada) and no Cc keeps direct chat and creates no room.
+	// Opening New message clears older view on compose, and with still only one To (Ada) and no Cc keeps direct chat and creates no room.
 	useChat(t, ctx,
 		clickStill("#today-chat-history .tc-messages-link"),
 		seeChat("OLD_25H_DM_LINE"),
-		clickStill("#today-chat-cc-toggle"),
+		clickStill("#today-chat-new-message"),
 		chromedp.WaitVisible("#today-chat-recipients", chromedp.ByQuery),
-		chromedp.Poll(`!document.body.innerText.includes('OLD_25H_DM_LINE')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
-		seeChat("1:1 chat with Ada"),
+		chromedp.Poll(`!document.body.innerText.includes('OLD_25H_DM_LINE')&&!document.querySelector('#today-chat-readers')&&document.querySelector('#today-chat-title')?.textContent==='Ada'&&document.querySelector('[data-rcpt="to"]')?.textContent.includes('Ada')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		typeChat("Still direct"),
 		clickStill("#today-chat-send"),
 		chromedp.Poll(`document.querySelector('#today-chat-input')?.value===''`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		seeChat("Still direct"),
 	)
+
+	// Narrow phone width keeps space between direct-chat title and state too.
+	focusChatCardAtViewport(t, ctx, 390, 844)
+	assertChatCardChromeAndBounds(t, ctx, "direct-390", false, true)
 
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
@@ -415,7 +547,7 @@ func TestTodayChatSingleToReusesDirectChat(t *testing.T) {
 	_, pctx := startRoomDOM(t, phoneSrv)
 	useChat(t, pctx,
 		seeChat("Recent Ada hello"),
-		chromedp.Poll(`(()=>{const b=document.querySelector('#today-chat-cc-toggle');return !b||b.hidden})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`(()=>{const b=document.querySelector('#today-chat-new-message');return !b||b.hidden})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 	)
 	phoneSrv.mu.Lock()
 	hits := phoneSrv.roomListHits
@@ -435,26 +567,49 @@ func TestRoomForAdditionalReaderHasExactRoster(t *testing.T) {
 	// 1) Second name in To + one name in Cc -> exact roster [ada, biba, cai] + sender, no dora.
 	useChat(t, ctx,
 		seeChat("Recent Ada hello"),
-		clickStill("#today-chat-cc-toggle"),
+		clickStill("#today-chat-new-message"),
 		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
 		selectOption("#today-chat-add-to", "biba"),
 		selectOption("#today-chat-add-cc", "cai"),
-		chromedp.Poll(`(()=>{const t=document.querySelector('#today-chat-readers')?.textContent||'';return t.includes('You')&&t.includes('Ada')&&t.includes('Biba')&&t.includes('Cai')&&!t.includes('Dora')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`(()=>{
+			if(document.querySelector('#today-chat-readers'))return false;
+			const toText=document.querySelector('[data-rcpt="to"]')?.textContent||'';
+			const ccText=document.querySelector('[data-rcpt="cc"]')?.textContent||'';
+			return toText.includes('Ada')&&toText.includes('Biba')&&!toText.includes('Dora')&&
+				ccText.includes('Cai (reads only)')&&!ccText.includes('Dora');
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		typeChat("Review the plan"),
 		clickStill("#today-chat-send"),
 		seeChat("Review the plan"),
-		chromedp.Poll(`(()=>{const r=document.querySelector('#today-chat-recipients')?.textContent||'';return r.includes('Ada')&&r.includes('Biba')&&r.includes('Cai')&&!r.includes('Dora')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		// After first send, To and Cc collapse into one line; tap expands and collapses actual chips.
+		chromedp.Poll(`(()=>{
+			const btn=document.querySelector('#today-chat-recipients-toggle');
+			const sum=document.querySelector('#today-chat-recipients .tc-rcpt-summary')?.textContent||'';
+			return !!btn&&btn.getAttribute('aria-expanded')==='false'&&sum==='Ada, Biba · Cc Cai'&&
+				!document.querySelector('#today-chat-recipients [data-rcpt="to"]');
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickStill("#today-chat-recipients-toggle"),
+		chromedp.Poll(`(()=>{
+			const btn=document.querySelector('#today-chat-recipients-toggle');
+			const toRow=document.querySelector('#today-chat-recipients [data-rcpt="to"]');
+			const ccRow=document.querySelector('#today-chat-recipients [data-rcpt="cc"]');
+			return btn?.getAttribute('aria-expanded')==='true'&&!!toRow&&!!ccRow&&
+				toRow.textContent.includes('Ada')&&toRow.textContent.includes('Biba')&&ccRow.textContent.includes('Cai');
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickStill("#today-chat-recipients-toggle"),
+		chromedp.Poll(`document.querySelector('#today-chat-recipients-toggle')?.getAttribute('aria-expanded')==='false'&&!document.querySelector('#today-chat-recipients [data-rcpt="to"]')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 	)
 
-	// 2) New room with one To (ada) + one Cc (cai) -> brand-new room, never reuses room-1.
+	// 2) Clicking New message from an active room starts a brand-new room, never reusing room-1.
 	useChat(t, ctx,
-		clickStill("#today-chat-new-room"),
+		clickStill("#today-chat-new-message"),
 		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
 		selectOption("#today-chat-add-to", "ada"),
 		selectOption("#today-chat-add-cc", "cai"),
 		typeChat("FYI Cai, Ada please check"),
 		clickStill("#today-chat-send"),
 		seeChat("FYI Cai, Ada please check"),
+		chromedp.Poll(`document.querySelector('#today-chat-recipients .tc-rcpt-summary')?.textContent==='Ada · Cc Cai'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 	)
 
 	srv.mu.Lock()
@@ -489,10 +644,10 @@ func TestRoomCcNeverAnswers(t *testing.T) {
 
 	useChat(t, ctx,
 		seeChat("Recent Ada hello"),
-		clickStill("#today-chat-cc-toggle"),
+		clickStill("#today-chat-new-message"),
 		chromedp.WaitVisible("#today-chat-add-cc", chromedp.ByQuery),
 		selectOption("#today-chat-add-cc", "cai"),
-		chromedp.Poll(`document.querySelector('#today-chat-readers')?.textContent.includes('will not answer')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`!document.querySelector('#today-chat-readers')&&document.querySelector('[data-rcpt="cc"] .tc-chip-cc')?.textContent.includes('reads only')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		typeChat("Only Ada should answer"),
 		clickStill("#today-chat-send"),
 		seeChat("Ada official answer"),
@@ -522,7 +677,7 @@ func TestDOMRoomPostAddressesTo(t *testing.T) {
 
 	useChat(t, ctx,
 		seeChat("Recent Ada hello"),
-		clickStill("#today-chat-cc-toggle"),
+		clickStill("#today-chat-new-message"),
 		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
 		selectOption("#today-chat-add-to", "biba"),
 		selectOption("#today-chat-add-cc", "cai"),
@@ -564,7 +719,7 @@ func TestRoomNeverShowsDirectChatLines(t *testing.T) {
 	useChat(t, ctx,
 		seeChat("PRIVATE_DM_SECRET_LINE"),
 		typeChat("PRIVATE_DM_DRAFT_TEXT"),
-		clickStill("#today-chat-cc-toggle"),
+		clickStill("#today-chat-new-message"),
 		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
 		selectOption("#today-chat-add-to", "biba"),
 		// Immediately on switch to room composition: private lines gone, private draft isolated.
@@ -589,39 +744,36 @@ func TestDOMRoomFreshAgentsNotice(t *testing.T) {
 
 	useChat(t, ctx,
 		seeChat("Recent Ada hello"),
-		clickStill("#today-chat-cc-toggle"),
+		clickStill("#today-chat-new-message"),
 		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
 		selectOption("#today-chat-add-to", "biba"),
 		selectOption("#today-chat-add-cc", "cai"),
 		chromedp.WaitVisible("#today-chat-fresh-notice", chromedp.ByQuery),
-		chromedp.Poll(`(()=>{const n=document.querySelector('#today-chat-fresh-notice');const t=(n?.textContent||'').toLowerCase();return !!n&&n.offsetWidth>0&&t.includes('start fresh')&&t.includes('private')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`(()=>{const n=document.querySelector('#today-chat-fresh-notice');const t=(n?.textContent||'').toLowerCase();return !!n&&n.offsetWidth>0&&t.includes('start fresh')&&t.includes('private')&&!t.includes('new local room')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 	)
 
-	if dir := os.Getenv("CHATMAIL_SHOTS_DIR"); dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
+	for _, vp := range []struct {
+		name string
+		w, h int64
+	}{
+		{"fixture-compose-1280.png", 1280, 844},
+		{"fixture-compose-390.png", 390, 844},
+	} {
+		focusChatCardAtViewport(t, ctx, vp.w, vp.h)
+		assertChatCardChromeAndBounds(t, ctx, fmt.Sprintf("compose-%d", vp.w), true, false)
+		var noticeProblem string
+		useChat(t, ctx, chromedp.Evaluate(`(()=>{
+			const list=document.querySelector('#today-chat-list'),form=document.querySelector('#today-chat-form'),n=document.querySelector('#today-chat-fresh-notice');
+			if(!list||!form||!n)return 'missing notice';
+			const lr=list.getBoundingClientRect(),fr=form.getBoundingClientRect(),nr=n.getBoundingClientRect();
+			if(nr.height<=0||nr.top<lr.top-1||nr.bottom>lr.bottom+1||nr.bottom>fr.top+1||nr.left<lr.left-1||nr.right>lr.right+1)
+				return 'fresh notice clipped: '+JSON.stringify([nr.top,nr.bottom,lr.top,lr.bottom,fr.top]);
+			return '';
+		})()`, &noticeProblem))
+		if noticeProblem != "" {
+			t.Fatalf("compose-%d: %s", vp.w, noticeProblem)
 		}
-		for _, vp := range []struct {
-			name string
-			w, h int64
-		}{
-			{"fixture-compose-1280.png", 1280, 844},
-			{"fixture-compose-390.png", 390, 844},
-		} {
-			var png []byte
-			if err := chromedp.Run(ctx,
-				chromedp.EmulateViewport(vp.w, vp.h),
-				chromedp.Sleep(250*time.Millisecond),
-				chromedp.Evaluate(`document.querySelector('#today-chat-card')?.scrollIntoView({block:'start'})`, nil),
-				chromedp.Sleep(150*time.Millisecond),
-				chromedp.CaptureScreenshot(&png),
-			); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, vp.name), png, 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
+		maybeCaptureChatmailShot(t, ctx, vp.name)
 	}
 }
 
@@ -637,7 +789,7 @@ func TestDOMRoomPersistsAfterReload(t *testing.T) {
 
 	useChat(t, ctx,
 		seeChat("Recent Ada hello"),
-		clickStill("#today-chat-cc-toggle"),
+		clickStill("#today-chat-new-message"),
 		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
 		selectOption("#today-chat-add-to", "biba"),
 		selectOption("#today-chat-add-cc", "cai"),
@@ -653,11 +805,11 @@ func TestDOMRoomPersistsAfterReload(t *testing.T) {
 		clickStill("#today-chat-agent"),
 		clickStill(".tc-room-row"),
 		chromedp.Poll(`document.querySelector('#today-chat-input').value==='Unsent room draft'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
-		// Reload the tab: same room, same roster, same transcript, same draft.
+		// Reload the tab: same room, same collapsed roster summary, same transcript, same draft.
 		chromedp.Reload(),
 		seeChat("Persisted question"),
 		seeChat("Ada persisted reply"),
-		chromedp.Poll(`(()=>{const r=document.querySelector('#today-chat-recipients')?.textContent||'';return r.includes('Ada')&&r.includes('Biba')&&r.includes('Cai')&&document.querySelector('#today-chat-input')?.value==='Unsent room draft'})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`(()=>{const s=document.querySelector('#today-chat-recipients .tc-rcpt-summary')?.textContent||'';return s==='Ada, Biba · Cc Cai'&&document.querySelector('#today-chat-input')?.value==='Unsent room draft'})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 	)
 
 	srv.mu.Lock()
@@ -671,53 +823,95 @@ func TestDOMRoomPersistsAfterReload(t *testing.T) {
 }
 
 // A-243: If a To agent stops mid-turn, other To agents still answer and the
-// page displays the room note naming who did not answer.
+// page displays the room note naming who did not answer, fully visible above
+// the writing box at both 1280 and 390 without date clipping.
 func TestDOMRoomStoppedToStillGetsOtherReplies(t *testing.T) {
 	srv := newMockChatmailServer()
 	srv.onPost = func(s *mockChatmailServer, room *mockRoomState, ev mockRoomEvent) {
 		time.Sleep(30 * time.Millisecond)
-		s.pushEvent(room.ID, mockRoomEvent{Speaker: "ada", Kind: "turn", Text: "Ada completed her answer.", TS: time.Now().UTC().Format(time.RFC3339)})
+		s.pushEvent(room.ID, mockRoomEvent{Speaker: "ada", Kind: "turn", Text: "Ada finished the answer.", TS: time.Now().UTC().Format(time.RFC3339)})
 		s.pushEvent(room.ID, mockRoomEvent{Speaker: "meet", Kind: "note", Text: "Biba did not answer (stopped).", TS: time.Now().UTC().Format(time.RFC3339)})
 	}
 	_, ctx := startRoomDOM(t, srv)
 
 	useChat(t, ctx,
 		seeChat("Recent Ada hello"),
-		clickStill("#today-chat-cc-toggle"),
+		clickStill("#today-chat-new-message"),
 		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
 		selectOption("#today-chat-add-to", "biba"),
 		selectOption("#today-chat-add-cc", "cai"),
 		typeChat("Need both inputs"),
 		clickStill("#today-chat-send"),
-		seeChat("Ada completed her answer."),
+		seeChat("Ada finished the answer."),
 		chromedp.Poll(`(()=>{const n=document.querySelector('.tc-room-note');return !!n&&n.textContent.includes('Biba')&&n.textContent.includes('did not answer')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 	)
 
-	// Optional fixture screenshot capture when CHATMAIL_SHOTS_DIR is set.
-	if dir := os.Getenv("CHATMAIL_SHOTS_DIR"); dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		for _, vp := range []struct {
-			name string
-			w, h int64
-		}{
-			{"fixture-room-1280.png", 1280, 844},
-			{"fixture-room-390.png", 390, 844},
-		} {
-			var png []byte
-			if err := chromedp.Run(ctx,
-				chromedp.EmulateViewport(vp.w, vp.h),
-				chromedp.Sleep(250*time.Millisecond),
-				chromedp.Evaluate(`document.querySelector('#today-chat-card')?.scrollIntoView({block:'start'})`, nil),
-				chromedp.Sleep(150*time.Millisecond),
-				chromedp.CaptureScreenshot(&png),
-			); err != nil {
-				t.Fatal(err)
+	checkRoomBounds := func(tag string, expectCollapsed bool) {
+		t.Helper()
+		var problem string
+		useChat(t, ctx, chromedp.Evaluate(fmt.Sprintf(`(()=>{
+			const bad=[];
+			const list=document.querySelector('#today-chat-list');
+			const form=document.querySelector('#today-chat-form');
+			const day=list?.querySelector('.tc-day');
+			const note=list?.querySelector('.tc-room-note');
+			const msgs=[...(list?.querySelectorAll('.tc-msg')||[])];
+			const toggle=document.querySelector('#today-chat-recipients-toggle');
+			const sum=document.querySelector('#today-chat-recipients .tc-rcpt-summary');
+			if(!list||!form||!day||!note||msgs.length<2||!toggle||!sum)
+				return 'missing room transcript elements';
+			if(sum.textContent!=='Ada, Biba · Cc Cai')
+				bad.push('unexpected collapsed summary: '+sum.textContent);
+			const tr=toggle.getBoundingClientRect();
+			if(tr.height<=0||tr.height>40)
+				bad.push('recipients summary not one line: height='+tr.height);
+			if(%t && (toggle.getAttribute('aria-expanded')!=='false'||document.querySelector('#today-chat-recipients [data-rcpt]')))
+				bad.push('expected collapsed recipients after send');
+			const lr=list.getBoundingClientRect(),fr=form.getBoundingClientRect();
+			const dr=day.getBoundingClientRect(),nr=note.getBoundingClientRect();
+			if(%t && (dr.height<=0||dr.top<lr.top-0.5||dr.bottom>lr.bottom+0.5||dr.left<lr.left-0.5||dr.right>lr.right+0.5))
+				bad.push('date line clipped: '+JSON.stringify([dr.top,dr.bottom,lr.top,lr.bottom]));
+			if(nr.height<=0||nr.top<lr.top-0.5||nr.bottom>lr.bottom+0.5||nr.bottom>fr.top+0.5||nr.left<lr.left-0.5||nr.right>lr.right+0.5)
+				bad.push('final note line clipped above writing box: '+JSON.stringify([nr.top,nr.bottom,lr.top,lr.bottom,fr.top]));
+			if(%t){
+				for(const [i,m] of msgs.entries()){
+					const mr=m.getBoundingClientRect();
+					if(mr.top<lr.top-0.5||mr.bottom>lr.bottom+0.5)
+						bad.push('msg '+i+' clipped: '+JSON.stringify([mr.top,mr.bottom,lr.top,lr.bottom]));
+				}
 			}
-			if err := os.WriteFile(filepath.Join(dir, vp.name), png, 0o644); err != nil {
-				t.Fatal(err)
-			}
+			return bad.join('; ');
+		})()`, expectCollapsed, expectCollapsed, expectCollapsed), &problem))
+		if problem != "" {
+			t.Fatalf("%s: %s", tag, problem)
 		}
 	}
+
+	for _, vp := range []struct {
+		name string
+		w, h int64
+	}{
+		{"fixture-room-1280.png", 1280, 844},
+		{"fixture-room-390.png", 390, 844},
+	} {
+		focusChatCardAtViewport(t, ctx, vp.w, vp.h)
+		assertChatCardChromeAndBounds(t, ctx, fmt.Sprintf("room-%d", vp.w), true, true)
+		checkRoomBounds(fmt.Sprintf("room-%d", vp.w), true)
+		maybeCaptureChatmailShot(t, ctx, vp.name)
+	}
+
+	// At 390, tapping the one-line summary expands the chips while keeping the
+	// final note fully visible above the writing box, and tapping again collapses.
+	useChat(t, ctx,
+		clickStill("#today-chat-recipients-toggle"),
+		awaitRepaint(),
+		chromedp.Poll(`document.querySelector('#today-chat-recipients-toggle')?.getAttribute('aria-expanded')==='true'&&!!document.querySelector('#today-chat-recipients [data-rcpt="to"]')&&!!document.querySelector('#today-chat-recipients [data-rcpt="cc"]')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+	checkRoomBounds("room-390-expanded", false)
+	useChat(t, ctx,
+		clickStill("#today-chat-recipients-toggle"),
+		awaitRepaint(),
+		chromedp.Poll(`document.querySelector('#today-chat-recipients-toggle')?.getAttribute('aria-expanded')==='false'&&!document.querySelector('#today-chat-recipients [data-rcpt="to"]')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+	checkRoomBounds("room-390-recollapsed", true)
 }
