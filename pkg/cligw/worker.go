@@ -1175,7 +1175,8 @@ func workerEnv(parent []string, l agentlaunch.Launch) []string {
 	// The binding's credential contract (preserved names and key_env/
 	// credential_env aliases), projected exactly as delegate, chat and weave
 	// project it; nothing else of the door's environment reaches the seat.
-	base := agentlaunch.ApplyLaunchEnv(parent, l)
+	// The seat is another session: the door's own name does not pass to it.
+	base := agentlaunch.ApplyLaunchEnv(agentlaunch.WithoutStarterName(parent), l)
 	env := secrets.WorkerEnv(l.Nick, base, parent, l.WorkerCredentialNames(), l.CredentialEnvAliases, os.Stderr)
 	return agentlaunch.PrincipalEnv(env, l)
 }

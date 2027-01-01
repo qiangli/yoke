@@ -1175,7 +1175,7 @@ func WithoutStarterName(env []string) []string {
 	agent := false
 	out := slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		switch name, value, _ := strings.Cut(kv, "="); name {
-		case "BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", InstanceEnv, InstanceUUIDEnv:
+		case "BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", "WEAVE_CONDUCTOR", InstanceEnv, InstanceUUIDEnv:
 			agent = agent || strings.TrimSpace(value) != ""
 			return true
 		case "BASHY_AGENT_BINDING", InstanceFamilyEnv, InstanceLabelEnv, SessionClaimEnv:
@@ -1196,6 +1196,29 @@ func WithoutStarterName(env []string) []string {
 		"BASHY_AGENT_ID="+fleet.UnnamedAgent,
 		"BASHY_PRINCIPAL=dhnt:agent/"+fleet.UnnamedAgent,
 	)
+}
+
+// WithOwnName gives a started session the name its start chose, in place of
+// fleet.UnnamedAgent wherever WithoutStarterName put that. An empty name
+// changes nothing. BASHY_AGENT is always set to the name.
+func WithOwnName(env []string, name string) []string {
+	if name = strings.TrimSpace(name); name == "" {
+		return env
+	}
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		key, _, _ := strings.Cut(kv, "=")
+		switch {
+		case key == "BASHY_AGENT":
+		case !unnamedEntry(kv):
+			out = append(out, kv)
+		case key == "BASHY_PRINCIPAL":
+			out = append(out, key+"=dhnt:agent/"+name)
+		default:
+			out = append(out, key+"="+name)
+		}
+	}
+	return append(out, "BASHY_AGENT="+name)
 }
 
 // unnamedEntry reports a name variable that holds fleet.UnnamedAgent.

@@ -1,6 +1,7 @@
 package weave
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -24,10 +25,26 @@ func TestWeaveChildEnvReplacesLauncherBashyAgent(t *testing.T) {
 }
 
 func TestWeaveChildEnvDropsLauncherBashyAgentWithoutWorkerIdentity(t *testing.T) {
-	env := weaveChildEnv([]string{"PATH=/bin", "BASHY_AGENT=s414-manager"}, "/workspace", "agent/test", "main", t.TempDir(), &weaveItem{ID: 63}, nil)
+	launcher := []string{"PATH=/bin", "BASHY_AGENT=s414-manager", "BASHY_AGENT_ID=s414-manager", "BASHY_PRINCIPAL=dhnt:agent/s414-manager",
+		"WEAVE_CONDUCTOR=s414-manager", "BASHY_INSTANCE=s414-instance", "BASHY_SESSION_CLAIM=s414-claim"}
+	env := weaveChildEnv(launcher, "/workspace", "agent/test", "main", t.TempDir(), &weaveItem{ID: 63}, nil)
+	var names []string
 	for _, kv := range env {
-		if strings.HasPrefix(kv, "BASHY_AGENT=") {
+		if strings.Contains(kv, "s414-") {
 			t.Fatalf("launcher identity leaked into the worker: %s", kv)
+		}
+		if strings.HasPrefix(kv, "BASHY_AGENT=") || strings.HasPrefix(kv, "BASHY_PRINCIPAL=") {
+			names = append(names, kv)
+		}
+	}
+	// Started by an agent without a name: the one name nothing is held under.
+	if want := []string{"BASHY_AGENT=unnamed-agent", "BASHY_PRINCIPAL=dhnt:agent/unnamed-agent"}; !slices.Equal(names, want) {
+		t.Fatalf("worker names = %v, want %v", names, want)
+	}
+	// Started by the person without a name: nothing is added.
+	for _, kv := range weaveChildEnv([]string{"PATH=/bin", "BASHY_PRINCIPAL=dhnt:person/kim"}, "/workspace", "agent/test", "main", t.TempDir(), &weaveItem{ID: 63}, nil) {
+		if strings.HasPrefix(kv, "BASHY_AGENT") || kv == "BASHY_PRINCIPAL=dhnt:agent/unnamed-agent" {
+			t.Fatalf("a person's bare start named the worker: %s", kv)
 		}
 	}
 }

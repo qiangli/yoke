@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/qiangli/yoke/pkg/agentlaunch"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/issue"
@@ -209,12 +211,8 @@ var weaveTakeoverLaunch = func(root, dir string, id int64, agent string) error {
 	c.Stdout = f
 	c.Stderr = f
 	weavePrepareOwnedChild(c)
-	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "BASHY_AGENT=") {
-			c.Env = append(c.Env, v)
-		}
-	}
-	c.Env = append(c.Env, "BASHY_AGENT="+agent)
+	// The successor runs under its own name, not the exiting worker's.
+	c.Env = agentlaunch.WithOwnName(agentlaunch.WithoutStarterName(os.Environ()), agent)
 	if err := c.Start(); err != nil {
 		return err
 	}

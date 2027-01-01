@@ -44,8 +44,9 @@ func TestSessionStartedWithoutANameIsNeverThePerson(t *testing.T) {
 	t.Cleanup(func() { bus.FleetNames = oldNames })
 
 	asStarter(t, "starter")
+	t.Setenv("WEAVE_CONDUCTOR", "starter")
 	env := agentChildEnv(context.Background())
-	for _, k := range starterNames {
+	for _, k := range append([]string{"WEAVE_CONDUCTOR"}, starterNames...) {
 		t.Setenv(k, envValue(env, k))
 	}
 
@@ -102,7 +103,7 @@ func TestSessionStartedWithoutANameIsNeverThePerson(t *testing.T) {
 			t.Errorf("%s: the session started without a name is not limited", place.name)
 		}
 	}
-	for _, k := range []string{"WEAVE_AGENT", "BASHY_INSTANCE", "BASHY_INSTANCE_UUID", "BASHY_SESSION_CLAIM"} {
+	for _, k := range []string{"WEAVE_AGENT", "WEAVE_CONDUCTOR", "BASHY_INSTANCE", "BASHY_INSTANCE_UUID", "BASHY_SESSION_CLAIM"} {
 		if v := os.Getenv(k); v != "" {
 			t.Errorf("%s=%q passed from the starter", k, v)
 		}

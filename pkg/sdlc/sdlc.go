@@ -2153,7 +2153,7 @@ func Delegate(ctx context.Context, opt DelegateOptions) (DelegateResult, error) 
 // environment to the agent it execs; the foreground path gets the same
 // projection through chat.Invoke.
 func backgroundSupervisorEnv(base []string, r chat.Result) []string {
-	return agentlaunch.PrincipalEnv(base, agentlaunch.Launch{Nick: r.Nick, ToolName: r.Agent, Tool: r.Agent, Model: r.Model})
+	return agentlaunch.PrincipalEnv(agentlaunch.WithoutStarterName(base), agentlaunch.Launch{Nick: r.Nick, ToolName: r.Agent, Tool: r.Agent, Model: r.Model})
 }
 
 func chatOptionsForDelegate(res DelegateResult, opt DelegateOptions) chat.Options {

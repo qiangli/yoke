@@ -275,10 +275,12 @@ func weaveChildEnv(environ []string, workspace, branch, base, queueDir string, i
 	// so the inherited PWD/OLDPWD point straight at it — drop them and pin PWD
 	// to the workspace.
 	env := make([]string, 0, len(environ)+8)
-	for _, kv := range environ {
-		// BASHY_AGENT is the launcher's identity (often the sprint manager);
-		// inherited, it would attribute the worker's commits to the manager.
-		if strings.HasPrefix(kv, "PWD=") || strings.HasPrefix(kv, "OLDPWD=") || strings.HasPrefix(kv, "BASHY_AGENT=") || strings.HasPrefix(kv, teamrun.SessionEnv+"=") {
+	// The launcher's name in any variable (often the sprint manager's) does
+	// not pass: inherited, it would attribute the worker's commits and acts
+	// to the launcher. The worker gets its own name below, or the one name of
+	// a session an agent started without one.
+	for _, kv := range agentlaunch.WithoutStarterName(environ) {
+		if strings.HasPrefix(kv, "PWD=") || strings.HasPrefix(kv, "OLDPWD=") || strings.HasPrefix(kv, teamrun.SessionEnv+"=") {
 			continue
 		}
 		env = append(env, kv)
@@ -292,9 +294,7 @@ func weaveChildEnv(environ []string, workspace, branch, base, queueDir string, i
 			agent = canonical
 		}
 	}
-	if agent != "" {
-		env = append(env, "BASHY_AGENT="+agent)
-	}
+	env = agentlaunch.WithOwnName(env, agent)
 	env = append(env, "PWD="+workspace)
 	env = append(env,
 		fmt.Sprintf("WEAVE_ID=weave-issue-%d", it.ID),
