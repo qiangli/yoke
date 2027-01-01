@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -51,39 +52,24 @@ func Record(dir, agent string, p Pause) error {
 	return Save(dir, agentCooldownFile, rows)
 }
 
-// TerminalQuota accepts only an unsuccessful vendor answer with an explicit
-// exhausted-quota phrase and a future reset. A healthy reply or a quoted
-// example in prose is not an exhausted subscription.
+// A one-shot returns free text, including transcripts. Only accept a whole
+// diagnostic. The broader Signals search belongs to the weave log reader.
+var terminalQuotaError = regexp.MustCompile(`(?i)^` +
+	`(?:(?:api error|error|request failed):\s*)?(?:(?:http )?429[ :.-]+)?` +
+	`(?:(?:subscription )?quota (?:exhausted|exceeded)|(?:you've (?:hit|reached) your )?(?:usage|daily|weekly|rate) limit(?: reached| exceeded|ed)?|too many requests|insufficient_quota|resource_exhausted|rate_limit_exceeded|overloaded|http 429|429)` +
+	`[.,:; -]*\s+(?:your usage window |visit https://chatgpt\.com/codex/settings/usage to purchase more credits or )?` +
+	`(?:please )?(?:try again |retry |resets? )?(?:` +
+	reThrottleISOReset.String() + `|` + reThrottleRetryAfter.String() + `(?: seconds?)?|` +
+	reThrottleRelative.String() + `|` + reThrottleClock.String() + `|` + reThrottleDate.String() + `)[.!]?$`)
+
+// TerminalQuota requires both failure and a future reset.
 func TerminalQuota(output string, code int, now time.Time) (time.Time, bool) {
-	if code == 0 {
+	s := strings.TrimSpace(output)
+	if code == 0 || len(s) > 512 || !terminalQuotaError.MatchString(s) {
 		return time.Time{}, false
 	}
-	lines := strings.Split(output, "\n")
-	for i, line := range lines {
-		s := strings.TrimSpace(line)
-		low := strings.ToLower(s)
-		if strings.HasPrefix(low, ">") || strings.HasPrefix(low, "the user") || strings.HasPrefix(low, "user:") ||
-			strings.HasPrefix(low, "for example") || strings.HasPrefix(low, "\"") || strings.HasPrefix(low, "'") ||
-			strings.Contains(low, `"status":"allowed"`) || strings.Contains(low, `"status": "allowed"`) {
-			continue
-		}
-		matched := false
-		for _, signal := range Signals {
-			if strings.Contains(low, signal) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			continue
-		}
-		candidate := s
-		if i+1 < len(lines) {
-			candidate += "\n" + lines[i+1]
-		}
-		if reset, ok := ParseReset(candidate, now); ok && reset.After(now) {
-			return reset, true
-		}
+	if reset, ok := ParseReset(s, now); ok && reset.After(now) {
+		return reset, true
 	}
 	return time.Time{}, false
 }

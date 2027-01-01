@@ -147,21 +147,34 @@ func TestChatOneShotQuotaContract(t *testing.T) {
 func TestChatOneShotQuotedQuotaAndSuccessDoNotPause(t *testing.T) {
 	permitUnsafeLaunch(t)
 	pinCatalog(t)
-	isolateQuotaTest(t)
+	oldNow := quotaNow
+	quotaNow = func() time.Time { return time.Date(2027, 1, 1, 7, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { quotaNow = oldNow })
 	for _, tc := range []struct {
 		output string
 		code   int
 	}{
+		{"Tests failed. The fake server returned 429 Subscription quota exhausted. Your usage window resets at 2027-01-04T00:00:00Z", 1},
+		{"I could not finish: the docs say a rate limit applies, retry after 3600 seconds.", 1},
+		{"Error: build failed\nnote: quota handling is covered in 5 minutes by the next job", 1},
+		{"```\n429 Subscription quota exhausted. Your usage window resets at 2027-01-04T00:00:00Z\n```", 1},
+		{"Example output: 429 quota exhausted, resets at 2027-01-04T00:00:00Z", 1},
 		{`The user quoted "429 Subscription quota exhausted. Your usage window resets at 2027-01-04T00:00:00Z"`, 1},
 		{"429 Subscription quota exhausted. Your usage window resets at 2027-01-04T00:00:00Z", 0},
 	} {
-		r := &quotaAnswer{output: tc.output, code: tc.code}
-		if _, err := Invoke(context.Background(), Options{Agent: "codex", Instruction: "explain quote", Cwd: t.TempDir(), ReadOnly: true}, r); err != nil {
-			t.Fatal(err)
-		}
-	}
-	posts, err := bus.Posts()
-	if err != nil || len(posts) != 0 {
-		t.Fatalf("notices: %+v %v", posts, err)
+		t.Run(tc.output, func(t *testing.T) {
+			isolateQuotaTest(t)
+			r := &quotaAnswer{output: tc.output, code: tc.code}
+			if _, err := Invoke(context.Background(), Options{Agent: "codex", Instruction: "explain quote", Cwd: t.TempDir(), ReadOnly: true}, r); err != nil {
+				t.Fatal(err)
+			}
+			if _, paused := throttle.TerminalQuota(tc.output, tc.code, quotaNow()); paused {
+				t.Error("unexpected pause")
+			}
+			posts, err := bus.Posts()
+			if err != nil || len(posts) != 0 {
+				t.Fatalf("notices: %+v %v", posts, err)
+			}
+		})
 	}
 }
