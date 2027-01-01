@@ -89,6 +89,8 @@
   #today-chat-agent .tc-context {display:block;color:var(--muted-foreground);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .tc-pop .tc-count {display:block;padding:8px 10px;color:var(--muted-foreground)}
   .tc-pop input[type=search]{width:100%;box-sizing:border-box;font:inherit;color:inherit;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px;position:sticky;top:0}
+  #today-chat-alert .tc-ask-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+  #today-chat-alert .tc-ask-acts button{border:1px solid var(--border);border-radius:8px;min-height:32px;padding:4px 10px;background:var(--card,#fff);cursor:pointer}
   #today-chat-card #today-chat-sprint{border:1px solid var(--border);max-width:100%;overflow-wrap:anywhere;text-align:left}
   #today-chat-agent::after,#today-chat-sprint::after{content:'';display:inline-block;flex:none;width:7px;height:7px;margin:-4px 3px 0 auto;border:solid var(--muted-foreground);border-width:0 2px 2px 0;transform:rotate(45deg)}
   #today-chat-sprint::after{margin:0 3px 3px 9px}
@@ -430,9 +432,83 @@
       if (drawn && !document.hidden) fetch(needsRead(), { cache: 'no-store', credentials: 'same-origin' }).catch(() => {});
     }
   }
+  // Away from the computer the hub carries the question and the answer. The
+  // answer names the digest of the text shown here, so a question that
+  // changed in the meantime is not answered.
+  let awayShown = '', awayBusy = false, awayReading = false, awayWait = 0;
+  function awayRequest(body) {
+    return fetch('/api/today/needs', {
+      method: 'POST', cache: 'no-store', credentials: 'same-origin', redirect: 'error',
+      headers: {'Content-Type': 'application/json', 'X-Today-Account': account, 'X-Today-Machine': machine},
+      body: JSON.stringify(body)
+    });
+  }
+  function clearAway() {
+    awayShown = '';
+    alertHost.hidden = true;
+    alertHost.replaceChildren();
+  }
+  function drawAway(n, more) {
+    const note = el('p', {role: 'status'});
+    const acts = el('div', {class: 'tc-ask-acts'});
+    const answer = async (verdict, option) => {
+      awayBusy = true;
+      for (const b of acts.children) b.disabled = true;
+      note.textContent = 'Sending\u2026';
+      let res, body = {};
+      try {
+        res = await awayRequest({op: 'answer', request_id: n.id, verdict, option_id: option, digest: n.digest});
+        body = await res.json();
+      } catch {}
+      awayBusy = false;
+      if (res?.status === 200) {
+        note.textContent = 'Your answer is recorded.';
+        return;
+      }
+      note.textContent = body.error || 'The answer is not confirmed. Look again in a moment.';
+      if (body.signin) note.append(' ', el('a', {href: body.signin}, 'Sign in again'));
+      // Sent but not confirmed: never offer to send it a second time.
+      if (res && res.status !== 202 && res.status !== 409) for (const b of acts.children) b.disabled = false;
+    };
+    const choice = (label, verdict, option) => {
+      const b = el('button', {type: 'button'}, label);
+      b.onclick = () => answer(verdict, option);
+      acts.append(b);
+    };
+    const options = n.options || [];
+    for (const o of options) choice(o.label || o.id, 'allow', o.id);
+    if (!options.length) choice('Allow', 'allow', '');
+    choice(options.length ? 'Decline all' : 'Deny', 'deny', '');
+    const about = [n.asker && 'from ' + n.asker, n.deadline_local && 'due ' + n.deadline_local,
+      n.risks?.length && 'risk ' + n.risks.join(', '), more && more + ' more waiting'].filter(Boolean).join(' \u00b7 ');
+    alertHost.replaceChildren(el('strong', {}, n.title), el('p', {}, n.description || ''), el('small', {}, about), acts, note);
+    alertHost.hidden = false;
+  }
+  async function pollAway() {
+    if (awayReading || awayBusy || !machine || document.hidden || slot.hidden) return;
+    if (awayWait > 0) { awayWait--; return; }
+    awayReading = true;
+    const asked = machine;
+    try {
+      const res = await awayRequest({op: 'list'});
+      // A computer that is off or old answers nothing here: ask less often.
+      if (!res.ok) { awayWait = 10; if (res.status !== 429) clearAway(); return; }
+      const needs = (await res.json()).needs || [];
+      if (awayBusy || asked !== machine) return;
+      const n = needs[0];
+      if (!n) { clearAway(); return; }
+      const key = asked + ' ' + n.id + ' ' + n.digest;
+      if (key === awayShown) return;
+      awayShown = key;
+      drawAway(n, needs.length - 1);
+    } catch { awayWait = 10; }
+    finally { awayReading = false; }
+  }
   // The local Needs endpoints belong to the console only.
-  if (account) soundBtn.hidden = true;
-  else {
+  if (account) {
+    soundBtn.hidden = true;
+    setInterval(pollAway, 3000);
+  } else {
     pollChatAlert();
     alertTimer = setInterval(pollChatAlert, 3000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) pollChatAlert(); });
