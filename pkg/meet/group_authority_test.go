@@ -561,7 +561,7 @@ cwdf="$out/cwd.$n"
 : > "$argvf"
 headless=0
 for a in "$@"; do
-  printf '%s\n' "$a" >> "$argvf"
+  printf '%s\0' "$a" >> "$argvf"
   if [ "$a" = "-p" ] || [ "$a" = "run" ]; then
     headless=1
   fi
@@ -596,9 +596,9 @@ func readCapturedStandIn(t *testing.T, outDir string) (argv []string, opencodePe
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := strings.TrimSuffix(string(rawArgs), "\n")
+	text := strings.TrimSuffix(string(rawArgs), "\x00")
 	if text != "" {
-		argv = strings.Split(text, "\n")
+		argv = strings.Split(text, "\x00")
 	}
 	envPath := strings.Replace(matches[count-1], "argv.", "env.", 1)
 	rawEnv, err := os.ReadFile(envPath)

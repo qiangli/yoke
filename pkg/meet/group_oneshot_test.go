@@ -26,7 +26,7 @@ mkdir -p "$out"
 n=$(ls -1 "$out"/argv.* 2>/dev/null | wc -l | tr -d ' ')
 : > "$out/argv.$n"
 for a in "$@"; do
-  printf '%s\n' "$a" >> "$out/argv.$n"
+  printf '%s\0' "$a" >> "$out/argv.$n"
 done
 pwd > "$out/cwd.$n"
 ` + body + `
@@ -52,9 +52,9 @@ func readOneShotCapture(t *testing.T, outDir string) (argv []string, cwd string,
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := strings.TrimSuffix(string(rawArgs), "\n")
+	text := strings.TrimSuffix(string(rawArgs), "\x00")
 	if text != "" {
-		argv = strings.Split(text, "\n")
+		argv = strings.Split(text, "\x00")
 	}
 	cwdPath := strings.Replace(matches[count-1], "argv.", "cwd.", 1)
 	if rawCwd, err := os.ReadFile(cwdPath); err == nil {
