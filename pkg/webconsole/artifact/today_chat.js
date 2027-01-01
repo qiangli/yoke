@@ -13,6 +13,25 @@
     type: 'button',
     id: 'today-chat-' + id
   }, text);
+  function svgIcon(...paths) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    for (const [key, value] of Object.entries({
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1.9',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true'
+    })) svg.setAttribute(key, value);
+    for (const d of paths) {
+      const p = document.createElementNS(ns, 'path');
+      p.setAttribute('d', d);
+      svg.append(p);
+    }
+    return svg;
+  }
   document.head.append(el('style', {}, `
   #today-chat-card {position:relative;display:flex;flex-direction:column;height:var(--tc-height,clamp(440px,calc(100dvh - 14rem),1100px));min-height:0;background:var(--card);border:1px solid var(--border);border-radius:14px;font-size:15px;line-height:1.45;color:var(--foreground)}
   #today-chat-card [hidden]{display:none}
@@ -129,7 +148,12 @@
   #today-chat-menu {top:44px;left:auto;min-width:190px}
   #today-chat-menu a {display:block;padding:9px 14px;color:inherit;border-radius:8px;text-decoration:none}
   #today-chat-menu a:hover {background:var(--muted)}
-  #today-chat-card #today-chat-sound{font-size:13px;border:1px solid var(--border);padding:5px 9px}
+  #today-chat-card #today-chat-sound:not([hidden]){display:inline-flex;align-items:center;justify-content:center;flex:none;box-sizing:border-box;width:36px;height:36px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--foreground);line-height:1}
+  #today-chat-card #today-chat-sound[aria-pressed=false]{color:var(--muted-foreground)}
+  #today-chat-card #today-chat-sound:hover{background:var(--muted);color:var(--primary)}
+  #today-chat-card #today-chat-sound:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+  #today-chat-card #today-chat-sound svg{width:18px;height:18px;flex:none}
+  @media (max-width:640px),(pointer:coarse){#today-chat-card #today-chat-sound:not([hidden]){width:44px;height:44px;min-width:44px;min-height:44px}}
   #today-chat-card #today-chat-new-message{border:1px solid var(--border);border-radius:10px;padding:6px 10px;font-size:13px;font-weight:600;white-space:nowrap;min-height:38px;align-self:center}
   #today-chat-card #today-chat-new-message[aria-expanded=true]{border-color:var(--primary);background:var(--muted)}
   #today-chat-recipients{display:flex;flex-direction:column;flex:none;gap:6px;padding:6px 16px;border-bottom:1px solid var(--border);font-size:13px;background:color-mix(in srgb,var(--muted) 45%,transparent)}
@@ -265,7 +289,8 @@
   const alertHost = el('div', { id: 'today-chat-alert', role: 'alert' });
   alertHost.hidden = true;
   alertHost.dataset.sounds = '0';
-  const soundBtn = button('sound', 'Sound: on');
+  const soundBtn = button('sound', '');
+  soundBtn.setAttribute('aria-label', 'Sound');
   soundBtn.title = 'Arrival sound for a new question';
   const card = el('div', {
     id: 'today-chat-card'
@@ -285,8 +310,11 @@
   let alertOpen = [];
   let alertSoundOn = true;
   try { alertSoundOn = localStorage.getItem('today.chat.sound') !== 'off'; } catch {}
+  const BELL_ON_PATH = 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0';
+  const BELL_OFF_BODY = 'M8.67 3A6 6 0 0 1 18 8c0 1.9.33 3.56.63 5M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14M13.7 21a2 2 0 0 1-3.4 0';
+  const BELL_OFF_SLASH = 'M3 3l18 18';
   function drawAlertSound() {
-    soundBtn.textContent = alertSoundOn ? 'Sound: on' : 'Sound: off';
+    soundBtn.replaceChildren(alertSoundOn ? svgIcon(BELL_ON_PATH) : svgIcon(BELL_OFF_BODY, BELL_OFF_SLASH));
     soundBtn.setAttribute('aria-pressed', String(alertSoundOn));
   }
   drawAlertSound();
