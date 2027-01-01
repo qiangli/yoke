@@ -28,6 +28,7 @@ type deliveryMandate struct {
 	Issued                                       time.Time
 }
 
+var deliveryScope steward.ScopeProvider = steward.OSScope{}
 var deliveryCaller = bus.ProveCaller
 var deliveryConfirm = ask.OwnerYes
 
@@ -51,7 +52,18 @@ func (m deliveryMandate) revision() (string, error) {
 	if s == nil || s.Column == "done" {
 		return "", errors.New("choose an open sprint")
 	}
-	stamp := fmt.Sprintf("%s/%s/%d/%s", s.UUID, s.Owner, s.LeaseEpoch, s.Created)
+	// Profiles can share a sprint board or be copied with timestamps
+	// preserved. Bind a personal order to this profile and the OS-backed
+	// machine/account identity, independent of user and host display names.
+	scope, err := deliveryScope.Scope()
+	if err != nil {
+		return "", err
+	}
+	profile, err := filepath.Abs(home.Home())
+	if err != nil {
+		return "", err
+	}
+	stamp := fmt.Sprintf("%s/%q/%s/%s/%d/%s", scope.Digest(), profile, s.UUID, s.Owner, s.LeaseEpoch, s.Created)
 	if m.Story != "" {
 		root, it, err := resolveSprintStoryFor(s, "", m.Story)
 		if err != nil {
@@ -117,7 +129,7 @@ func (m deliveryMandate) change(op string) error {
 		}
 		m = saved
 	}
-	_, current := deliverySeat(m.Role)
+	_, current := deliverySeat("role:" + m.Role)
 	rev, err := m.revision()
 	if err != nil {
 		return err
@@ -184,7 +196,7 @@ Access, independent review and publication rules still apply.`, Args: cobra.Exac
 		if !cancel && (m.Scope == "" || len(m.Scope) > 240 || strings.ContainsAny(m.Scope, "\r\n")) {
 			return errors.New("identify one task with --scope (one line, up to 240 bytes)")
 		}
-		_, m.Holder = deliverySeat(m.Role)
+		_, m.Holder = deliverySeat("role:" + m.Role)
 		if m.Holder == "" {
 			return fmt.Errorf("the %s is vacant. Arrange a replacement", m.Role)
 		}

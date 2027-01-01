@@ -12,34 +12,45 @@ import (
 // deliverySeat checks the current occupants, including the launch and
 // instance addresses that a role may use in place of a fleet name.
 func deliverySeat(target string) (string, string) {
-	target = strings.TrimSpace(strings.TrimPrefix(target, "@"))
+	target = strings.TrimPrefix(strings.TrimSpace(target), "@")
+	explicitRole := strings.HasPrefix(target, "role:")
 	target = strings.TrimPrefix(strings.TrimPrefix(target, "member:"), "role:")
+	target = strings.TrimPrefix(target, "dhnt:agent/")
 	if target == "" {
 		return "", ""
 	}
-	var roles []bus.HostRole
+	seats := [...]bus.HostRole{{Label: "assistant"}, {Label: "steward"}}
 	if bus.HostRoles != nil {
-		roles = bus.HostRoles()
-	}
-	for _, label := range []string{"assistant", "steward"} {
-		var holder, instance, topic string
-		for _, r := range roles {
-			if r.Label == label {
-				holder, instance, topic = r.Holder, r.HolderInstance, r.Topic
-				break
+		for _, role := range bus.HostRoles() {
+			for i := range seats {
+				if role.Label == seats[i].Label {
+					seats[i] = role
+				}
 			}
 		}
-		if holder == "" && label == "steward" {
-			holder = team.RunningSteward()
+	}
+	if seats[1].Holder == "" {
+		seats[1].Holder = team.RunningSteward()
+	}
+	// An explicit role address never names a worker. A bare alias can name
+	// a registered member when no one holds the corresponding role.
+	for _, seat := range seats {
+		if strings.EqualFold(target, seat.Topic) {
+			return seat.Label, seat.Holder
 		}
-		if strings.EqualFold(target, label) || strings.EqualFold(target, topic) {
-			return label, holder
+		if strings.EqualFold(target, seat.Label) {
+			if !explicitRole && seat.Holder == "" {
+				if a, ok := fleetCatalog().Agent(target); ok {
+					target = a.Name
+					break
+				}
+			}
+			return seat.Label, seat.Holder
 		}
-		if holder == "" || strings.EqualFold(target, "steward") {
-			continue
-		}
-		if deliveryIdentity(target, holder, instance) {
-			return label, holder
+	}
+	for _, seat := range seats {
+		if seat.Holder != "" && deliveryIdentity(target, seat.Holder, seat.HolderInstance) {
+			return seat.Label, seat.Holder
 		}
 	}
 	return "", ""
@@ -73,6 +84,13 @@ func deliveryIdentity(target, holder, instance string) bool {
 			}
 		}
 		return false
+	}
+	// Compare canonical members, never tool/model pairs inferred from
+	// two names. Independent delegates may use the same provider and model.
+	if !strings.ContainsAny(target, ":/") {
+		if a, ok := fleetCatalog().Agent(target); ok {
+			target = a.Name
+		}
 	}
 	if match(target, holder) {
 		return true
