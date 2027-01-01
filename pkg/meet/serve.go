@@ -200,6 +200,8 @@ func hostguardStandalone(opts MountOptions, next http.Handler) http.Handler {
 
 type actorResolverKey struct{}
 
+type relationshipResolverKey struct{}
+
 func serveMux(ctx context.Context, opts MountOptions) http.Handler {
 	if ctx != nil {
 		context.AfterFunc(ctx, func() { dropWarm("", "") })
@@ -242,6 +244,9 @@ func serveMux(ctx context.Context, opts MountOptions) http.Handler {
 			}
 			if opts.Actor != nil {
 				r = r.WithContext(context.WithValue(r.Context(), actorResolverKey{}, opts.Actor))
+			}
+			if opts.Relationship != nil {
+				r = r.WithContext(context.WithValue(r.Context(), relationshipResolverKey{}, opts.Relationship))
 			}
 			h(w, r)
 		})))
@@ -483,6 +488,16 @@ func actorOf(r *http.Request) string {
 		return canon
 	}
 	return user
+}
+
+func relationshipOf(r *http.Request) (coopauth.Relationship, bool) {
+	if resolver, ok := r.Context().Value(relationshipResolverKey{}).(func(*http.Request) (coopauth.Relationship, bool)); ok && resolver != nil {
+		return resolver(r)
+	}
+	if secret := strings.TrimSpace(os.Getenv("BASHY_MEET_SSO_SECRET")); secret != "" {
+		return coopauth.VerifyRelationship(r, []byte(secret))
+	}
+	return coopauth.Relationship{}, false
 }
 
 // --- Room routes -------------------------------------------------------------

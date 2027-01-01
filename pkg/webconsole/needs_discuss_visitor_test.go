@@ -111,7 +111,7 @@ func TestReviewNeedBoxVisitorChain(t *testing.T) {
 	}
 	h := s.consoleGate(http.StripPrefix("/meet", mounted))
 
-	call := func(user, rel string) *httptest.ResponseRecorder {
+	callSigned := func(user, rel string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", "/meet/api/dms/fixture-worker?sprint=741", nil)
 		r.RemoteAddr = "127.0.0.1:5555"
 		prefix := "/h/fixture"
@@ -129,10 +129,24 @@ func TestReviewNeedBoxVisitorChain(t *testing.T) {
 		r.Header.Set(coopauth.HdrRelationshipSig, hex.EncodeToString(mac.Sum(nil)))
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
+		return w
+	}
+	call := func(user, rel string) *httptest.ResponseRecorder {
+		w := callSigned(user, rel)
 		if w.Code != http.StatusOK {
 			t.Fatalf("fixture admission (%s): %d %s", rel, w.Code, w.Body.String())
 		}
 		return w
+	}
+
+	// Vouched identity with an empty user name through the console gate is
+	// refused before reaching the DM handler and reads no chain seats.
+	emptyW := callSigned("", coopauth.RelMember)
+	if emptyW.Code != http.StatusForbidden {
+		t.Fatalf("empty vouched user status=%d, want 403", emptyW.Code)
+	}
+	if seatReads.Load() != 0 {
+		t.Fatalf("chain lookup ran %d times for empty vouched user; want 0", seatReads.Load())
 	}
 
 	w := call("shared-visitor@example.invalid", coopauth.RelMember)
@@ -141,8 +155,44 @@ func TestReviewNeedBoxVisitorChain(t *testing.T) {
 	}
 	assertDMStateVisitorBaseline(t, w.Body.Bytes())
 
+	// Owner through a prefixed page keeps the notice.
 	ownerW := call("owner@example.invalid", coopauth.RelOwner)
 	assertDMStateOwnerChain(t, ownerW.Body.Bytes())
+
+	// Visitor opening after the owner has already opened the same agent's
+	// conversation sees no stopped notice or manager offer.
+	readsBeforeSecondVisitor := seatReads.Load()
+	afterOwnerW := call("second-visitor@example.invalid", coopauth.RelMember)
+	if seatReads.Load() != readsBeforeSecondVisitor {
+		t.Fatalf("chain lookup ran %d times for visitor after owner; want 0", seatReads.Load()-readsBeforeSecondVisitor)
+	}
+	assertDMStateVisitorBaseline(t, afterOwnerW.Body.Bytes())
+
+	// Vouched visitor (member or account) whose user name is the same as the
+	// owner's login name on this computer must not get the owner's chain notice.
+	ownerLogin := currentOSUser()
+	if ownerLogin == "" {
+		t.Fatal("empty currentOSUser")
+	}
+	for _, rel := range []string{coopauth.RelMember, coopauth.RelAccount} {
+		readsBefore := seatReads.Load()
+		sameNameW := call(ownerLogin, rel)
+		if seatReads.Load() != readsBefore {
+			t.Fatalf("chain lookup ran %d times for same-name visitor (%s); want 0", seatReads.Load()-readsBefore, rel)
+		}
+		assertDMStateVisitorBaseline(t, sameNameW.Body.Bytes())
+	}
+
+	// Owner at the computer itself (direct loopback, no cloud prefix) keeps the notice.
+	t.Setenv("USER", ownerLogin)
+	localReq := httptest.NewRequest("GET", "/meet/api/dms/fixture-worker?sprint=741", nil)
+	localReq.RemoteAddr = "127.0.0.1:5555"
+	localW := httptest.NewRecorder()
+	h.ServeHTTP(localW, localReq)
+	if localW.Code != http.StatusOK {
+		t.Fatalf("local owner status=%d body=%s", localW.Code, localW.Body.String())
+	}
+	assertDMStateOwnerChain(t, localW.Body.Bytes())
 }
 
 func TestNeedBoxChainNoticePairedPhones(t *testing.T) {

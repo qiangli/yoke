@@ -2,18 +2,23 @@ package meet
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
@@ -316,5 +321,87 @@ func TestRelayDMGetChainNoticeOnlyForOwner(t *testing.T) {
 	ownerState := getState(owner)
 	if ownerState["stopped"] != true || ownerState["manager"] != "mgr-1" || ownerState["manager_label"] != "mgr-1" {
 		t.Fatalf("owner state = %+v, want stopped with mgr-1", ownerState)
+	}
+
+	// A non-owner whose DM room slug collides with the owner's already-open
+	// room lands on a record whose stored st.Human is the owner, so checking
+	// st.Human instead of actorOf(r) leaks the chain notice.
+	afterOwnerVisitor := getState(owner + "_")
+	keys = keys[:0]
+	for k := range afterOwnerVisitor {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	if want := []string{"agent", "created", "human", "updated"}; !slices.Equal(keys, want) {
+		t.Fatalf("visitor after owner state keys = %v, want %v", keys, want)
+	}
+
+	// Owner at the computer itself (loopback, no Actor override) keeps the notice.
+	t.Setenv("USER", owner)
+	localHandler := HandlerWith(context.Background(), MountOptions{
+		Gate: func(next http.Handler) http.Handler { return next },
+	})
+	localW := meetAPIRequest(t, localHandler, http.MethodGet, "/api/dms/worker-1?sprint=1", "")
+	if localW.Code != http.StatusOK {
+		t.Fatalf("local owner status=%d body=%s", localW.Code, localW.Body.String())
+	}
+	var localOut struct {
+		State map[string]any `json:"state"`
+	}
+	if err := json.Unmarshal(localW.Body.Bytes(), &localOut); err != nil {
+		t.Fatal(err)
+	}
+	if localOut.State["stopped"] != true || localOut.State["manager"] != "mgr-1" || localOut.State["manager_label"] != "mgr-1" {
+		t.Fatalf("local owner state = %+v, want stopped with mgr-1", localOut.State)
+	}
+
+	// Standalone meet with SSO secret: a vouched visitor whose username
+	// matches the owner's login name does not count as owner without RelOwner.
+	const ssoSecret = "meet-relay-dm-sso-secret"
+	t.Setenv("BASHY_MEET_SSO_SECRET", ssoSecret)
+	standalone := Handler(context.Background())
+	callVouched := func(user, rel string) map[string]any {
+		r := httptest.NewRequest(http.MethodGet, "http://localhost/api/dms/worker-1?sprint=1", nil)
+		r.RemoteAddr = "127.0.0.1:1234"
+		prefix := "/h/demo/meet"
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		r.Header.Set(coopauth.HdrForwardedPrefix, prefix)
+		r.Header.Set(coopauth.HdrRemoteUser, user)
+		r.Header.Set(coopauth.HdrRemoteEmail, user)
+		r.Header.Set(coopauth.HdrIdentityTs, ts)
+		mac := hmac.New(sha256.New, []byte(ssoSecret))
+		mac.Write([]byte(user + "\n\n" + prefix + "\n" + ts))
+		r.Header.Set(coopauth.HdrIdentitySig, hex.EncodeToString(mac.Sum(nil)))
+		r.Header.Set(coopauth.HdrRelationship, rel)
+		mac = hmac.New(sha256.New, []byte(ssoSecret))
+		mac.Write([]byte("v2\n" + rel + "\n\n\n\n" + user + "\n" + prefix + "\n" + ts))
+		r.Header.Set(coopauth.HdrRelationshipSig, hex.EncodeToString(mac.Sum(nil)))
+		w := httptest.NewRecorder()
+		standalone.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("vouched (%s, %s) status=%d body=%s", user, rel, w.Code, w.Body.String())
+		}
+		var out struct {
+			State map[string]any `json:"state"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.State
+	}
+
+	sameNameVisitor := callVouched(owner, coopauth.RelMember)
+	keys = keys[:0]
+	for k := range sameNameVisitor {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	if want := []string{"agent", "created", "human", "updated"}; !slices.Equal(keys, want) {
+		t.Fatalf("vouched same-name member state keys = %v, want %v", keys, want)
+	}
+
+	vouchedOwner := callVouched("owner@example.com", coopauth.RelOwner)
+	if vouchedOwner["stopped"] != true || vouchedOwner["manager"] != "mgr-1" || vouchedOwner["manager_label"] != "mgr-1" {
+		t.Fatalf("vouched owner state = %+v, want stopped with mgr-1", vouchedOwner)
 	}
 }

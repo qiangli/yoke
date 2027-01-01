@@ -412,9 +412,10 @@ func handleRelayDMList(w http.ResponseWriter, r *http.Request) {
 
 func handleRelayDMGet(w http.ResponseWriter, r *http.Request) {
 	agent := relayDMAddress(r.PathValue("agent"))
+	caller := strings.TrimSpace(actorOf(r))
 	lock := relayDMLock(agent)
 	lock.Lock()
-	st, err := ensureRelayDM(agent, actorOf(r))
+	st, err := ensureRelayDM(agent, caller)
 	var events []relayDMEvent
 	if err == nil {
 		events, err = relayDMRoomEvents(st.room, truthy(r.URL.Query().Get("raw")))
@@ -424,11 +425,23 @@ func handleRelayDMGet(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, err)
 		return
 	}
-	if userprefs.IsOwnerCaller(st.Human) {
+	if isOwnerRequest(r, caller) {
 		sprint, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("sprint")), 10, 64)
 		st.applyChainStatus(sprint)
 	}
 	writeJSON(w, http.StatusOK, relayDMDetail{State: st, Events: events})
+}
+
+// isOwnerRequest reports whether the request is from the computer's owner.
+// When the request carries a vouched identity, only a verified RelOwner
+// relationship counts; for local/paired requests without one, the non-empty
+// resolved caller name decides.
+func isOwnerRequest(r *http.Request, caller string) bool {
+	if _, vouched := coopauth.IdentityOf(r); vouched {
+		rel, ok := relationshipOf(r)
+		return ok && rel.Kind == coopauth.RelOwner
+	}
+	return caller != "" && userprefs.IsOwnerCaller(caller)
 }
 
 // applyChainStatus reports whether the DM target is stopped and, using team's

@@ -682,6 +682,7 @@ func (s *server) panelHandler(p Panel) (http.Handler, func() error) {
 				}
 				return ""
 			},
+			Relationship: cloudRelationshipFrom,
 		}), nil
 	}
 	if p.ShapedSource != "" {

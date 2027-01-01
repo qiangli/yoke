@@ -3,6 +3,8 @@ package meet
 import (
 	"context"
 	"net/http"
+
+	"github.com/qiangli/yoke/pkg/coopauth"
 )
 
 // MountOptions configures the room when a host other than `meet serve` mounts it.
@@ -27,6 +29,11 @@ type MountOptions struct {
 	// mount (for example, a paired device or cloud relationship checked by the
 	// host console) before actorOf falls back to coopauth or the host OS user.
 	Actor func(*http.Request) string
+
+	// Relationship optionally returns the verified cloud relationship resolved
+	// by an embedder (such as webconsole's consoleGate) before a mount rewrites
+	// paths or wraps the handler.
+	Relationship func(*http.Request) (coopauth.Relationship, bool)
 }
 
 // Handler is the web room as an http.Handler: the embedded SPA at /, the JSON
