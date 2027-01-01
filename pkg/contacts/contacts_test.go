@@ -42,7 +42,12 @@ func TestContactBook(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("BASHY_HOME", home)
-	t.Setenv("BASHY_AGENT", "")
+	// The owner steps of this test run with no agent signal at all, also when
+	// the test itself is started from inside an agent session.
+	for _, key := range append(fleet.MarkerEnvs(),
+		"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", "BASHY_PRINCIPAL", "BASHY_INSTANCE", "BASHY_INSTANCE_UUID") {
+		t.Setenv(key, "")
+	}
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
 	t.Setenv("BASHY_FLEET_DIR", t.TempDir())
 	t.Setenv("BASHY_FLEET_TOKEN", "")

@@ -17,6 +17,7 @@ import (
 	"github.com/qiangli/coreutils/pkg/lockfile"
 	busevent "github.com/qiangli/yoke/pkg/bus/event"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/principal"
 )
 
 const (
@@ -35,11 +36,23 @@ func WithGatewayAgent(ctx context.Context) context.Context {
 	return context.WithValue(ctx, agentKey{}, GatewayAgent)
 }
 
+// Agent names the agent whose contact scope applies, or "" for the person at
+// their own terminal. BASHY_AGENT names it first; without that variable the
+// caller is still an agent when any other agent signal is present (another
+// name variable, an agent principal, an instance, a detected harness), and
+// then carries the name, or the instance, that signal gives.
 func Agent(ctx context.Context) string {
 	if agent, ok := ctx.Value(agentKey{}).(string); ok {
 		return agent
 	}
-	return strings.TrimSpace(os.Getenv("BASHY_AGENT"))
+	if agent := strings.TrimSpace(os.Getenv("BASHY_AGENT")); agent != "" {
+		return agent
+	}
+	caller := principal.ResolveCaller()
+	if caller.Agent != "" {
+		return caller.Agent
+	}
+	return caller.Instance
 }
 
 type Target struct {
