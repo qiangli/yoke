@@ -24,22 +24,36 @@ type HealStep struct {
 	ScreenHash string    `json:"screen_hash,omitempty"`
 }
 
+// HealEscalationHop records one notified link in the chain of command for a silent session.
+type HealEscalationHop struct {
+	Role    string    `json:"role,omitempty"`
+	Member  string    `json:"member,omitempty"`
+	Session string    `json:"session,omitempty"`
+	At      time.Time `json:"at"`
+}
+
 // HealSessionState persists per-launch stall and free tracking across sweeps.
 type HealSessionState struct {
-	Session       string    `json:"session"`
-	Member        string    `json:"member,omitempty"`
-	PID           int       `json:"pid,omitempty"`
-	HolderStart   string    `json:"holder_start,omitempty"`
-	StallMsgID    string    `json:"stall_msg_id,omitempty"`
-	StallMsgAt    time.Time `json:"stall_msg_at,omitzero"`
-	Sender        string    `json:"sender,omitempty"`
-	EnterAt       time.Time `json:"enter_at,omitzero"`
-	EscalatedAt   time.Time `json:"escalated_at,omitzero"`
-	FreeSince     time.Time `json:"free_since,omitzero"`
-	FreeToldAt    time.Time `json:"free_told_at,omitzero"`
-	LastTurnEnded time.Time `json:"last_turn_ended,omitzero"`
-	Unknown       bool      `json:"unknown,omitempty"`
-	LastStep      *HealStep `json:"last_step,omitempty"`
+	Session          string              `json:"session"`
+	Member           string              `json:"member,omitempty"`
+	PID              int                 `json:"pid,omitempty"`
+	HolderStart      string              `json:"holder_start,omitempty"`
+	StallMsgID       string              `json:"stall_msg_id,omitempty"`
+	StallMsgAt       time.Time           `json:"stall_msg_at,omitzero"`
+	Sender           string              `json:"sender,omitempty"`
+	EnterAt          time.Time           `json:"enter_at,omitzero"`
+	EscalatedAt      time.Time           `json:"escalated_at,omitzero"`
+	EscalatedTo      string              `json:"escalated_to,omitempty"`
+	EscalatedRole    string              `json:"escalated_role,omitempty"`
+	EscalatedSession string              `json:"escalated_session,omitempty"`
+	BossAnswered     bool                `json:"boss_answered,omitempty"`
+	Notified         []HealEscalationHop `json:"notified,omitempty"`
+	OwnerEscalatedAt time.Time           `json:"owner_escalated_at,omitzero"`
+	FreeSince        time.Time           `json:"free_since,omitzero"`
+	FreeToldAt       time.Time           `json:"free_told_at,omitzero"`
+	LastTurnEnded    time.Time           `json:"last_turn_ended,omitzero"`
+	Unknown          bool                `json:"unknown,omitempty"`
+	LastStep         *HealStep           `json:"last_step,omitempty"`
 }
 
 // HealSettings describes the host and per-session auto-heal switches.

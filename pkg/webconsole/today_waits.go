@@ -361,8 +361,16 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 	ownerViewer, _ := s.boardAnswerer(r)
 	if s.localViewer(r, false) || (ownerViewer != "" && !coopauth.ArrivedViaCloud(r)) {
 		if healStates, err := teamrun.LoadHealSessions(); err == nil {
+			type ownerStuckEntry struct {
+				windowKey     string
+				name          string
+				restartTarget string
+				ownerAt       time.Time
+				directOwner   bool
+			}
+			var stuck []ownerStuckEntry
 			for _, hs := range healStates {
-				if hs.EscalatedAt.IsZero() || hs.Session == "" {
+				if hs.OwnerEscalatedAt.IsZero() || hs.Session == "" {
 					continue
 				}
 				c, ok := room.PeekMember(hs.Session)
@@ -381,20 +389,49 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 				if restartTarget == "" {
 					restartTarget = c.ID
 				}
-				id := waitID(team.WindowKey(c), fmt.Sprintf("stuck.%d", hs.EscalatedAt.UnixNano()))
+				stuck = append(stuck, ownerStuckEntry{
+					windowKey:     team.WindowKey(c),
+					name:          name,
+					restartTarget: restartTarget,
+					ownerAt:       hs.OwnerEscalatedAt,
+					directOwner:   !team.BossOf(m, ctx).IsAgent(),
+				})
+			}
+			if len(stuck) > 0 {
+				sort.SliceStable(stuck, func(i, j int) bool {
+					if stuck[i].directOwner != stuck[j].directOwner {
+						return stuck[i].directOwner
+					}
+					if !stuck[i].ownerAt.Equal(stuck[j].ownerAt) {
+						return stuck[i].ownerAt.Before(stuck[j].ownerAt)
+					}
+					return stuck[i].windowKey < stuck[j].windowKey
+				})
+				chosen := stuck[0]
+				created := chosen.ownerAt
+				for _, e := range stuck[1:] {
+					if e.ownerAt.Before(created) {
+						created = e.ownerAt
+					}
+				}
+				title := fmt.Sprintf("%s has not started a turn for an open message", chosen.name)
+				if len(stuck) > 1 {
+					title = fmt.Sprintf("%s and %d more agents have not started a turn for an open message", chosen.name, len(stuck)-1)
+				}
+				id := waitID(chosen.windowKey, fmt.Sprintf("stuck.%d", created.UnixNano()))
 				visible = append(visible, needView{
 					ID:          id,
 					Short:       id[:min(8, len(id))],
 					Kind:        "waiting",
-					Title:       fmt.Sprintf("%s has not started a turn for an open message", name),
+					Title:       title,
 					State:       "open",
 					Urgency:     "high",
-					Created:     hs.EscalatedAt,
-					AgeSeconds:  int(now.Sub(hs.EscalatedAt).Seconds()),
+					Created:     created,
+					AgeSeconds:  int(now.Sub(created).Seconds()),
 					WaitKind:    "stuck",
-					SessionKey:  team.WindowKey(c),
-					WaitAgent:   name,
-					RestartName: restartTarget,
+					SessionKey:  chosen.windowKey,
+					WaitAgent:   chosen.name,
+					RestartName: chosen.restartTarget,
 				})
 			}
 		}

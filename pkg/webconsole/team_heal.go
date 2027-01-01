@@ -4,10 +4,12 @@
 package webconsole
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,7 +17,9 @@ import (
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/steward"
 	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/teamrun"
 )
@@ -191,11 +195,12 @@ func hasActiveDutyOrTask(c room.Card, m team.Member, bossCtx team.BossContext) b
 	if m.State == "leased" {
 		return true
 	}
-	if c.Mode == "steward" || slices.Contains(m.Seats, "steward") || slices.Contains(m.Seats, "assistant") {
+	if c.Mode == "steward" || strings.EqualFold(m.Role, "supervisor") || strings.EqualFold(c.Role, "supervisor") ||
+		slices.Contains(m.Seats, "steward") || slices.Contains(m.Seats, "assistant") || slices.Contains(m.Seats, "supervisor") {
 		return true
 	}
 	for _, seat := range m.Seats {
-		if strings.HasPrefix(seat, "conductor:") {
+		if strings.HasPrefix(seat, "conductor:") || strings.HasPrefix(seat, "deputy:") {
 			return true
 		}
 	}
@@ -237,38 +242,320 @@ func clearStall(hs *teamrun.HealSessionState) {
 	hs.Sender = ""
 	hs.EnterAt = time.Time{}
 	hs.EscalatedAt = time.Time{}
+	hs.EscalatedTo = ""
+	hs.EscalatedRole = ""
+	hs.EscalatedSession = ""
+	hs.BossAnswered = false
+	hs.Notified = nil
+	hs.OwnerEscalatedAt = time.Time{}
 }
 
-func stuckAlertRecipients(c room.Card, m team.Member, memberName string, openSteers []typedSteerDelivery, bossCtx team.BossContext) []string {
-	var out []string
-	isSelf := func(target string) bool {
-		t := strings.TrimSpace(target)
-		return t == "" || strings.EqualFold(t, "owner") || strings.EqualFold(t, c.ID) || strings.EqualFold(t, memberName) || (c.Nick != "" && strings.EqualFold(t, c.Nick))
+type chainEscalationTarget struct {
+	Role    string
+	Member  string
+	Session string
+}
+
+func lookupMemberCI(byName map[string]team.Member, name string) (team.Member, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return team.Member{}, false
 	}
-	add := func(target string) {
-		target = strings.TrimSpace(target)
-		if isSelf(target) {
+	if m, ok := byName[name]; ok {
+		return m, true
+	}
+	for k, m := range byName {
+		if strings.EqualFold(k, name) || strings.EqualFold(m.Name, name) || (m.Session != "" && strings.EqualFold(m.Session, name)) {
+			return m, true
+		}
+	}
+	return team.Member{}, false
+}
+
+func sprintSupervisorsAndReviewers(cards []room.Card, members []team.Member, bossCtx team.BossContext, now time.Time) (map[int64]team.Boss, map[string]bool) {
+	sprints := map[int64]string{}
+	reviewers := map[string]bool{}
+	markRev := func(names ...string) {
+		for _, n := range names {
+			n = strings.ToLower(strings.TrimSpace(n))
+			if n != "" && !strings.EqualFold(n, bossCtx.Steward) && !strings.EqualFold(n, bossCtx.Assistant) {
+				reviewers[n] = true
+			}
+		}
+	}
+	if role.SprintSeats != nil {
+		if seats, err := role.SprintSeats(now); err == nil {
+			for _, s := range seats {
+				if s.Number > 0 {
+					sprints[s.Number] = s.Epic
+				}
+				if s.Open && !s.Ended && !strings.EqualFold(s.Reviewer, s.Holder) {
+					markRev(s.Reviewer, s.ReviewerSession)
+				}
+			}
+		}
+	}
+	isRev := func(r string, seats []string) bool {
+		return strings.EqualFold(strings.TrimSpace(r), "reviewer") || slices.ContainsFunc(seats, func(s string) bool {
+			s = strings.ToLower(strings.TrimSpace(s))
+			return s == "reviewer" || strings.HasPrefix(s, "reviewer:")
+		})
+	}
+	holderOf := func(seat string) string {
+		for _, m := range members {
+			if slices.ContainsFunc(m.Seats, func(s string) bool { return strings.EqualFold(strings.TrimSpace(s), seat) }) {
+				return m.Name
+			}
+		}
+		return ""
+	}
+	for sp := range bossCtx.Managers {
+		if sp > 0 {
+			sprints[sp] = sprints[sp]
+		}
+	}
+	for _, m := range members {
+		if isRev(m.Role, m.Seats) {
+			markRev(m.Name, m.Session)
+		}
+		if sp := cmp.Or(m.Sprint, m.LeaseSprint); sp > 0 {
+			sprints[sp] = sprints[sp]
+		}
+	}
+	for _, c := range cards {
+		if isRev(c.Role, nil) {
+			markRev(c.ID, c.Member, team.CardMember(c))
+		}
+		if c.Sprint > 0 {
+			sprints[c.Sprint] = sprints[c.Sprint]
+		}
+	}
+
+	sups := map[int64]team.Boss{}
+	setSup := func(sp int64, roleLabel, member string) {
+		roleLabel, member = strings.TrimSpace(roleLabel), strings.TrimSpace(member)
+		if sp <= 0 || (roleLabel == "" && member == "") || reviewers[strings.ToLower(member)] || strings.EqualFold(member, bossCtx.Managers[sp]) {
 			return
 		}
-		for _, existing := range out {
-			if strings.EqualFold(existing, target) {
+		if sups[sp].Role == "" && sups[sp].Member == "" {
+			sups[sp] = team.Boss{Kind: "supervisor", Role: roleLabel, Member: member}
+		}
+	}
+	for _, m := range members {
+		for _, seat := range m.Seats {
+			if nStr, ok := strings.CutPrefix(seat, "conductor:"); ok {
+				if n, _ := strconv.ParseInt(nStr, 10, 64); n > 0 {
+					p := strings.ToLower(strings.TrimSpace(m.ReportsTo))
+					if p != "" && p != "steward" && p != "assistant" && p != "owner" && !strings.HasPrefix(p, "reviewer") {
+						setSup(n, p, holderOf(p))
+					}
+				}
+			}
+		}
+		if sp := cmp.Or(m.Sprint, m.LeaseSprint); sp > 0 && (strings.EqualFold(strings.TrimSpace(m.Role), "supervisor") ||
+			slices.Contains(m.Seats, fmt.Sprintf("supervisor:%d", sp)) || slices.Contains(m.Seats, fmt.Sprintf("deputy:%d", sp))) {
+			setSup(sp, "supervisor", m.Name)
+		}
+	}
+	for _, c := range cards {
+		if c.Sprint > 0 && strings.EqualFold(strings.TrimSpace(c.Role), "supervisor") {
+			setSup(c.Sprint, "supervisor", cmp.Or(strings.TrimSpace(team.CardMember(c)), c.ID))
+		}
+	}
+	_, _, deputies := steward.HostSeats(now)
+	for sp, epic := range sprints {
+		for _, dep := range deputies {
+			if !dep.Vacant && dep.Scope.CoversSprint(sp, epic) {
+				addr := strings.ToLower(strings.TrimSpace(dep.Address))
+				setSup(sp, addr, cmp.Or(holderOf(addr), strings.TrimSpace(dep.Holder)))
+			}
+		}
+	}
+	return sups, reviewers
+}
+
+// healEscalationLadder builds the heal-only escalation chain without altering team.BossOf:
+// BossOf(worker) -> sprint manager -> sprint's own recorded supervisor -> steward -> assistant -> owner.
+// A reviewer is never a superior.
+func healEscalationLadder(c room.Card, m team.Member, memberName string, bossCtx team.BossContext, sups map[int64]team.Boss, reviewers map[string]bool) []team.Boss {
+	same := func(a, b string) bool { return a != "" && b != "" && strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b)) }
+	isSelf := func(name string) bool { return same(name, memberName) || same(name, c.ID) }
+	if slices.Contains(m.Seats, "assistant") || isSelf(bossCtx.Assistant) {
+		return nil
+	}
+	var out []team.Boss
+	add := func(roleLabel, member string) {
+		roleLabel, member = strings.TrimSpace(roleLabel), strings.TrimSpace(member)
+		if (roleLabel == "" && member == "") || roleLabel == "owner" || isSelf(member) ||
+			strings.HasPrefix(strings.ToLower(roleLabel), "reviewer") || reviewers[strings.ToLower(member)] {
+			return
+		}
+		for _, p := range out {
+			if (member != "" && same(p.Member, member)) || (member == "" && p.Member == "" && same(p.Role, roleLabel)) {
 				return
 			}
 		}
-		out = append(out, target)
+		out = append(out, team.Boss{Role: cmp.Or(roleLabel, "member:"+member), Member: member})
 	}
-	for _, d := range openSteers {
-		add(d.Sender)
+	if !(c.Mode == "steward" || slices.Contains(m.Seats, "steward") || isSelf(bossCtx.Steward)) {
+		sp := cmp.Or(m.Sprint, c.Sprint)
+		isSup := strings.EqualFold(strings.TrimSpace(m.Role), "supervisor") || strings.EqualFold(strings.TrimSpace(c.Role), "supervisor") ||
+			slices.ContainsFunc(m.Seats, func(s string) bool { return strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "deputy:") }) ||
+			(sp > 0 && isSelf(sups[sp].Member))
+		isMgr := sp > 0 && (slices.Contains(m.Seats, fmt.Sprintf("conductor:%d", sp)) || isSelf(bossCtx.Managers[sp]))
+		if !isSup && !isMgr {
+			cur := m
+			for range 4 {
+				b := team.BossOf(cur, bossCtx)
+				if !b.IsAgent() || b.Role == "steward" || b.Role == "assistant" {
+					break
+				}
+				add(b.Role, b.Member)
+				if sp == 0 {
+					if nStr, ok := strings.CutPrefix(b.Role, "conductor:"); ok {
+						sp, _ = strconv.ParseInt(nStr, 10, 64)
+					} else if fm, ok := lookupMemberCI(bossCtx.Members, b.Member); ok && fm.Sprint > 0 {
+						sp = fm.Sprint
+					}
+				}
+				if sp > 0 || b.Member == "" {
+					break
+				}
+				fm, ok := lookupMemberCI(bossCtx.Members, b.Member)
+				if !ok || same(fm.Name, cur.Name) {
+					break
+				}
+				cur = fm
+			}
+			if sp > 0 {
+				add(fmt.Sprintf("conductor:%d", sp), bossCtx.Managers[sp])
+			}
+		}
+		if sp > 0 && !isSup {
+			if sup, ok := sups[sp]; ok {
+				add(sup.Role, sup.Member)
+			}
+		}
+		add("steward", bossCtx.Steward)
 	}
-	boss := team.BossOf(m, bossCtx)
-	if boss.IsAgent() {
-		if strings.TrimSpace(boss.Member) != "" {
-			add(boss.Member)
-		} else {
-			add(boss.Role)
+	add("assistant", bossCtx.Assistant)
+	return out
+}
+
+func findLiveBossSession(boss team.Boss, cards []room.Card, memberBySession map[string]team.Member, st teamrun.State, now time.Time) (room.Card, string, bool) {
+	target := strings.TrimSpace(boss.Member)
+	for _, c := range cards {
+		if c.ID == "" || !room.LocalOwner(c) || c.Turn.Active(now) {
+			continue
+		}
+		switch c.Mode {
+		case "oneshot", "external", "shell", "peek", "authored":
+			continue
+		}
+		bm, ok := memberBySession[c.ID]
+		if !ok {
+			bm = memberForCard(c)
+		}
+		cardMember := cmp.Or(strings.TrimSpace(bm.Name), team.CardMember(c))
+		if st.Held(c.ID) || (cardMember != "" && st.Held(cardMember)) {
+			continue
+		}
+		matched := false
+		if target != "" {
+			matched = strings.EqualFold(c.ID, target) || strings.EqualFold(c.Member, target) ||
+				strings.EqualFold(cardMember, target) || (c.Nick != "" && strings.EqualFold(c.Nick, target))
+		} else if boss.Role == "steward" && c.Mode == "steward" {
+			matched = true
+		}
+		if matched {
+			return c, cmp.Or(cardMember, target, c.ID), true
 		}
 	}
-	return out
+	return room.Card{}, "", false
+}
+
+func nextChainEscalationHop(c room.Card, m team.Member, memberName string, notified []teamrun.HealEscalationHop, cards []room.Card, memberBySession map[string]team.Member, bossCtx team.BossContext, sups map[int64]team.Boss, reviewers map[string]bool, st teamrun.State, now time.Time) (chainEscalationTarget, bool) {
+	same := func(a, b string) bool { return a != "" && b != "" && strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b)) }
+	already := func(candMember, candSess string) bool {
+		if same(candSess, c.ID) || same(candMember, c.ID) || same(candMember, memberName) || same(candSess, memberName) {
+			return true
+		}
+		for _, h := range notified {
+			if same(candMember, h.Member) || same(candSess, h.Session) || same(candMember, h.Session) || same(candSess, h.Member) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, step := range healEscalationLadder(c, m, memberName, bossCtx, sups, reviewers) {
+		bc, recipient, live := findLiveBossSession(step, cards, memberBySession, st, now)
+		if live && !already(recipient, bc.ID) {
+			return chainEscalationTarget{Role: step.Role, Member: recipient, Session: bc.ID}, true
+		}
+	}
+	return chainEscalationTarget{}, false
+}
+
+func notifiedBossSpoke(hs teamrun.HealSessionState, cards []room.Card) bool {
+	if hs.EscalatedAt.IsZero() || (hs.EscalatedSession == "" && hs.EscalatedTo == "") {
+		return false
+	}
+	for _, bc := range cards {
+		if (hs.EscalatedSession != "" && strings.EqualFold(bc.ID, hs.EscalatedSession)) ||
+			(hs.EscalatedTo != "" && (strings.EqualFold(bc.ID, hs.EscalatedTo) || strings.EqualFold(bc.Member, hs.EscalatedTo) || strings.EqualFold(team.CardMember(bc), hs.EscalatedTo))) {
+			bObs := chat.InspectTurnSignals(bc, hs.EscalatedAt)
+			if bObs.Working || bObs.StartedAfter {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func formatChainEscalationNotice(c room.Card, m team.Member, memberName string, hs teamrun.HealSessionState, obs chat.TurnObservation, prevHops []teamrun.HealEscalationHop, now time.Time) string {
+	who := memberWaitName(m, c)
+	sprintPart := ""
+	if sp := cmp.Or(m.Sprint, c.Sprint); sp > 0 {
+		sprintPart = fmt.Sprintf(", sprint #%d", sp)
+	}
+	senderNote := "open typed delivery"
+	if s := strings.TrimSpace(hs.Sender); s != "" {
+		senderNote = fmt.Sprintf("open typed delivery from %s", s)
+	}
+	if !hs.StallMsgAt.IsZero() {
+		senderNote += fmt.Sprintf(" since %s", hs.StallMsgAt.UTC().Format(time.RFC3339))
+	}
+	screenNote := "screen: idle"
+	switch {
+	case obs.HasComposer && obs.ComposerText == "":
+		screenNote = "screen: composer idle"
+	case obs.HasComposer && obs.ComposerText != "":
+		screenNote = "screen: unsent composer text remains"
+	}
+	priorNote := ""
+	if len(prevHops) > 0 {
+		prev := prevHops[len(prevHops)-1]
+		label := strings.TrimSpace(prev.Role)
+		if prev.Member != "" && !strings.EqualFold(prev.Member, label) {
+			if label != "" {
+				label = fmt.Sprintf("%s (%s)", label, prev.Member)
+			} else {
+				label = prev.Member
+			}
+		}
+		priorNote = fmt.Sprintf("; %s was told at %s and also stayed silent", label, prev.At.UTC().Format(time.RFC3339))
+	}
+	restartTarget := cmp.Or(strings.TrimSpace(memberName), c.ID)
+	restartCmd := fmt.Sprintf("or restart with: bashy team restart %s", restartTarget)
+	if m.State == "leased" && m.Bench {
+		restartCmd = fmt.Sprintf("or stop lease with: bashy team stop %s", restartTarget)
+	}
+	return fmt.Sprintf("%s (%s%s) has no turn %s after automatic Enter at %s for %s (%s)%s. Resume with: bashy chat steer %s \"continue\" (%s).",
+		who, c.ID, sprintPart,
+		now.Sub(hs.EnterAt).Round(time.Second), hs.EnterAt.UTC().Format(time.RFC3339),
+		senderNote, screenNote, priorNote,
+		c.ID, restartCmd,
+	)
 }
 
 // HealSweep runs one pass of session auto-heal and free-agent detection at now.
@@ -311,6 +598,38 @@ func HealSweep(ctx context.Context, now time.Time) error {
 			memberBySession[m.Session] = m
 		}
 	}
+	if bossCtx.Members == nil {
+		bossCtx.Members = map[string]team.Member{}
+	}
+	for _, c := range cards {
+		m, ok := memberBySession[c.ID]
+		if !ok {
+			m = memberForCard(c)
+		} else {
+			if m.Sprint == 0 && c.Sprint > 0 {
+				m.Sprint = c.Sprint
+			}
+			if m.Starter == "" && c.LaunchedBy != "" {
+				m.Starter = c.LaunchedBy
+			}
+		}
+		if m.Role == "" && c.Role != "" {
+			m.Role = c.Role
+		}
+		memberBySession[c.ID] = m
+		if m.Name != "" {
+			if cur, exists := bossCtx.Members[m.Name]; !exists || (!cur.Working() && m.Working()) || (cur.Sprint == 0 && m.Sprint > 0) {
+				if len(cur.Seats) > 0 && len(m.Seats) == 0 {
+					m.Seats = cur.Seats
+				}
+				if cur.Role != "" && m.Role == "" {
+					m.Role = cur.Role
+				}
+				bossCtx.Members[m.Name] = m
+			}
+		}
+	}
+	sups, reviewers := sprintSupervisorsAndReviewers(cards, members, bossCtx, now)
 	events, _ := room.Timeline(0)
 
 	type healNotice struct {
@@ -468,25 +787,59 @@ func HealSweep(ctx context.Context, now time.Time) error {
 								})
 							}
 						}
-					} else if hs.EscalatedAt.IsZero() && now.Sub(hs.EnterAt) >= escalateAfter {
-						hs.EscalatedAt = now
-						who := memberWaitName(m, c)
-						for _, to := range stuckAlertRecipients(c, m, memberName, openSteers, bossCtx) {
-							notices = append(notices, healNotice{
-								key:  fmt.Sprintf("heal-stuck:%s:%s:%s:%s", c.ID, c.HolderStart, hs.StallMsgID, strings.ToLower(to)),
-								to:   to,
-								body: fmt.Sprintf("%s (%s) has not started a turn %s after Enter for an open message; check Needs you to restart when ready.", who, c.ID, escalateAfter),
-							})
+					} else if hs.OwnerEscalatedAt.IsZero() {
+						if !hs.BossAnswered && notifiedBossSpoke(hs, cards) {
+							hs.BossAnswered = true
 						}
-						record(&hs, teamrun.HealStep{
-							At:         now,
-							Session:    c.ID,
-							Member:     memberName,
-							Action:     "escalate",
-							Reason:     fmt.Sprintf("no turn %s after Enter for %s; notified sender/manager and Needs you", escalateAfter, hs.StallMsgID),
-							MsgID:      hs.StallMsgID,
-							ScreenHash: obs.ScreenHash,
-						})
+						if !hs.BossAnswered {
+							due := hs.EscalatedAt.IsZero() && now.Sub(hs.EnterAt) >= escalateAfter ||
+								!hs.EscalatedAt.IsZero() && now.Sub(hs.EscalatedAt) >= escalateAfter
+							if due {
+								prevHops := slices.Clone(hs.Notified)
+								target, hasNext := nextChainEscalationHop(c, m, memberName, hs.Notified, cards, memberBySession, bossCtx, sups, reviewers, st, now)
+								if hasNext {
+									hs.EscalatedAt = now
+									hs.EscalatedTo = target.Member
+									hs.EscalatedRole = target.Role
+									hs.EscalatedSession = target.Session
+									hs.BossAnswered = false
+									hs.Notified = append(hs.Notified, teamrun.HealEscalationHop{
+										Role:    target.Role,
+										Member:  target.Member,
+										Session: target.Session,
+										At:      now,
+									})
+									notices = append(notices, healNotice{
+										key:  fmt.Sprintf("heal-stuck:%s:%s:%s:%s:%s", c.ID, c.HolderStart, hs.StallMsgID, strings.ToLower(target.Role), strings.ToLower(target.Member)),
+										to:   target.Member,
+										body: formatChainEscalationNotice(c, m, memberName, hs, obs, prevHops, now),
+									})
+									record(&hs, teamrun.HealStep{
+										At:         now,
+										Session:    c.ID,
+										Member:     memberName,
+										Action:     "escalate",
+										Reason:     fmt.Sprintf("no turn %s after Enter for %s; notified %s (%s)", now.Sub(hs.EnterAt).Round(time.Second), hs.StallMsgID, target.Role, target.Member),
+										MsgID:      hs.StallMsgID,
+										ScreenHash: obs.ScreenHash,
+									})
+								} else {
+									hs.OwnerEscalatedAt = now
+									if hs.EscalatedAt.IsZero() {
+										hs.EscalatedAt = now
+									}
+									record(&hs, teamrun.HealStep{
+										At:         now,
+										Session:    c.ID,
+										Member:     memberName,
+										Action:     "escalate",
+										Reason:     fmt.Sprintf("no turn %s after Enter for %s and nobody left in chain; shown in Needs you", now.Sub(hs.EnterAt).Round(time.Second), hs.StallMsgID),
+										MsgID:      hs.StallMsgID,
+										ScreenHash: obs.ScreenHash,
+									})
+								}
+							}
+						}
 					}
 				}
 				states[key] = hs
