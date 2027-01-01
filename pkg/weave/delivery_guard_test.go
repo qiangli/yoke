@@ -190,3 +190,21 @@ func TestDeliveryGuardPersonalReviewIsIndependent(t *testing.T) {
 	check("assistant", "author", "")
 	check("reviewer", "author", "coordinates")
 }
+
+func TestDeliveryRemedies(t *testing.T) {
+	newSprintLinkStoryFixture(t, false)
+	deliveryGuardRoles(t, "agent-a")
+	for _, saved := range []string{"assistant", "agent-a", "chief"} {
+		if err := checkHandoffReviewer(1, "builder", "", saved, false); err == nil || !strings.Contains(err.Error(), "--reviewer NAME") {
+			t.Fatal(saved, err)
+		}
+	}
+	it := &weaveItem{LaunchSpec: &weaveLaunchSpec{Agent: "chief"}}
+	if err := weaveClaimWorkerStories(&cobra.Command{}, "", it); err == nil || strings.Contains(err.Error(), "sprint personal") || !strings.Contains(err.Error(), "conversation") {
+		t.Fatal(err)
+	}
+	it.LaunchSpec.Agent = "worker"
+	if err := weaveClaimWorkerStories(&cobra.Command{}, "", it); err != nil {
+		t.Fatal(err)
+	}
+}

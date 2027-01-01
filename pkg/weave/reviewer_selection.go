@@ -121,7 +121,10 @@ func checkHandoffReviewer(id int64, manager, reviewer, previous string, console 
 		}
 	}
 	if role, _ := deliverySeat(name); role != "" {
-		if reviewer == "" || console {
+		if reviewer == "" && !console {
+			return fmt.Errorf("the saved reviewer now coordinates work as %s. Pass --reviewer NAME with an independent member from another vendor at the required level", role)
+		}
+		if console {
 			return ErrSprintNoReviewer
 		}
 		pool, err := managerReviewRoster()

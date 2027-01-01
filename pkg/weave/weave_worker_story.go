@@ -165,7 +165,9 @@ func weaveClaimWorkerStories(cmd *cobra.Command, queueDir string, it *weaveItem)
 	actor := weaveWorkerActor(it)
 	if len(stories) == 0 {
 		if it.LaunchSpec != nil && it.LaunchSpec.Agent != "" {
-			return checkDeliveryMandate(0, "", actor, "dispatch")
+			if role, _ := deliverySeat(actor); role != "" {
+				return fmt.Errorf("this run has no sprint story. Choose a separate worker. For personal work outside a sprint, the owner must ask the %s directly in the conversation. Record the scope there", role)
+			}
 		}
 		return nil
 	}
