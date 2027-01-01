@@ -17,6 +17,7 @@ type DeliveryPrefs struct {
 	QuietEnd   int           // minutes after local midnight, default 7*60 (the window may wrap midnight)
 	Immediate  []string      // author ids whose posts break quiet hours and the interval
 	Off        bool
+	quietAt    func(time.Time) bool // when set, delegates quiet check (e.g. userprefs.InQuietTime)
 }
 
 // DefaultDeliveryPrefs returns the standard cadence: at most one batch
@@ -126,6 +127,9 @@ func FormatBatch(b Batch) string {
 // window follows wall-clock time across DST transitions. An empty
 // window (QuietStart == QuietEnd) is never quiet.
 func inQuietHours(now time.Time, p DeliveryPrefs) bool {
+	if p.quietAt != nil {
+		return p.quietAt(now)
+	}
 	if p.QuietStart == p.QuietEnd {
 		return false
 	}

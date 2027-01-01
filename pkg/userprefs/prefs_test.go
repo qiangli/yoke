@@ -459,3 +459,54 @@ func TestPrefsCommandAndCallerGate(t *testing.T) {
 		t.Fatal("Saturday 23:00 should not be quiet for Mon-Fri")
 	}
 }
+
+func TestInQuietTimeZoneWeekdaysAndDST(t *testing.T) {
+	t.Setenv("TZ", "UTC")
+	owner, err := HostPerson()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name      string
+		tz        string
+		quiet     string
+		now       time.Time
+		wantQuiet bool
+		wantSet   bool
+	}{
+		{"(a) quiet in NY, awake in UTC", "America/New_York", "22:00-07:00", time.Date(2027, 1, 5, 11, 30, 0, 0, time.UTC), true, true},
+		{"(a) awake in NY, quiet in UTC", "America/New_York", "22:00-07:00", time.Date(2027, 1, 5, 23, 30, 0, 0, time.UTC), false, true},
+		{"(b) excluded Wednesday", "America/New_York", "Mon,Tue 22:00-07:00", time.Date(2027, 1, 7, 4, 0, 0, 0, time.UTC), false, true},
+		{"(c) Fri 23:00 NY", "America/New_York", "Mon-Fri 22:00-07:00", time.Date(2027, 1, 9, 4, 0, 0, 0, time.UTC), true, true},
+		{"(c) Sat 03:00 NY", "America/New_York", "Mon-Fri 22:00-07:00", time.Date(2027, 1, 9, 8, 0, 0, 0, time.UTC), true, true},
+		{"(c) Sat 23:00 NY", "America/New_York", "Mon-Fri 22:00-07:00", time.Date(2027, 1, 10, 4, 0, 0, 0, time.UTC), false, true},
+		{"(c) Sun 03:00 NY", "America/New_York", "Mon-Fri 22:00-07:00", time.Date(2027, 1, 10, 8, 0, 0, 0, time.UTC), false, true},
+		{"(d) quiet off", "America/New_York", "off", time.Date(2027, 1, 6, 4, 30, 0, 0, time.UTC), false, true},
+		{"(e) no setting", "", "", time.Date(2027, 1, 5, 23, 30, 0, 0, time.UTC), false, false},
+		{"dst spring forward", "America/New_York", "Mon-Fri 22:00-07:00", time.Date(2026, 3, 8, 7, 30, 0, 0, time.UTC), false, true},
+		{"dst fall back", "America/New_York", "Mon-Fri 22:00-07:00", time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC), false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BASHY_HOME", t.TempDir())
+			t.Setenv(DirEnv, filepath.Join(t.TempDir(), "prefs"))
+			if tc.tz != "" {
+				if _, err := Set(SetOptions{Name: KeyTimeZone, Value: tc.tz, CallerHuman: owner}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.quiet != "" {
+				if _, err := Set(SetOptions{Name: KeyQuietTime, Value: tc.quiet, CallerHuman: owner}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gotQuiet, gotSet, err := InQuietTime("", tc.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotQuiet != tc.wantQuiet || gotSet != tc.wantSet {
+				t.Fatalf("InQuietTime = (%v, %v), want (%v, %v)", gotQuiet, gotSet, tc.wantQuiet, tc.wantSet)
+			}
+		})
+	}
+}

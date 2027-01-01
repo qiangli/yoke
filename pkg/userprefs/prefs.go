@@ -598,6 +598,24 @@ func EffectiveQuietWindow(person string) (QuietWindow, string, error) {
 	return qw, tzVal, nil
 }
 
+// InQuietTime reports whether now falls inside the quiet time the person
+// explicitly set (evaluated in their saved time zone, honoring weekdays and
+// overnight windows). set is false when the person has not set quiet_time.
+func InQuietTime(person string, now time.Time) (quiet bool, set bool, err error) {
+	qw, tzVal, set, err := ConfiguredQuietWindow(person)
+	if err != nil || !set {
+		return false, false, err
+	}
+	if qw.Off {
+		return false, true, nil
+	}
+	loc, lerr := time.LoadLocation(tzVal)
+	if lerr != nil || loc == nil {
+		loc = time.Local
+	}
+	return qw.Contains(now.In(loc)), true, nil
+}
+
 func validateWellKnownValue(key, val string) (string, error) {
 	switch key {
 	case KeyTimeZone:

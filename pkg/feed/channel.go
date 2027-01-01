@@ -67,7 +67,14 @@ func (c Channel) Prefs() (DeliveryPrefs, error) {
 		} else {
 			p.QuietStart, p.QuietEnd = qw.StartMin, qw.EndMin
 		}
+		p.quietAt = func(now time.Time) bool {
+			quiet, ok, err := userprefs.InQuietTime("", now)
+			return err == nil && ok && quiet
+		}
 	}
+	// When neither the channel nor userprefs sets quiet_time, feed keeps its old
+	// 22:00-07:00 default from DefaultDeliveryPrefs (it holds only collected
+	// feed digests and loses nothing; it is not an alert).
 	p.Immediate = c.Immediate
 	p.Off = c.Off
 	return p, nil
