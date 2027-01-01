@@ -13,6 +13,7 @@ import (
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/spf13/cobra"
 )
 
@@ -94,7 +95,13 @@ func saveSprintLeaseToken(id int64, holder, raw string) error {
 	return os.Rename(f.Name(), path)
 }
 
+// readSprintLeaseToken reads the token saved for holder. Nothing is read for
+// the one name of every session started without a name: the name match that
+// leads here would hold for all of them.
 func readSprintLeaseToken(id int64, holder string) string {
+	if fleet.IsUnnamedAgent(holder) {
+		return ""
+	}
 	path, err := sprintLeaseTokenPath(id, holder)
 	if err != nil {
 		return ""

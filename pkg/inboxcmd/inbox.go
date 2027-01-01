@@ -294,7 +294,21 @@ pretends such a session was adopted.`,
 // different identity's cursors. External sessions may name themselves, but the
 // name must resolve to a registered agent rather than minting an arbitrary
 // cursor by typo. Role backlog is reachable only through its current holder.
+//
+// The one name of every session started without a name owns no mailbox:
+// its cursors would be shared by all of them.
 func resolveInboxReader(as string) (string, error) {
+	if fleet.IsUnnamedAgent(as) {
+		return "", fleet.UnnamedAgentRefusal("inbox")
+	}
+	reader, err := resolveNamedInboxReader(as)
+	if err == nil && fleet.IsUnnamedAgent(reader) {
+		return "", fleet.UnnamedAgentRefusal("inbox")
+	}
+	return reader, err
+}
+
+func resolveNamedInboxReader(as string) (string, error) {
 	if id, ok := principal.SelfInstanceUUID(); ok {
 		canonical, err := fleet.ParseInstanceUUID(id)
 		if err != nil {

@@ -302,6 +302,11 @@ func validateSprintOwner(name string) error {
 	if n == "" {
 		return fmt.Errorf("a sprint manager (the sprint owner) is required: pass --owner NAME from `bashy agent list`")
 	}
+	// The one name of every session started without a name is nobody's own:
+	// a sprint or a story taken under it would be any such session's.
+	if fleet.IsUnnamedAgent(n) {
+		return fleet.UnnamedAgentRefusal("sprint")
+	}
 	if isPlaceholderConductorName(n) {
 		return fmt.Errorf("%q is a placeholder, not an agent — it addresses nobody and collides "+
 			"across every sprint on this host.\n"+
