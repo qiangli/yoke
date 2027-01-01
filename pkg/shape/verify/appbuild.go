@@ -149,9 +149,16 @@ func readPackage(dir string) (nodePackage, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return p, nil
 	}
-	if err == nil {
-		var doc map[string]json.RawMessage
-		err = json.Unmarshal(b, &doc)
+	if err != nil {
+		return p, fmt.Errorf("package.json cannot be read: %w", err)
+	}
+	return parsePackage(b)
+}
+
+func parsePackage(b []byte) (nodePackage, error) {
+	var p nodePackage
+	var doc map[string]json.RawMessage
+	err := json.Unmarshal(b, &doc)
 		if raw, ok := doc["scripts"]; ok && err == nil {
 			err = json.Unmarshal(raw, &p.Scripts)
 		}
@@ -168,7 +175,6 @@ func readPackage(dir string) (nodePackage, error) {
 				p.declared[key] = set
 			}
 		}
-	}
 	if err != nil {
 		return nodePackage{}, fmt.Errorf("package.json cannot be read: %w", err)
 	}

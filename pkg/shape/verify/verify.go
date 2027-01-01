@@ -287,6 +287,12 @@ func Run(ctx context.Context, o Options) (Report, error) {
 		SpecChange: changed,
 		SpecReview: review,
 	}
+	// Recorded before anything can refuse, so a failed record says it too.
+	// Where no build runs (an undo or restore, bashy's own checkout) nothing
+	// is added; an unreadable package.json is the build step's to refuse.
+	if o.Spec != VersionSpec && !o.SourceCheckout {
+		rec.BuildAdded, _ = AddedBuild(o.RepoDir, o.BaseSHA, o.CandidateSHA)
+	}
 	report := Report{Base: base, Candidate: candidate}
 	if o.KeepClone {
 		report.Clone = clone

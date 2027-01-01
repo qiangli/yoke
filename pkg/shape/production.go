@@ -79,6 +79,8 @@ type Verdict struct {
 	Spec       string `json:"spec,omitempty"`
 	SpecFrom   string `json:"spec_from,omitempty"`
 	SpecChange string `json:"spec_change,omitempty"`
+	// BuildAdded is the record's exact first build command.
+	BuildAdded string `json:"build_added,omitempty"`
 }
 
 // ProductionVerifier is the console's trusted verifier. Tests may supply a
@@ -115,7 +117,8 @@ func (v ProductionVerifier) Verify(ctx context.Context, req VerifyRequest) (Verd
 		return Verdict{}, err
 	}
 	return Verdict{Pass: report.Passed(), Evidence: report.Path, Detail: report.Record.Reason,
-		Spec: report.Record.Spec, SpecFrom: report.Record.SpecFrom, SpecChange: strings.Join(report.Record.SpecChange, ", ")}, nil
+		Spec: report.Record.Spec, SpecFrom: report.Record.SpecFrom, SpecChange: strings.Join(report.Record.SpecChange, ", "),
+		BuildAdded: report.Record.BuildAdded}, nil
 }
 
 // withVerifyHead runs fn while the detached candidate workspace dir

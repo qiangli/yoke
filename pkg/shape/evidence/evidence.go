@@ -112,6 +112,9 @@ type Record struct {
 	Uncalled []string `json:"uncalled,omitempty"`
 	// Reason explains a failing verdict in one line.
 	Reason string `json:"reason,omitempty"`
+	// BuildAdded is the exact build command the candidate adds to a base
+	// without one; a person reads it before approving.
+	BuildAdded string `json:"build_added,omitempty"`
 	// Spec is the digest of the spec (contract and check set) the candidate
 	// version carries in its own tree. Empty on records minted before specs
 	// were recorded.
