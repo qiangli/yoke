@@ -49,6 +49,7 @@ import (
 	"github.com/qiangli/coreutils/pkg/weavecli"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/issue"
+	"github.com/qiangli/yoke/pkg/kb"
 	"github.com/qiangli/yoke/pkg/ladder"
 	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/principal"
@@ -784,7 +785,30 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 	} else {
 		sprintLadderAppend(cmd, event)
 	}
+	offerKBConfirmForSprintStory(cmd, acceptedRoot, pending.it, flags.mode())
 	return nil
+}
+
+func offerKBConfirmForSprintStory(cmd *cobra.Command, repoRoot string, it *issue.Issue, mode weavecli.OutputMode) {
+	if it == nil {
+		return
+	}
+	in := cmd.InOrStdin()
+	out := cmd.OutOrStdout()
+	interactive := kb.IsInteractiveInput(in)
+	if mode == weavecli.OutputJSON {
+		out = cmd.ErrOrStderr()
+		interactive = false
+	}
+	kb.OfferStoryConfirm(kb.StoryConfirmOptions{
+		StoryID:     it.ID,
+		Since:       it.Created,
+		RepoDir:     repoRoot,
+		Interactive: interactive,
+		In:          in,
+		Out:         out,
+		Err:         cmd.ErrOrStderr(),
+	})
 }
 
 // reject records a review decision without failing the worker's delivery or

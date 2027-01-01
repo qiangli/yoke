@@ -41,22 +41,34 @@ import (
 
 // useRecord is one appended line in reads.jsonl.
 type useRecord struct {
-	Op      string    `json:"op"` // open
+	Op      string    `json:"op"` // open | feedback | offer
 	Slug    string    `json:"slug"`
 	Tool    string    `json:"tool,omitempty"`
 	Episode string    `json:"episode,omitempty"`
+	Story   string    `json:"story,omitempty"`
+	Hash    string    `json:"hash,omitempty"`
+	Helped  *bool     `json:"helped,omitempty"`
 	At      time.Time `json:"at"`
 }
 
 func (s *Store) readsPath() string { return filepath.Join(s.dir, "reads.jsonl") }
 
-// RecordOpen appends an open. Best-effort and silent on failure, exactly like
-// the journal: reading a page is the operation, the log is the trail, and a
-// full disk must never make `kb show` fail.
-func (s *Store) RecordOpen(slug string) {
-	rec := useRecord{Op: "open", Slug: slug, Tool: ToolID(), Episode: EpisodeID(), At: time.Now().UTC()}
+// StoryID identifies the current story when the launcher or shell provides one.
+func StoryID() string {
+	for _, k := range []string{"BASHY_STORY_ID", "BASHY_STORY"} {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func (s *Store) appendUseRecord(rec useRecord) {
 	b, err := json.Marshal(rec)
 	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return
 	}
 	f, err := os.OpenFile(s.readsPath(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
@@ -65,6 +77,74 @@ func (s *Store) RecordOpen(slug string) {
 	}
 	defer f.Close()
 	_, _ = f.Write(append(b, '\n'))
+}
+
+// RecordOpen appends an open. Best-effort and silent on failure, exactly like
+// the journal: reading a page is the operation, the log is the trail, and a
+// full disk must never make `kb show` fail.
+func (s *Store) RecordOpen(slug string) {
+	s.appendUseRecord(useRecord{
+		Op:      "open",
+		Slug:    slug,
+		Tool:    ToolID(),
+		Episode: EpisodeID(),
+		Story:   StoryID(),
+		At:      time.Now().UTC(),
+	})
+}
+
+// RecordOpenFeedback records whether an opened page helped (true) or did not
+// help (false). Appends to reads.jsonl; never alters page files.
+func (s *Store) RecordOpenFeedback(slug string, helped bool) {
+	s.appendUseRecord(useRecord{
+		Op:      "feedback",
+		Slug:    slug,
+		Tool:    ToolID(),
+		Episode: EpisodeID(),
+		Story:   StoryID(),
+		Helped:  &helped,
+		At:      time.Now().UTC(),
+	})
+}
+
+// RecordConfirmOffer records that confirmation was offered once for slug (at
+// contentHash, for storyID). Ignored by UseHistory and ObservedFrom.
+func (s *Store) RecordConfirmOffer(slug, storyID, contentHash string) {
+	s.appendUseRecord(useRecord{
+		Op:      "offer",
+		Slug:    slug,
+		Tool:    ToolID(),
+		Episode: EpisodeID(),
+		Story:   strings.TrimSpace(storyID),
+		Hash:    strings.TrimSpace(contentHash),
+		At:      time.Now().UTC(),
+	})
+}
+
+func isOpenOp(op string) bool {
+	return op == "" || op == "open"
+}
+
+func (s *Store) readUseRecords() []useRecord {
+	f, err := os.Open(s.readsPath())
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var out []useRecord
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var r useRecord
+		if json.Unmarshal([]byte(line), &r) == nil {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // Use is the derived use history of one page.
@@ -141,20 +221,8 @@ const DefaultDecay = 0.5
 // neutral rather than penalised.
 func (s *Store) ObservedFrom() time.Time {
 	var first time.Time
-	f, err := os.Open(s.readsPath())
-	if err != nil {
-		return first
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		var r useRecord
-		if json.Unmarshal([]byte(line), &r) != nil || r.At.IsZero() {
+	for _, r := range s.readUseRecords() {
+		if !isOpenOp(r.Op) || r.At.IsZero() {
 			continue
 		}
 		if first.IsZero() || r.At.Before(first) {
@@ -166,41 +234,20 @@ func (s *Store) ObservedFrom() time.Time {
 
 func (s *Store) UseHistory() map[string]*Use {
 	out := map[string]*Use{}
-	add := func(slug string, at time.Time) {
-		if slug == "" {
-			return
+	for _, r := range s.readUseRecords() {
+		if !isOpenOp(r.Op) || r.Slug == "" {
+			continue
 		}
-		u := out[slug]
+		u := out[r.Slug]
 		if u == nil {
 			u = &Use{}
-			out[slug] = u
+			out[r.Slug] = u
 		}
 		u.N++
-		u.Times = append(u.Times, at)
-		if at.After(u.Last) {
-			u.Last = at
+		u.Times = append(u.Times, r.At)
+		if r.At.After(u.Last) {
+			u.Last = r.At
 		}
 	}
-	scan := func(path string, fn func(line []byte)) {
-		f, err := os.Open(path)
-		if err != nil {
-			return
-		}
-		defer f.Close()
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if line != "" {
-				fn([]byte(line))
-			}
-		}
-	}
-	scan(s.readsPath(), func(line []byte) {
-		var r useRecord
-		if json.Unmarshal(line, &r) == nil {
-			add(r.Slug, r.At)
-		}
-	})
 	return out
 }

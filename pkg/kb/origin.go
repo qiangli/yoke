@@ -192,6 +192,26 @@ func OutsideDisplay(p *Page) string {
 	return b.String()
 }
 
+// ConfirmPage writes the person's confirmation over the page's present text:
+// status validated plus `person sha256:<hex>` evidence. It ALWAYS checks
+// PersonCheck first — only a proven person's confirmation counts as a
+// person's; otherwise it refuses, writes nothing, and returns an error.
+func ConfirmPage(store *Store, slug string) (*Page, error) {
+	if err := PersonCheck(); err != nil {
+		return nil, fmt.Errorf("kb: confirm %s: %w", slug, err)
+	}
+	p, err := store.Load(slug)
+	if err != nil {
+		return nil, err
+	}
+	p.Status = StatusValidated
+	p.Evidence = ConfirmEvidence(p)
+	if err := store.Write(p, "confirm"); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
 // newConfirmCmd is `kb confirm <slug>`: the person confirms the page's
 // present text. It writes status validated plus the person hash evidence, and
 // ONLY under a proven person — otherwise it refuses, exits non-zero and
@@ -202,17 +222,9 @@ func newConfirmCmd(dir, ring *string) *cobra.Command {
 		Short: "The person confirms this page's present text (kb validate with the person behind it)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
-			if err := PersonCheck(); err != nil {
-				return fmt.Errorf("kb: confirm %s: %w", args[0], err)
-			}
 			store := openRing(*dir, *ring)
-			p, err := store.Load(args[0])
+			p, err := ConfirmPage(store, args[0])
 			if err != nil {
-				return err
-			}
-			p.Status = StatusValidated
-			p.Evidence = ConfirmEvidence(p)
-			if err := store.Write(p, "confirm"); err != nil {
 				return err
 			}
 			fmt.Fprintf(c.OutOrStdout(), "confirmed %s\n", p.Slug)

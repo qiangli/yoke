@@ -964,6 +964,9 @@ func newStatusCmd(sf storeFunc) *cobra.Command {
 			}
 			recordStatusEvent(it)
 			fmt.Fprintf(cmd.OutOrStdout(), "%s -> %s — %s\n", it.ID[:8], it.Status, it.Title)
+			if it.Status == StatusDone {
+				offerKBConfirmForStory(cmd, st.Root, it)
+			}
 			return nil
 		},
 	}
@@ -989,9 +992,28 @@ func newDoneCmd(sf storeFunc) *cobra.Command {
 			}
 			recordStatusEvent(it)
 			fmt.Fprintf(cmd.OutOrStdout(), "done %s — %s\n", it.ID[:8], it.Title)
+			if it.Status == StatusDone {
+				offerKBConfirmForStory(cmd, st.Root, it)
+			}
 			return nil
 		},
 	}
+}
+
+func offerKBConfirmForStory(cmd *cobra.Command, repoRoot string, it *issue.Issue) {
+	if it == nil {
+		return
+	}
+	in := cmd.InOrStdin()
+	kb.OfferStoryConfirm(kb.StoryConfirmOptions{
+		StoryID:     it.ID,
+		Since:       it.Created,
+		RepoDir:     repoRoot,
+		Interactive: kb.IsInteractiveInput(in),
+		In:          in,
+		Out:         cmd.OutOrStdout(),
+		Err:         cmd.ErrOrStderr(),
+	})
 }
 
 func newStartCmd(sf storeFunc) *cobra.Command {
