@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Play, RefreshCw, Repeat, Square } from "lucide-react"
 
+import { AgentBadge } from "@/components/agent-badge"
 import { Button } from "@/components/ui/button"
 import { ApiError, getSteward, postDM, startSteward, stopSteward } from "@/lib/api"
+import { plainBadgeText } from "@/lib/board"
 import type { StewardStatus } from "@/lib/contracts"
 
 /**
@@ -71,6 +73,8 @@ export function StewardPanel({ autoStart = false }: { autoStart?: boolean }) {
   const running = status?.running ?? false
   const seat = status?.seat ?? "…"
   const current = status?.agent ?? ""
+  const currentBadge = status?.badge ?? status?.agents.find((a) => a.name === current)?.badge
+  const selectedAgent = status?.agents.find((a) => a.name === agent)
   const pending = status?.busy
   const kept = status?.seat_kept
   const outcome = status?.start_outcome
@@ -82,7 +86,7 @@ export function StewardPanel({ autoStart = false }: { autoStart?: boolean }) {
       aria-label="Steward controls"
       className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/70 bg-muted/30 px-3 py-2 text-[12px] sm:px-5"
     >
-      <span className="flex items-center gap-1.5">
+      <span className="flex flex-wrap items-center gap-1.5" data-key={`steward-current:${current}`}>
         <span
           aria-hidden="true"
           className={`size-2 rounded-full ${running ? "bg-emerald-500" : "bg-zinc-400"}`}
@@ -90,7 +94,12 @@ export function StewardPanel({ autoStart = false }: { autoStart?: boolean }) {
         <strong data-testid="steward-state">
           {running ? "Running" : status?.stopped_by_user ? "Stopped by you" : "Stopped"}
         </strong>
-        {running && current && <span className="text-muted-foreground">on {current}</span>}
+        {running && current && (
+          <>
+            <span className="text-muted-foreground">on {currentBadge?.name || current}</span>
+            <AgentBadge badge={currentBadge} rowKey={`steward-current:${current}`} />
+          </>
+        )}
         <span className="text-muted-foreground">
           · seat {seat}
           {status?.epoch ? ` (epoch ${status.epoch})` : ""}
@@ -111,14 +120,25 @@ export function StewardPanel({ autoStart = false }: { autoStart?: boolean }) {
         title={running ? "bashy steward switch AGENT" : "bashy steward start --agent AGENT"}
         value={agent}
       >
-        {status?.agents.map((a) => (
-          <option key={a.name} value={a.name}>
-            {a.name}
-            {a.tool ? ` (${a.tool}${a.band ? `, L${a.band}` : ""})` : ""}
-            {a.current ? " · current" : ""}
-          </option>
-        ))}
+        {status?.agents.map((a) => {
+          const meta = a.badge
+            ? [a.badge.about, plainBadgeText(a.badge)].filter(Boolean).join(" · ")
+            : a.tool || ""
+          return (
+            <option key={a.name} value={a.name}>
+              {a.badge?.name || a.name}
+              {meta ? ` (${meta})` : ""}
+              {a.current ? " · current" : ""}
+            </option>
+          )
+        })}
       </select>
+      {selectedAgent?.badge && (!running || selectedAgent.name !== current) && (
+        <AgentBadge
+          badge={selectedAgent.badge}
+          rowKey={`steward-choice:${selectedAgent.name}`}
+        />
+      )}
 
       {running ? (
         <>

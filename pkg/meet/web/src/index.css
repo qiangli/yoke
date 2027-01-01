@@ -327,3 +327,10 @@ button:disabled {
   font-size: .7rem; color: var(--muted-foreground);
   border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
+
+/* Keep the shared dashboard.js badge card above Radix dialogs (z-50) and
+   interactive while a modal disables pointer-events on document.body. */
+#agent-card {
+  z-index: 60;
+  pointer-events: auto;
+}

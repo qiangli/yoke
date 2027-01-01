@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react"
 import { Plus } from "lucide-react"
 
+import { AgentBadge } from "@/components/agent-badge"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -12,6 +13,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { badgeAgentName, plainBadgeText } from "@/lib/board"
 import type { AgentOption } from "@/lib/contracts"
 
 interface NewRoomDialogProps {
@@ -20,6 +22,16 @@ interface NewRoomDialogProps {
   onCreate: (topic: string, owner: string, participants: string[]) => Promise<boolean>
   open?: boolean
   onOpenChange?: (open: boolean) => void
+}
+
+function agentOptionText(agent: AgentOption, includeTemporary: boolean): string {
+  const parts = [
+    agent.nick && agent.nick !== agent.name ? `${agent.nick} · ${agent.name}` : agent.name,
+    agent.badge ? plainBadgeText(agent.badge) : "",
+    includeTemporary && agent.ephemeral ? "temporary" : "",
+    agent.available ? "" : "unavailable here",
+  ]
+  return parts.filter(Boolean).join(" · ")
 }
 
 /**
@@ -39,6 +51,8 @@ export function NewRoomDialog({ agents, creating, onCreate, open: controlledOpen
   const [owner, setOwner] = useState("")
   const [participants, setParticipants] = useState<string[]>([])
   const ready = topic.trim().length > 0 && owner.length > 0 && participants.length > 0
+  const selectedOwner = agents.find((agent) => agent.name === owner)
+  const participantCandidates = agents.filter((agent) => agent.name !== owner)
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -65,7 +79,21 @@ export function NewRoomDialog({ agents, creating, onCreate, open: controlledOpen
           <Plus className="size-3.5" /> New meeting
         </Button>
       </DialogTrigger>
-      <DialogContent className="sm:max-w-[440px]">
+      <DialogContent
+        className="max-h-[85dvh] overflow-y-auto sm:max-w-[440px]"
+        onEscapeKeyDown={(event) => {
+          const card = document.getElementById("agent-card")
+          if (card && !card.hidden) {
+            event.preventDefault()
+          }
+        }}
+        onInteractOutside={(event) => {
+          const card = document.getElementById("agent-card")
+          if (card && !card.hidden && event.target instanceof Node && card.contains(event.target)) {
+            event.preventDefault()
+          }
+        }}
+      >
         <form onSubmit={submit}>
           <DialogHeader>
             <DialogTitle>New meeting</DialogTitle>
@@ -105,10 +133,22 @@ export function NewRoomDialog({ agents, creating, onCreate, open: controlledOpen
                 <option value="">Choose a registered agent…</option>
                 {agents.map((agent) => (
                   <option key={agent.name} value={agent.name}>
-                    {agent.nick ? `${agent.nick} · ` : ""}{agent.name}{agent.available ? "" : " · unavailable here"}
+                    {agentOptionText(agent, false)}
                   </option>
                 ))}
               </select>
+              {selectedOwner?.badge && (
+                <div
+                  className="flex flex-wrap items-center gap-2 text-[12px]"
+                  data-key={`new-room-owner:${selectedOwner.name}`}
+                  data-testid="new-room-owner-badge"
+                >
+                  <span className="font-medium">
+                    {badgeAgentName(selectedOwner.badge, selectedOwner.nick || selectedOwner.name)}
+                  </span>
+                  <AgentBadge badge={selectedOwner.badge} rowKey={`new-room-owner:${selectedOwner.name}`} />
+                </div>
+              )}
               <p className="text-[11px] text-muted-foreground">
                 Required. Meet never chooses a facilitator for you.
               </p>
@@ -124,12 +164,45 @@ export function NewRoomDialog({ agents, creating, onCreate, open: controlledOpen
                 onChange={(event) => setParticipants(Array.from(event.currentTarget.selectedOptions, (option) => option.value))}
                 value={participants}
               >
-                {agents.filter((agent) => agent.name !== owner).map((agent) => (
+                {participantCandidates.map((agent) => (
                   <option key={agent.name} value={agent.name}>
-                    {agent.nick ? `${agent.nick} · ` : ""}{agent.name}{agent.band ? ` · L${agent.band}` : ""}{agent.ephemeral ? " · temporary" : ""}{agent.available ? "" : " · unavailable here"}
+                    {agentOptionText(agent, true)}
                   </option>
                 ))}
               </select>
+              {participantCandidates.some((agent) => agent.badge) && (
+                <div
+                  className="max-h-36 space-y-1.5 overflow-y-auto rounded-md border border-border/70 p-2"
+                  data-testid="new-room-agent-badges"
+                >
+                  {participantCandidates.map((agent) =>
+                    agent.badge ? (
+                      <div
+                        className="flex flex-wrap items-center justify-between gap-2 text-[12px]"
+                        data-agent={agent.name}
+                        data-key={`new-room-agent:${agent.name}`}
+                        key={agent.name}
+                      >
+                        <span className="min-w-0 truncate">
+                          <span className="font-medium">
+                            {agent.badge.name || agent.nick || agent.name}
+                          </span>
+                          {agent.badge.about && (
+                            <span className="text-muted-foreground"> · {agent.badge.about}</span>
+                          )}
+                          {agent.ephemeral && (
+                            <span className="text-muted-foreground"> · temporary</span>
+                          )}
+                          {!agent.available && (
+                            <span className="text-muted-foreground"> · unavailable here</span>
+                          )}
+                        </span>
+                        <AgentBadge badge={agent.badge} rowKey={`new-room-agent:${agent.name}`} />
+                      </div>
+                    ) : null,
+                  )}
+                </div>
+              )}
               <p className="text-[11px] text-muted-foreground">
                 Choose registered agents. Use Ctrl/⌘ to select several.
               </p>

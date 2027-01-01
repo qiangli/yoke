@@ -6,15 +6,18 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/capability"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/secrets"
 	"github.com/qiangli/yoke/pkg/social"
+	"github.com/qiangli/yoke/pkg/team"
 )
 
 // operableFn is the host-routability gate, indirected so a test can seat agents
@@ -62,19 +65,55 @@ type Skip struct {
 // or launch arguments. Available is advisory: an unavailable registered agent
 // remains selectable because a remote host may be the eventual executor.
 type AgentOption struct {
-	Name      string `json:"name"`
-	Nick      string `json:"nick,omitempty"`
-	Binding   string `json:"binding,omitempty"`
-	Band      int    `json:"band,omitempty"`
-	Ephemeral bool   `json:"ephemeral,omitempty"`
-	Task      string `json:"task,omitempty"`
-	Available bool   `json:"available"`
-	Reason    string `json:"reason,omitempty"`
+	Name      string      `json:"name"`
+	Nick      string      `json:"nick,omitempty"`
+	Binding   string      `json:"binding,omitempty"`
+	Band      int         `json:"band,omitempty"`
+	Ephemeral bool        `json:"ephemeral,omitempty"`
+	Task      string      `json:"task,omitempty"`
+	Available bool        `json:"available"`
+	Reason    string      `json:"reason,omitempty"`
+	Badge     *team.Badge `json:"badge,omitempty"`
+}
+
+func meetAgentRoles(now time.Time) func(ids ...string) []string {
+	host := todayHostRoles(now)
+	chainKinds := map[string][]string{}
+	if lines, err := team.Reporting(); err == nil {
+		for _, l := range lines {
+			if l.Member == "" || l.Kind == "" || l.Kind == "owner" || l.Kind == "role" {
+				continue
+			}
+			key := strings.ToLower(strings.TrimSpace(l.Member))
+			if !slices.Contains(chainKinds[key], l.Kind) {
+				chainKinds[key] = append(chainKinds[key], l.Kind)
+			}
+		}
+	}
+	return func(ids ...string) []string {
+		var kinds []string
+		add := func(k string) {
+			if k != "" && !slices.Contains(kinds, k) {
+				kinds = append(kinds, k)
+			}
+		}
+		for _, k := range host(ids...) {
+			add(k)
+		}
+		for _, id := range ids {
+			for _, k := range chainKinds[strings.ToLower(strings.TrimSpace(id))] {
+				add(k)
+			}
+		}
+		return kinds
+	}
 }
 
 func registeredAgentOptions() ([]AgentOption, []error) {
 	cat := fleet.New()
 	agents, errs := cat.Agents()
+	labels := fleet.Labels()
+	roles := meetAgentRoles(time.Now())
 	out := make([]AgentOption, 0, len(agents))
 	for _, a := range agents {
 		option := AgentOption{
@@ -91,6 +130,7 @@ func registeredAgentOptions() ([]AgentOption, []error) {
 			}
 		}
 		option.Available, option.Reason = operableFn(capability.ResolveTool(tool))
+		option.Badge = team.NewBadge(labels(a.Name), roles(a.Name)...)
 		out = append(out, option)
 	}
 	return out, errs

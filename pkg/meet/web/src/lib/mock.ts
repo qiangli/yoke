@@ -8,9 +8,63 @@ import type {
 } from "./contracts"
 
 export const mockAgents: AgentOption[] = [
-  { name: "codex", nick: "Patch", binding: "codex:gpt5.6", band: 3, available: true },
-  { name: "claude", nick: "Sage", binding: "claude:opus", band: 4, available: true },
-  { name: "agy", nick: "Atlas", binding: "agy:opus", band: 3, available: false, reason: "tool unavailable" },
+  {
+    name: "codex",
+    nick: "Patch",
+    binding: "codex:gpt5.6",
+    band: 3,
+    available: true,
+    badge: {
+      name: "Patch",
+      about: "Codex · GPT-5.6",
+      role: "worker",
+      role_word: "Worker",
+      level: 3,
+      level_text: "L3",
+      how: "estimate",
+      level_word: "Builds",
+      expect: "Good with a clear task.",
+      care: "After two failures, a higher level takes over. The level is an estimate. Not measured yet.",
+      record: "Accepted the first time: not known yet.",
+    },
+  },
+  {
+    name: "claude",
+    nick: "Sage",
+    binding: "claude:opus",
+    band: 4,
+    available: true,
+    badge: {
+      name: "Sage",
+      about: "Claude Code · Opus",
+      role: "manager",
+      role_word: "Sprint manager",
+      level: 4,
+      level_text: "L4",
+      how: "measured",
+      level_word: "Leads and reviews",
+      expect: "Can run a sprint and judge the work of others.",
+      care: "The level is measured.",
+      record: "Accepted the first time: not known yet.",
+    },
+  },
+  {
+    name: "agy",
+    nick: "Atlas",
+    binding: "agy:opus",
+    band: 3,
+    available: false,
+    reason: "tool unavailable",
+    badge: {
+      name: "Atlas",
+      about: "Antigravity · Opus",
+      level: 0,
+      level_text: "–",
+      level_word: "Level not known",
+      care: "Nobody has rated this agent yet. That does not mean it is weak.",
+      record: "Accepted the first time: not known yet.",
+    },
+  },
 ]
 
 export async function mockListAgents(): Promise<AgentOption[]> {

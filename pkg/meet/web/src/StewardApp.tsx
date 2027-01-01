@@ -6,6 +6,7 @@ import { StewardDashboard } from "@/components/steward-dashboard"
 import { StewardPanel } from "@/components/steward-panel"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useMeetRoom } from "@/hooks/use-meet-room"
+import type { BoardRow } from "@/lib/board"
 
 /**
  * The Steward app: the person's assistant on this machine.
@@ -20,7 +21,7 @@ import { useMeetRoom } from "@/hooks/use-meet-room"
 export function StewardApp() {
   const meet = useMeetRoom()
   const [session, setSession] = useState("")
-  const [seat, setSeat] = useState<Record<string, string>>()
+  const [seat, setSeat] = useState<BoardRow>()
   const [unread, setUnread] = useState<number>()
   const [steering, setSteering] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)

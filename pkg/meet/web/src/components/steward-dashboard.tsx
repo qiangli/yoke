@@ -1,34 +1,10 @@
 import { createElement, useEffect, useState } from "react"
 
-type Row = Record<string, string>
-type Feed = {
-  subscribe(callback: (board: unknown) => void): () => void
-  rows(board: unknown, panel: string): Row[]
-}
+import { AgentBadge } from "@/components/agent-badge"
+import { badgeAgentName, loadStewardWidgets, type BoardRow } from "@/lib/board"
 
-declare global { interface Window { bashyBoard: Feed } }
-
-// Share the exact assets served on the sprint board, including its local xterm.
-let loading: Promise<Feed> | undefined
-async function widgets() {
-  const css = document.createElement("link")
-  css.rel = "stylesheet"
-  css.href = "vendor/xterm.css"
-  document.head.append(css)
-  await Promise.all(["vendor/xterm", "vendor/xterm-addon-fit", "dashboard", "stats", "sprint", "agents", "trip"].map(
-    name => new Promise<void>((resolve, reject) => {
-      const script = document.createElement("script")
-      script.src = name + ".js"
-      script.onload = () => resolve()
-      script.onerror = reject
-      document.head.append(script)
-    }),
-  ))
-  return window.bashyBoard
-}
-
-export function StewardDashboard({ onSeat }: { onSeat: (seat?: Row) => void }) {
-  const [gear, setGear] = useState<Row>()
+export function StewardDashboard({ onSeat }: { onSeat: (seat?: BoardRow) => void }) {
+  const [gear, setGear] = useState<BoardRow>()
   const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
@@ -37,8 +13,7 @@ export function StewardDashboard({ onSeat }: { onSeat: (seat?: Row) => void }) {
     let unsubscribe: (() => void) | undefined
     const unavailable = () => setError("Dashboard unavailable · bashy meet serve")
     document.addEventListener("bashy-board-unavailable", unavailable)
-    loading ??= widgets()
-    loading.then(feed => {
+    loadStewardWidgets().then(feed => {
       if (!active) return
       setReady(true)
       unsubscribe = feed.subscribe(board => {
@@ -55,6 +30,13 @@ export function StewardDashboard({ onSeat }: { onSeat: (seat?: Row) => void }) {
     }
   }, [onSeat])
   const auto = gear?.shape_auto === "true"
+  const fallbackLabel = [
+    gear?.holder,
+    gear?.agent !== gear?.holder && gear?.agent,
+    gear?.tool,
+    gear?.model,
+  ].filter(Boolean).join(" · ")
+  const gearLabel = badgeAgentName(gear?.badge, fallbackLabel)
   const change = async () => {
     setBusy(true)
     try {
@@ -73,8 +55,13 @@ export function StewardDashboard({ onSeat }: { onSeat: (seat?: Row) => void }) {
   }
   return (
     <section aria-label="Steward dashboard" className="mx-auto grid max-w-6xl gap-4 px-3 py-3 text-sm sm:px-5">
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        {gear && <strong>{[gear.holder, gear.agent, gear.tool, gear.model, Number(gear.band) > 0 && "L" + gear.band].filter(Boolean).join(" · ")}</strong>}
+      <div className="flex flex-wrap items-center gap-2 text-xs" data-testid="steward-gear-line">
+        {(gearLabel || gear?.badge) && (
+          <span className="inline-flex flex-wrap items-center gap-2" data-key="steward-gear">
+            {gearLabel && <strong>{gearLabel}</strong>}
+            <AgentBadge badge={gear?.badge} rowKey="steward-gear" />
+          </span>
+        )}
         <code className="text-muted-foreground">bashy steward start | stop | release</code>
         <button className="ml-auto rounded-md border bg-card px-3 py-2 disabled:opacity-50" disabled={busy || !gear?.shape_auto}
           role="switch" aria-checked={auto} onClick={change}>

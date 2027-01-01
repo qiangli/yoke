@@ -9,6 +9,22 @@ export const memberSchema = z.union([
   }),
 ])
 
+export const agentBadgeSchema = z.object({
+  name: z.string().optional(),
+  about: z.string().optional(),
+  role: z.string().optional(),
+  role_word: z.string().optional(),
+  roles: z.array(z.string()).optional(),
+  level: z.number(),
+  level_text: z.string(),
+  how: z.string().optional(),
+  level_word: z.string(),
+  expect: z.string().optional(),
+  care: z.string(),
+  record: z.string(),
+  note: z.string().optional(),
+})
+
 export const agentOptionSchema = z.object({
   name: z.string(),
   nick: z.string().optional(),
@@ -18,6 +34,7 @@ export const agentOptionSchema = z.object({
   task: z.string().optional(),
   available: z.boolean(),
   reason: z.string().optional(),
+  badge: agentBadgeSchema.optional(),
 })
 
 export const roomSummarySchema = z.object({
@@ -263,6 +280,7 @@ export const observeFrameSchema = z.discriminatedUnion("kind", [
 
 export type RecallResult = z.infer<typeof recallSchema>
 export type Member = z.infer<typeof memberSchema>
+export type AgentBadgeData = z.infer<typeof agentBadgeSchema>
 export type AgentOption = z.infer<typeof agentOptionSchema>
 export type RoomSummary = z.infer<typeof roomSummarySchema>
 export type MeetEvent = z.infer<typeof eventSchema>
@@ -307,6 +325,7 @@ export const stewardStatusSchema = z.object({
     fix: z.string().optional(),
   }).optional(),
   agent: z.string().optional(),
+  badge: agentBadgeSchema.optional(),
   epoch: z.number().optional(),
   heartbeat: z.string().optional(),
   busy: z.string().optional(),
@@ -318,6 +337,7 @@ export const stewardStatusSchema = z.object({
       model: z.string().optional(),
       band: z.number().optional(),
       current: z.boolean().optional(),
+      badge: agentBadgeSchema.optional(),
     }),
   ),
 })

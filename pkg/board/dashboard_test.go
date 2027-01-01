@@ -3,6 +3,8 @@ package board
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/fleet/fleettest"
 	"github.com/qiangli/yoke/pkg/steward"
 	"os"
 	"path/filepath"
@@ -52,5 +54,38 @@ func TestDashboardStewardAndQuota(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "journal.jsonl")); !os.IsNotExist(err) {
 		t.Fatal("dashboard created journal")
+	}
+}
+
+func TestDashboardStewardBadge(t *testing.T) {
+	fleettest.Ring(t)
+	cat := fleet.New()
+	if err := cat.SaveTool(fleet.Tool{Name: "codex-t", Display: "Codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.SaveModel(fleet.Model{Name: "astra-raw", Display: "Astra", Provider: "openai", Band: 4, BandSource: fleet.BandMeasured}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.SaveAgent(fleet.Agent{Name: "reed", Nick: "Reed", Tool: "codex-t", Model: "astra-raw", Band: 4, BandSource: fleet.BandMeasured}); err != nil {
+		t.Fatal(err)
+	}
+
+	b := &Board{dashboard: dashboardInputs{
+		seat: []string{"reed", "3", "true", "true", "reed", "codex-t", "astra-raw", "4", "false", "null", "[]"},
+	}}
+	v := stewardPanel().Build(b)
+	if len(v.Badges) != 1 || v.Badges[0] == nil {
+		t.Fatalf("badges = %+v", v.Badges)
+	}
+	got := v.Badges[0]
+	if got.Role != "steward" || got.Level != 4 || got.How != "measured" || got.About != "Codex · Astra" || got.Record != "Accepted the first time: not known yet." {
+		t.Fatalf("steward badge = %+v", got)
+	}
+
+	empty := &Board{dashboard: dashboardInputs{
+		seat: []string{"", "0", "false", "false", "", "", "", "0", "false", "null", "[]"},
+	}}
+	if ev := stewardPanel().Build(empty); len(ev.Badges) != 0 {
+		t.Fatalf("empty steward seat must have no badge, got %+v", ev.Badges)
 	}
 }

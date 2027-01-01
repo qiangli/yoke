@@ -14,17 +14,20 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/steward"
+	"github.com/qiangli/yoke/pkg/team"
 )
 
 // StewardAgentOption is one agent the steward can run on, as the Steward
 // window lists it.
 type StewardAgentOption struct {
-	Name    string `json:"name"`
-	Tool    string `json:"tool,omitempty"`
-	Model   string `json:"model,omitempty"`
-	Band    int    `json:"band,omitempty"`
-	Current bool   `json:"current,omitempty"`
+	Name    string      `json:"name"`
+	Tool    string      `json:"tool,omitempty"`
+	Model   string      `json:"model,omitempty"`
+	Band    int         `json:"band,omitempty"`
+	Current bool        `json:"current,omitempty"`
+	Badge   *team.Badge `json:"badge,omitempty"`
 }
 
 // StewardStartOutcome is the result of the host's last start attempt.
@@ -42,10 +45,11 @@ type StewardStatus struct {
 	// Seat is the seat's state: live, vacant, lapsed, or what the host reports.
 	Seat string `json:"seat"`
 	// Running is true while a supervisor is running an agent on the seat.
-	Running   bool   `json:"running"`
-	Agent     string `json:"agent,omitempty"`
-	Epoch     uint64 `json:"epoch,omitempty"`
-	Heartbeat string `json:"heartbeat,omitempty"`
+	Running   bool        `json:"running"`
+	Agent     string      `json:"agent,omitempty"`
+	Badge     *team.Badge `json:"badge,omitempty"`
+	Epoch     uint64      `json:"epoch,omitempty"`
+	Heartbeat string      `json:"heartbeat,omitempty"`
 	// StoppedByUser is true after the person stopped the steward on purpose.
 	// The app does not auto-start it then; only the person's Start does.
 	StoppedByUser bool                 `json:"stopped_by_user,omitempty"`
@@ -190,9 +194,70 @@ func handleStewardStatus(w http.ResponseWriter, r *http.Request) {
 	if st.Agents == nil {
 		st.Agents = []StewardAgentOption{}
 	}
+	populateStewardBadges(&st)
 	st.Authority = nil
 	st.Bindings = nil
 	writeJSON(w, http.StatusOK, st)
+}
+
+func populateStewardBadges(st *StewardStatus) {
+	cat := fleet.New()
+	labels := fleet.Labels()
+	roles := meetAgentRoles(time.Now())
+	labelFor := func(name, tool, model string, band int) fleet.AgentLabel {
+		if a, ok := cat.Agent(name); ok {
+			l := labels(a.Name)
+			if model != "" && a.Model != "" && model != a.Model {
+				// A-185: its level is the member's only while it runs the member's own model.
+				other := fleet.AgentLabel{Nick: l.Nick, Tool: l.Tool, Level: band}
+				if m, ok := cat.Model(model); ok {
+					other.Model = m.Display
+					if band == 0 || band == m.Band {
+						other.Level, other.Source = m.Band, m.BandSource
+					}
+				}
+				return other
+			}
+			return l
+		}
+		l := fleet.AgentLabel{Nick: name, Level: band}
+		if t, ok := cat.Tool(tool); ok && t.Display != "" {
+			l.Tool = t.Display
+		}
+		if m, ok := cat.Model(model); ok {
+			l.Model = m.Display
+			if band == 0 || band == m.Band {
+				l.Level, l.Source = m.Band, m.BandSource
+			}
+		}
+		return l
+	}
+	for i := range st.Agents {
+		a := &st.Agents[i]
+		if a.Badge != nil || a.Name == "" {
+			continue
+		}
+		kinds := roles(a.Name)
+		if (st.Running || a.Current) && a.Name == st.Agent && !slices.Contains(kinds, "steward") {
+			kinds = append(kinds, "steward")
+		}
+		a.Badge = team.NewBadge(labelFor(a.Name, a.Tool, a.Model, a.Band), kinds...)
+	}
+	if st.Badge == nil && st.Running && st.Agent != "" {
+		var tool, model string
+		var band int
+		for _, a := range st.Agents {
+			if a.Name == st.Agent {
+				tool, model, band = a.Tool, a.Model, a.Band
+				break
+			}
+		}
+		kinds := roles(st.Agent)
+		if !slices.Contains(kinds, "steward") {
+			kinds = append(kinds, "steward")
+		}
+		st.Badge = team.NewBadge(labelFor(st.Agent, tool, model, band), kinds...)
+	}
 }
 
 // stewardReplyRoom is the owner's private steward chat, created if needed, so
