@@ -30,7 +30,12 @@ func TestChatSendWithPairedContactBook(t *testing.T) {
 	t.Setenv("BASHY_CLOUDBOX_URL", "")
 	t.Setenv("BASHY_FLEET_TOKEN", "")
 	t.Setenv("BASHY_API_KEY", "")
-	t.Setenv("BASHY_AGENT", "")
+	// The sender is the owner: no agent signal at all, also when the test
+	// itself is started from inside an agent session.
+	for _, key := range append(fleet.MarkerEnvs(),
+		"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", "BASHY_PRINCIPAL", "BASHY_INSTANCE", "BASHY_INSTANCE_UUID") {
+		t.Setenv(key, "")
+	}
 
 	f := cloudboxfake.New(t)
 	const sender = "sender@example.invalid"
