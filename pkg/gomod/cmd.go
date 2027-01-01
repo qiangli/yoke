@@ -7,14 +7,24 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
 
+	"github.com/qiangli/bash/pathconv"
 	"github.com/qiangli/coreutils/pkg/weavecli"
 	"github.com/qiangli/yoke/pkg/artifact"
 )
+
+// onWindows is a variable so that tests can read arguments as Windows does.
+var onWindows = runtime.GOOS == "windows"
+
+// hostPath is a path argument as the host opens it. The shell on Windows
+// spells it /c/Users/..., which Go cannot open. Only the command converts:
+// the library functions take host paths.
+func hostPath(p string) string { return pathconv.ToOSMode("", p, onWindows) }
 
 // NewModCmd is `mod`: the Bash# module contract verbs. Every verb composes
 // the go command or reads go.work/go.mod; none reimplements module logic.
@@ -58,7 +68,7 @@ Exit codes: 3 a pin is stale, 5 a pin cannot be compared.`,
 	}
 	argDir := func(args []string) string {
 		if len(args) > 0 {
-			return args[0]
+			return hostPath(args[0])
 		}
 		return "."
 	}
@@ -175,7 +185,7 @@ Exit codes: 3 a pin is stale, 5 a pin cannot be compared.`,
 		RunE: func(c *cobra.Command, args []string) error {
 			path := "go.mod"
 			if len(args) > 0 {
-				path = args[0]
+				path = hostPath(args[0])
 			}
 			var data []byte
 			var err error
@@ -248,6 +258,8 @@ artifacts are recorded in the CAS catalog. Publishing identical content again is
 a no-op; different content under an existing version is refused (exit 3).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			args[0], proxyDir = hostPath(args[0]), hostPath(proxyDir)
+			pubArtifactRoot, pubLoomDir = hostPath(pubArtifactRoot), hostPath(pubLoomDir)
 			if pubCatalog || strings.TrimSpace(pubArtifactRoot) != "" {
 				pub, err := PublishArtifact(c.Context(), PublishOptions{
 					Dir:          args[0],
@@ -295,6 +307,7 @@ a no-op; different content under an existing version is refused (exit 3).`,
 		Short: "List the modules in the local proxy and their versions",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
+			proxyDir, statusArtifactRoot = hostPath(proxyDir), hostPath(statusArtifactRoot)
 			if statusCatalog || strings.TrimSpace(statusArtifactRoot) != "" {
 				artRoot := strings.TrimSpace(statusArtifactRoot)
 				if artRoot == "" {
@@ -361,8 +374,8 @@ a no-op; different content under an existing version is refused (exit 3).`,
 			srv, err := StartProxyServer(sigCtx, ProxyServerOptions{
 				Addr:          serveAddr,
 				AllowMeshBind: serveAllowMesh,
-				ArtifactRoot:  serveArtifactRoot,
-				LoomRepoDir:   serveLoomDir,
+				ArtifactRoot:  hostPath(serveArtifactRoot),
+				LoomRepoDir:   hostPath(serveLoomDir),
 				Sealed:        serveSealed,
 			})
 			if err != nil {
