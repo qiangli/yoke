@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/assetring"
@@ -238,6 +239,10 @@ func agentResolution(r agentRow) string {
 }
 
 func checkNewAgentRetirement(cmd *cobra.Command, cat *Catalog, a Agent) error {
+	// The one name of every session started without a name is nobody's own.
+	if IsUnnamedAgent(a.Name) || IsUnnamedAgent(a.Nick) || slices.ContainsFunc(a.Aliases, IsUnnamedAgent) {
+		return UnnamedAgentRefusal("agent add")
+	}
 	allow, _ := cmd.Flags().GetBool("allow-retired")
 	if allow {
 		return nil
