@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
@@ -80,10 +81,10 @@ func collectTypedSteers(events []room.Event, c room.Card) []typedSteerDelivery {
 			continue
 		}
 		sender := strings.TrimSpace(e.Actor)
-		ms := bus.MessageSender{Name: sender}
-		line := ms.SteerLine(e.Body)
-		if sender == "" {
-			line = e.Body
+		line := e.Body
+		if sender != "" {
+			ms := bus.MessageSender{Name: sender}
+			line = ms.SteerLine(e.Body)
 		}
 		out = append(out, typedSteerDelivery{
 			ID:     fmt.Sprintf("steer:%d:%s", e.Seq, e.TS),
@@ -92,6 +93,34 @@ func collectTypedSteers(events []room.Event, c room.Card) []typedSteerDelivery {
 			Body:   e.Body,
 			Line:   line,
 		})
+	}
+	return out
+}
+
+func openSteersSince(steers []typedSteerDelivery, lastTurnEnd time.Time) []typedSteerDelivery {
+	if lastTurnEnd.IsZero() {
+		return steers
+	}
+	var out []typedSteerDelivery
+	for _, d := range steers {
+		if d.At.After(lastTurnEnd) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func steerCandidates(steers []typedSteerDelivery) []string {
+	var out []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	for _, d := range steers {
+		add(d.Line)
+		add(d.Body)
 	}
 	return out
 }
@@ -202,6 +231,46 @@ func freeNoticeRecipient(m team.Member, bossCtx team.BossContext) string {
 	return ""
 }
 
+func clearStall(hs *teamrun.HealSessionState) {
+	hs.StallMsgID = ""
+	hs.StallMsgAt = time.Time{}
+	hs.Sender = ""
+	hs.EnterAt = time.Time{}
+	hs.EscalatedAt = time.Time{}
+}
+
+func stuckAlertRecipients(c room.Card, m team.Member, memberName string, openSteers []typedSteerDelivery, bossCtx team.BossContext) []string {
+	var out []string
+	isSelf := func(target string) bool {
+		t := strings.TrimSpace(target)
+		return t == "" || strings.EqualFold(t, "owner") || strings.EqualFold(t, c.ID) || strings.EqualFold(t, memberName) || (c.Nick != "" && strings.EqualFold(t, c.Nick))
+	}
+	add := func(target string) {
+		target = strings.TrimSpace(target)
+		if isSelf(target) {
+			return
+		}
+		for _, existing := range out {
+			if strings.EqualFold(existing, target) {
+				return
+			}
+		}
+		out = append(out, target)
+	}
+	for _, d := range openSteers {
+		add(d.Sender)
+	}
+	boss := team.BossOf(m, bossCtx)
+	if boss.IsAgent() {
+		if strings.TrimSpace(boss.Member) != "" {
+			add(boss.Member)
+		} else {
+			add(boss.Role)
+		}
+	}
+	return out
+}
+
 // HealSweep runs one pass of session auto-heal and free-agent detection at now.
 func HealSweep(ctx context.Context, now time.Time) error {
 	if now.IsZero() {
@@ -217,7 +286,7 @@ func HealSweep(ctx context.Context, now time.Time) error {
 	if err != nil || st.State != teamrun.Running {
 		return err
 	}
-	_, _, freeAfter := healThresholds()
+	stuckAfter, escalateAfter, freeAfter := healThresholds()
 
 	rawCards, err := room.PeekMembers()
 	if err != nil {
@@ -244,10 +313,10 @@ func HealSweep(ctx context.Context, now time.Time) error {
 	}
 	events, _ := room.Timeline(0)
 
-	type freeNotice struct {
+	type healNotice struct {
 		key, to, body string
 	}
-	var notices []freeNotice
+	var notices []healNotice
 
 	err = teamrun.UpdateHealSessions(func(states map[string]teamrun.HealSessionState) ([]teamrun.HealStep, error) {
 		liveKeys := map[string]bool{}
@@ -290,13 +359,10 @@ func HealSweep(ctx context.Context, now time.Time) error {
 			hs.HolderStart = c.HolderStart
 
 			steers := collectTypedSteers(events, c)
-			var lastSteerAt time.Time
-			if len(steers) > 0 {
-				lastSteerAt = steers[len(steers)-1].At
-			}
-			obs := chat.InspectTurnSignals(c, lastSteerAt)
-			if !obs.Known {
+			baseObs := chat.InspectTurnSignals(c, time.Time{})
+			if !baseObs.Known {
 				hs.FreeSince = time.Time{}
+				clearStall(&hs)
 				if !hs.Unknown {
 					hs.Unknown = true
 					record(&hs, teamrun.HealStep{
@@ -305,30 +371,134 @@ func HealSweep(ctx context.Context, now time.Time) error {
 						Member:     memberName,
 						Action:     "unknown",
 						Reason:     "tool gives no real turn signal",
-						ScreenHash: obs.ScreenHash,
+						ScreenHash: baseObs.ScreenHash,
 					})
 				}
 				states[key] = hs
 				continue
 			}
-			hs.Unknown = false
 
-			if !obs.LastTurnEnd.IsZero() && !obs.LastTurnEnd.Equal(hs.LastTurnEnded) {
-				if !hs.LastTurnEnded.IsZero() && obs.LastTurnEnd.After(hs.LastTurnEnded) {
+			if !baseObs.LastTurnEnd.IsZero() && !baseObs.LastTurnEnd.Equal(hs.LastTurnEnded) {
+				if !hs.LastTurnEnded.IsZero() && baseObs.LastTurnEnd.After(hs.LastTurnEnded) {
 					hs.FreeToldAt = time.Time{}
+					clearStall(&hs)
 				}
-				hs.LastTurnEnded = obs.LastTurnEnd
+				hs.LastTurnEnded = baseObs.LastTurnEnd
 			}
-			if obs.Working {
+
+			openSteers := openSteersSince(steers, baseObs.LastTurnEnd)
+			var checkAt time.Time
+			if !hs.StallMsgAt.IsZero() {
+				checkAt = hs.StallMsgAt
+			} else if len(openSteers) > 0 {
+				checkAt = openSteers[0].At
+			}
+			obs := chat.InspectTurnSignals(c, checkAt)
+
+			if obs.Working || (!checkAt.IsZero() && obs.StartedAfter) {
+				hs.Unknown = false
 				hs.FreeSince = time.Time{}
 				hs.FreeToldAt = time.Time{}
+				clearStall(&hs)
 				states[key] = hs
 				continue
 			}
 
+			// Case B: a question or dialog waits on screen for the person — do nothing.
+			// Note: an unrecognized looksLikeQuestionForm menu with an overdue steer is
+			// handled below in A so it records "unknown" without pressing Enter.
+			if len(openSteers) == 0 && obs.Waiting {
+				hs.Unknown = false
+				hs.FreeSince = time.Time{}
+				states[key] = hs
+				continue
+			}
+
+			// Case A: typed EventSteer deliveries older than stuckAfter with no turn started.
+			if len(openSteers) > 0 {
+				hs.FreeSince = time.Time{}
+				if !chat.AutoEnterAllowed(c) {
+					clearStall(&hs)
+					states[key] = hs
+					continue
+				}
+				first := openSteers[0]
+				if hs.StallMsgID == "" {
+					hs.StallMsgID = first.ID
+					hs.StallMsgAt = first.At
+					hs.Sender = first.Sender
+				}
+				// Recognized ParseWait / VisibleDialogGate question for the person -> Case B, do nothing.
+				if obs.Waiting && !hs.EnterAt.IsZero() {
+					states[key] = hs
+					continue
+				}
+				if !hs.StallMsgAt.IsZero() && now.Sub(hs.StallMsgAt) > stuckAfter {
+					if hs.EnterAt.IsZero() {
+						// Recognized wait/gate for the person (Case B): leave untouched, not unknown.
+						if isRecognizedPersonWait(c) {
+							hs.Unknown = false
+							states[key] = hs
+							continue
+						}
+						hash, sent, unknownWhy, _ := chat.SteerVerifiedEnterSystem(c, steerCandidates(openSteers))
+						if sent {
+							hs.Unknown = false
+							hs.EnterAt = now
+							record(&hs, teamrun.HealStep{
+								At:         now,
+								Session:    c.ID,
+								Member:     memberName,
+								Action:     "enter",
+								Reason:     fmt.Sprintf("open delivery %s older than %s with unsent text in composer", hs.StallMsgID, stuckAfter),
+								MsgID:      hs.StallMsgID,
+								ScreenHash: hash,
+							})
+						} else if unknownWhy != "" {
+							hs.Unknown = true
+							if hs.LastStep == nil || hs.LastStep.Action != "unknown" || hs.LastStep.MsgID != hs.StallMsgID || hs.LastStep.Reason != unknownWhy {
+								record(&hs, teamrun.HealStep{
+									At:         now,
+									Session:    c.ID,
+									Member:     memberName,
+									Action:     "unknown",
+									Reason:     unknownWhy,
+									MsgID:      hs.StallMsgID,
+									ScreenHash: hash,
+								})
+							}
+						}
+					} else if hs.EscalatedAt.IsZero() && now.Sub(hs.EnterAt) >= escalateAfter {
+						hs.EscalatedAt = now
+						who := memberWaitName(m, c)
+						for _, to := range stuckAlertRecipients(c, m, memberName, openSteers, bossCtx) {
+							notices = append(notices, healNotice{
+								key:  fmt.Sprintf("heal-stuck:%s:%s:%s:%s", c.ID, c.HolderStart, hs.StallMsgID, strings.ToLower(to)),
+								to:   to,
+								body: fmt.Sprintf("%s (%s) has not started a turn %s after Enter for an open message; check Needs you to restart when ready.", who, c.ID, escalateAfter),
+							})
+						}
+						record(&hs, teamrun.HealStep{
+							At:         now,
+							Session:    c.ID,
+							Member:     memberName,
+							Action:     "escalate",
+							Reason:     fmt.Sprintf("no turn %s after Enter for %s; notified sender/manager and Needs you", escalateAfter, hs.StallMsgID),
+							MsgID:      hs.StallMsgID,
+							ScreenHash: obs.ScreenHash,
+						})
+					}
+				}
+				states[key] = hs
+				continue
+			}
+
+			hs.Unknown = false
+			clearStall(&hs)
+
+			// Case C: last turn ended > freeAfter ago, no open message (steer or board), no task.
 			isSteward := c.Mode == "steward" || slices.Contains(m.Seats, "steward") || (bossCtx.Steward != "" && strings.EqualFold(memberName, bossCtx.Steward))
-			hasOpenSteer := !obs.LastTurnEnd.IsZero() && !lastSteerAt.IsZero() && lastSteerAt.After(obs.LastTurnEnd)
-			hasOpenMsg := hasOpenSteer || (!obs.LastTurnEnd.IsZero() && hasOpenBoardMessage(c, memberName, isSteward, obs.LastTurnEnd))
+			hasOpenMsg := !obs.LastTurnEnd.IsZero() && hasOpenBoardMessage(c, memberName, isSteward, obs.LastTurnEnd)
 
 			if !obs.Waiting && !obs.LastTurnEnd.IsZero() && now.Sub(obs.LastTurnEnd) > freeAfter && !hasOpenMsg && !hasActiveDutyOrTask(c, m, bossCtx) {
 				hs.FreeSince = obs.LastTurnEnd
@@ -337,7 +507,7 @@ func HealSweep(ctx context.Context, now time.Time) error {
 					reason := fmt.Sprintf("free since %s (%s after last turn)", obs.LastTurnEnd.UTC().Format(time.RFC3339), now.Sub(obs.LastTurnEnd).Round(time.Minute))
 					if to != "" {
 						who := memberWaitName(m, c)
-						notices = append(notices, freeNotice{
+						notices = append(notices, healNotice{
 							key:  fmt.Sprintf("heal-free:%s:%s:%d", c.ID, c.HolderStart, obs.LastTurnEnd.UnixNano()),
 							to:   to,
 							body: fmt.Sprintf("%s (%s) is free since %s with no open message and no task.", who, c.ID, obs.LastTurnEnd.UTC().Format(time.RFC3339)),
@@ -374,4 +544,16 @@ func HealSweep(ctx context.Context, now time.Time) error {
 		_, _ = bus.PostMessageOnce(ctx, n.key, bus.Post{From: "bashy", To: n.to, Body: n.body})
 	}
 	return nil
+}
+
+func isRecognizedPersonWait(c room.Card) bool {
+	screen, _, ok := chat.ReadCardScreen(c)
+	if !ok {
+		return false
+	}
+	if agentpty.VisibleDialogGate(screen).Kind != agentpty.GateNone {
+		return true
+	}
+	_, waiting := agentpty.ParseWait(screen)
+	return waiting
 }

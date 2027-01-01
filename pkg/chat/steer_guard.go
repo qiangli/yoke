@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
+	"github.com/qiangli/yoke/pkg/teamrun"
 )
 
 // Steering follows the chain (chain-of-command contract). The check runs where
@@ -25,6 +27,12 @@ var (
 	// steerSystemSend is for the system's own senders, reached only through
 	// SteerSystem, SteerAsPerson and a session's own steer queue.
 	steerSystemSend = agentpty.SendSystemFrame
+)
+
+var (
+	healOpenedByPerson     = bus.OpenedByPerson
+	steerVerifyEnterDelay  = 300 * time.Millisecond
+	beforeVerifiedEnterKey func(room.Card)
 )
 
 func init() { agentpty.Guard = guardSocket }
@@ -153,4 +161,103 @@ func QueueAsPerson(c room.Card, from, text string) (SteerReceipt, error) {
 		return SteerReceipt{}, err
 	}
 	return steerCard(c, from, text, steerSystemSend, nil)
+}
+
+// AutoEnterAllowed reports whether automatic lost-Enter recovery is enabled for c.
+// Terminals attended directly by a person default to off unless explicitly enabled
+// for that session in team/settings.json.
+func AutoEnterAllowed(c room.Card) bool {
+	defaultOn := !(c.Mode == "interactive" && !strings.HasPrefix(c.ID, "pool-") && healOpenedByPerson(c))
+	on, _, err := teamrun.HealSessionEnabled(c.ID, team.CardMember(c), defaultOn)
+	return err == nil && on
+}
+
+// SteerVerifiedEnterSystem sends one conditional Enter only when ALL hold:
+//   - c is not turn-blocked;
+//   - no recognized gate, ParseWait prompt, or looksLikeQuestionForm menu is on screen;
+//   - the composer input line visibly holds one of the unsent deliveries bashy typed;
+//   - the screen hash is unchanged right before sending;
+//   - the PTY typing hold reports nobody is typing.
+//
+// When positive evidence is absent (unknown menu, empty or different composer,
+// unreadable screen, or typing/changed screen), sent is false, no key is sent,
+// and unknownReason explains why.
+func SteerVerifiedEnterSystem(c room.Card, deliveries []string) (screenHash string, sent bool, unknownReason string, err error) {
+	return steerVerifiedEnterWith(c, deliveries, steerSystemSend)
+}
+
+func steerVerifiedEnterWith(c room.Card, deliveries []string, send func(string, string) error) (screenHash string, sent bool, unknownReason string, err error) {
+	if err := checkTurn(c); err != nil {
+		return "", false, "", err
+	}
+	if strings.TrimSpace(c.CtlSock) == "" {
+		return "", false, "no control socket", nil
+	}
+	screen1, hash1, ok := ReadCardScreen(c)
+	if !ok {
+		return "", false, "screen unreadable or empty", nil
+	}
+	if v := visibleCardGate(c); v.Kind != agentpty.GateNone {
+		return hash1, false, "dialog gate visible on screen", nil
+	}
+	if agentpty.VisibleDialogGate(screen1).Kind != agentpty.GateNone {
+		return hash1, false, "dialog gate visible on screen", nil
+	}
+	if _, waiting := agentpty.ParseWait(screen1); waiting {
+		return hash1, false, "question waiting on screen", nil
+	}
+	if agentpty.LooksLikeQuestionForm(screen1) {
+		return hash1, false, "unrecognized menu or selection form on screen", nil
+	}
+	if _, holds := agentpty.ComposerHoldsUnsent(screen1, deliveries); !holds {
+		return hash1, false, "composer does not hold the unsent delivery", nil
+	}
+	if beforeVerifiedEnterKey != nil {
+		beforeVerifiedEnterKey(c)
+	}
+	screen2, hash2, ok2 := ReadCardScreen(c)
+	if !ok2 || hash2 != hash1 {
+		return hash2, false, "screen changed before Enter", nil
+	}
+	if agentpty.VisibleDialogGate(screen2).Kind != agentpty.GateNone || agentpty.LooksLikeQuestionForm(screen2) {
+		return hash2, false, "screen changed to a dialog or form before Enter", nil
+	}
+	if _, waiting := agentpty.ParseWait(screen2); waiting {
+		return hash2, false, "screen changed to a question before Enter", nil
+	}
+	if _, holds := agentpty.ComposerHoldsUnsent(screen2, deliveries); !holds {
+		return hash2, false, "composer changed before Enter", nil
+	}
+	if err := send(c.CtlSock, agentpty.VerifiedEnterFrame(hash1, deliveries...)); err != nil {
+		if errors.Is(err, agentpty.ErrHeldTyping) || errors.Is(err, agentpty.ErrEnterUnverified) {
+			return hash1, false, err.Error(), nil
+		}
+		return hash1, false, "", err
+	}
+	_ = room.Emit(room.Event{Type: room.EventSteer, Actor: "bashy", Target: c.ID, Body: "<Enter>"})
+	return hash1, true, "", nil
+}
+
+// verifySteerEnterAtSource checks shortly after chat steer typed a line whether
+// that exact line still sits unsent in the composer, and if so sends one verified Enter.
+func verifySteerEnterAtSource(c room.Card, typedLine string, send func(string, string) error) bool {
+	if strings.TrimSpace(typedLine) == "" || strings.TrimSpace(c.LogPath) == "" || !AutoEnterAllowed(c) {
+		return false
+	}
+	if steerVerifyEnterDelay > 0 {
+		time.Sleep(steerVerifyEnterDelay)
+	}
+	hash, sent, _, err := steerVerifiedEnterWith(c, []string{typedLine}, send)
+	if err == nil && sent {
+		_ = teamrun.RecordHealStep(teamrun.HealStep{
+			At:         time.Now().UTC(),
+			Session:    c.ID,
+			Member:     team.CardMember(c),
+			Action:     "enter",
+			Reason:     "unsent steer remained in composer after delivery",
+			ScreenHash: hash,
+		})
+		return true
+	}
+	return false
 }

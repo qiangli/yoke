@@ -631,6 +631,45 @@
       box.append(acts);
       return box;
     }
+    if (n.wait_kind === "stuck") {
+      if (n.restart_name) {
+        const restart = el("button", "btn", "Restart");
+        restart.type = "button";
+        restart.dataset.waitRestart = n.restart_name;
+        restart.addEventListener("click", async () => {
+          restart.disabled = true;
+          const r = await fetch(new URL("api/team/action", mount || base).href, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: n.restart_name, action: "restart" }),
+          }).catch((e) => ({ ok: false, json: async () => ({ error: String(e) }) }));
+          const body = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            const msg = el("span", "meta", body.error || "Could not restart right now.");
+            msg.setAttribute("role", "alert");
+            acts.append(msg);
+            restart.disabled = false;
+            return;
+          }
+          restart.textContent = "Restarting…";
+        });
+        acts.append(restart);
+      }
+      if (n.session_key) {
+        const open = el("button", "btn", "Open terminal");
+        open.type = "button";
+        open.dataset.waitOpen = n.session_key;
+        open.addEventListener("click", () => {
+          const dest = new URL("today/", mount || base);
+          try { sessionStorage.setItem("today.wait." + dest.pathname, n.session_key); } catch {}
+          location.assign(dest);
+        });
+        acts.append(open);
+      }
+      box.append(acts);
+      return box;
+    }
     const open = el("button", "btn", "Open terminal");
     open.type = "button";
     open.dataset.waitOpen = n.session_key || "";

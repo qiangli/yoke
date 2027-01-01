@@ -4,7 +4,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"regexp"
 	"strings"
 )
@@ -175,8 +177,12 @@ func VerifiedEnterFrame(screenKey string, expected ...string) string {
 	return "\x00E" + base64.StdEncoding.EncodeToString(b) + "\n"
 }
 
+func isVerifiedEnterFrame(line string) bool {
+	return strings.HasPrefix(line, "\x00E")
+}
+
 func parseVerifiedEnterFrame(line string) (verifiedEnterPayload, bool) {
-	if !strings.HasPrefix(line, "\x00E") {
+	if !isVerifiedEnterFrame(line) {
 		return verifiedEnterPayload{}, false
 	}
 	raw, err := base64.StdEncoding.DecodeString(line[2:])
@@ -211,21 +217,29 @@ func (g *DialogGuard) SendVerifiedEnter(pty io.Writer, p verifiedEnterPayload) e
 	if g.typing != nil && g.typing.unfinished() {
 		return ErrHeldTyping
 	}
-	if VisibleDialogGate(g.tail).Kind != GateNone || looksLikeQuestionForm(g.tail) {
-		return ErrEnterUnverified
+	screen := g.screenViewLocked()
+	if strings.TrimSpace(ScreenText(screen)) == "" {
+		return fmt.Errorf("%w: no screen observed", ErrEnterUnverified)
 	}
-	if _, waiting := ParseWait(g.tail); waiting {
-		return ErrEnterUnverified
+	if g.dialog || VisibleDialogGate(g.tail).Kind != GateNone || VisibleDialogGate(screen).Kind != GateNone ||
+		looksLikeQuestionForm(g.tail) || looksLikeQuestionForm(screen) {
+		return fmt.Errorf("%w: dialog or menu visible on screen", ErrEnterUnverified)
 	}
-	if p.ScreenKey != "" && g.tail != "" && WaitScreenKey(g.tail) != p.ScreenKey {
-		return ErrEnterUnverified
+	if _, waiting := ParseWait(screen); waiting {
+		return fmt.Errorf("%w: question waiting on screen", ErrEnterUnverified)
 	}
-	if g.tail != "" {
-		if _, ok := ComposerHoldsUnsent(g.tail, p.Expected); !ok {
-			return ErrEnterUnverified
-		}
-	} else {
-		return ErrEnterUnverified
+	got, has := ComposerInputText(screen)
+	if !has {
+		return fmt.Errorf("%w: composer state unknown", ErrEnterUnverified)
+	}
+	if got == "" {
+		return fmt.Errorf("%w: composer is empty", ErrEnterUnverified)
+	}
+	if _, ok := ComposerHoldsUnsent(screen, p.Expected); !ok {
+		return fmt.Errorf("%w: composer holds other text", ErrEnterUnverified)
+	}
+	if strings.TrimSpace(p.ScreenKey) == "" || WaitScreenKey(screen) != p.ScreenKey {
+		return fmt.Errorf("%w: screen key mismatch", ErrEnterUnverified)
 	}
 	dst := pty
 	if dst == nil {
@@ -238,4 +252,44 @@ func (g *DialogGuard) SendVerifiedEnter(pty io.Writer, p verifiedEnterPayload) e
 	g.done = true
 	_, err := dst.Write([]byte{'\r'})
 	return err
+}
+
+// ServeControlListener accepts control connections on ln and processes each
+// line through DialogGuard and its typing hold until ln closes.
+func (g *DialogGuard) ServeControlListener(ln net.Listener, pty io.Writer) {
+	srv := newControlServer(g.typing, pty, func(line string) error {
+		if isKeyboardFrame(line) {
+			return nil
+		}
+		return g.controlLineHeld(pty, line, g.typing)
+	})
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go srv.serveConn(c)
+	}
+}
+
+// ObserveScreen queues screen bytes into DialogGuard for control-frame tests.
+func (g *DialogGuard) ObserveScreen(chunk string) {
+	g.observe(chunk)
+}
+
+// FeedPersonKeys records simulated local keyboard bytes for typing-hold tests.
+func (g *DialogGuard) FeedPersonKeys(keys []byte) {
+	g.mu.Lock()
+	if g.typing == nil {
+		g.typing = newTypingState()
+	}
+	ts := g.typing
+	g.mu.Unlock()
+	ts.feed(keys)
+}
+
+// HandleControlFrame processes one control-socket line through DialogGuard and its typing hold.
+func (g *DialogGuard) HandleControlFrame(pty io.Writer, frame string) error {
+	line := strings.TrimSuffix(strings.TrimSuffix(frame, "\n"), "\r")
+	return g.controlLineHeld(pty, line, g.typing)
 }

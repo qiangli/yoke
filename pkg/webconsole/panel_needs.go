@@ -179,9 +179,10 @@ type needView struct {
 	AgeSeconds      int                  `json:"age_seconds"`
 	// A terminal wait (today_waits.go) rides this same view: WaitKind names
 	// its shape, SessionKey addresses its terminal. Empty for an ordinary request.
-	WaitKind   string `json:"wait_kind,omitempty"`
-	SessionKey string `json:"session_key,omitempty"`
-	WaitAgent  string `json:"wait_agent,omitempty"`
+	WaitKind    string `json:"wait_kind,omitempty"`
+	SessionKey  string `json:"session_key,omitempty"`
+	WaitAgent   string `json:"wait_agent,omitempty"`
+	RestartName string `json:"restart_name,omitempty"`
 	ask.NeedContext
 }
 

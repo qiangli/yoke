@@ -180,6 +180,11 @@ func startSteerRelay(c room.Card, replayedThrough int64, openingDelivered func()
 					break
 				}
 				_ = room.Emit(room.Event{Type: room.EventSteer, Actor: sender.Name, SenderLabel: sender.Label(), Target: c.ID, Body: post.Body})
+				sendFn := steerSystemSend
+				if dialogs != nil {
+					sendFn = func(_ string, frame string) error { return dialogs.SendHeld(frame) }
+				}
+				verifySteerEnterAtSource(c, line, sendFn)
 			}
 			if err == nil && (len(posts) == 0 || ready) {
 				gate.Commit(sum, ok, time.Now())

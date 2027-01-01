@@ -145,6 +145,9 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		_ = ptmx.Close()
 		return 127, "", fmt.Errorf("pty.Setsize: %w", err)
 	}
+	if opts.Dialogs != nil {
+		opts.Dialogs.setSize(rows, cols)
+	}
 	if opts.OnResize != nil {
 		opts.OnResize(rows, cols)
 	}
@@ -373,6 +376,9 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		if isKeyboardFrame(line) {
 			return nil // keyboard control needs a live socket (controlServer), never the file fallback
 		}
+		if isVerifiedEnterFrame(line) {
+			return fmt.Errorf("%w: verified Enter requires DialogGuard screen check", ErrEnterUnverified)
+		}
 		if isVerbatimFrame(line) {
 			return writePTYControlLine(ctl, line)
 		}
@@ -444,8 +450,12 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		for range winch {
 			if parentTTY {
 				_ = pty.InheritSize(os.Stdout, ptmx)
+				r, c := ptySize()
+				if opts.Dialogs != nil {
+					opts.Dialogs.setSize(r, c)
+				}
 				if opts.OnResize != nil {
-					opts.OnResize(ptySize())
+					opts.OnResize(r, c)
 				}
 			}
 		}

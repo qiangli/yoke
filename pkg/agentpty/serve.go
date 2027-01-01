@@ -28,6 +28,8 @@ func serveControlConn(c net.Conn, text func(string) error, keys func([]byte) err
 		line := sc.Text()
 		var err error
 		switch {
+		case isVerifiedEnterFrame(line):
+			_, _ = fmt.Fprintf(c, "REFUSED no terminal composer\n")
 		case isVerbatimFrame(line):
 			var p []byte
 			if p, err = base64.StdEncoding.DecodeString(line[2:]); err == nil {

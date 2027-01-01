@@ -1,6 +1,7 @@
 package agentpty
 
 import (
+	"bufio"
 	"encoding/base64"
 	"fmt"
 	"net"
@@ -454,15 +455,39 @@ func BrokerSay(ctlSock, payload string) error {
 // address caps at ~104 bytes, and a caller with a long path would otherwise lose
 // steering entirely rather than merely polling for it.
 func sendControlFrame(path, frame string) error {
+	verifiedEnter := isVerifiedEnterFrame(strings.TrimRight(frame, "\r\n"))
 	conn, err := net.DialTimeout("unix", path, 3*time.Second)
 	if err == nil {
 		defer conn.Close()
 		if _, err := conn.Write([]byte(frame)); err != nil {
 			return fmt.Errorf("control socket write: %w", err)
 		}
+		if verifiedEnter {
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			reply, rerr := bufio.NewReader(conn).ReadString('\n')
+			_ = conn.SetReadDeadline(time.Time{})
+			if rerr != nil {
+				return fmt.Errorf("%w: verified Enter unconfirmed on control socket: %v", ErrEnterUnverified, rerr)
+			}
+			reply = strings.TrimRight(reply, "\r\n")
+			if reply == "OK" {
+				return nil
+			}
+			reason := strings.TrimSpace(strings.TrimPrefix(reply, "REFUSED"))
+			if reason == "" {
+				reason = "refused on control socket"
+			}
+			if strings.Contains(reason, ErrHeldTyping.Error()) {
+				return fmt.Errorf("%w: %s", ErrHeldTyping, reason)
+			}
+			return fmt.Errorf("%w: %s", ErrEnterUnverified, reason)
+		}
 		return nil
 	}
 	if st, statErr := os.Stat(path); statErr == nil && st.Mode().IsRegular() {
+		if verifiedEnter {
+			return fmt.Errorf("%w: file control fallback cannot execute verified Enter", ErrEnterUnverified)
+		}
 		f, openErr := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
 		if openErr != nil {
 			return fmt.Errorf("control file open: %w", openErr)

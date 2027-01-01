@@ -3,15 +3,21 @@
 package webconsole
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/qiangli/yoke/pkg/fleet"
@@ -193,5 +199,275 @@ func TestHealFreeAndUnknown(t *testing.T) {
 	stepsAfter, _ := teamrun.ReadHealSteps()
 	if len(stepsAfter) != len(stepsBefore) {
 		t.Fatalf("heal off switch did not stop sweep: before=%d after=%d", len(stepsBefore), len(stepsAfter))
+	}
+}
+
+type fakeDialogSocket struct {
+	sockPath string
+	guard    *agentpty.DialogGuard
+	mu       sync.Mutex
+	ptyOut   bytes.Buffer
+}
+
+func (f *fakeDialogSocket) Write(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ptyOut.Write(p)
+}
+
+func (f *fakeDialogSocket) EnterCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Count(f.ptyOut.String(), "\r")
+}
+
+func (f *fakeDialogSocket) SetScreen(screen string) {
+	f.guard.ObserveScreen("\x1b[2J" + screen)
+}
+
+func startFakeDialogSocket(t *testing.T, sockDir string, idx int, initialScreen string) *fakeDialogSocket {
+	t.Helper()
+	sockPath := filepath.Join(sockDir, fmt.Sprintf("s%d.sock", idx))
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeDialogSocket{
+		sockPath: sockPath,
+		guard:    agentpty.NewDialogGuard(nil),
+	}
+	if initialScreen != "" {
+		f.guard.ObserveScreen(initialScreen)
+	}
+	t.Cleanup(func() {
+		_ = ln.Close()
+		_ = os.Remove(sockPath)
+	})
+	go f.guard.ServeControlListener(ln, f)
+	return f
+}
+
+func TestHealStuckGuardsAndSteward(t *testing.T) {
+	_, s, cookie, pool := setupTeamTestEnv(t)
+	root := t.TempDir()
+	bhome := os.Getenv("BASHY_HOME")
+	t.Setenv("BASHY_ROOM_DIR", filepath.Join(bhome, "room"))
+	t.Setenv("BASHY_ASK_DIR", filepath.Join(bhome, "ask"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+	if err := os.MkdirAll(filepath.Join(root, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	cat := fleet.New()
+	for _, a := range []fleet.Agent{
+		{Name: "asst-ora", Nick: "Ora", Tool: "claude", Model: "secret-model-1"},
+		{Name: "esme-stew", Nick: "Esme", Tool: "codex", Model: "secret-model-1"},
+		{Name: "wait-question", Nick: "Waiter", Tool: "claude", Model: "secret-model-1"},
+		{Name: "menu-unknown", Nick: "MenuBot", Tool: "codex", Model: "secret-model-1"},
+		{Name: "half-typed", Nick: "Typer", Tool: "codex", Model: "secret-model-1"},
+		{Name: "board-only", Nick: "BoardBot", Tool: "codex", Model: "secret-model-1"},
+		{Name: "busy-worker", Nick: "Busy", Tool: "codex", Model: "secret-model-1"},
+	} {
+		if err := cat.SaveAgent(a); err != nil {
+			t.Fatal(err)
+		}
+		saved, _ := cat.Agent(a.Name)
+		pool.Agents = append(pool.Agents, dispatch.Agent{Name: a.Name, MemberID: saved.ID, Nick: a.Nick, Tool: a.Tool, Model: a.Model, Band: 4})
+		if _, err := pool.Bind(ctx, a.Name); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldSteward, oldAssistant := currentSteward, currentAssistant
+	currentSteward = func() string { return "esme-stew" }
+	currentAssistant = func() (string, string) { return "asst-ora", "Ora" }
+	t.Cleanup(func() {
+		currentSteward = oldSteward
+		currentAssistant = oldAssistant
+	})
+
+	sockDir, err := os.MkdirTemp("", "hl-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(sockDir) })
+	sockSeq := 0
+
+	base := time.Date(2027, 1, 1, 13, 0, 0, 0, time.UTC)
+	makeSession := func(id, tool, mode, task, screen string) (ctl *fakeDialogSocket, logPath string) {
+		sockSeq++
+		ctl = startFakeDialogSocket(t, sockDir, sockSeq, screen)
+		logPath = filepath.Join(root, id+".log")
+		if err := os.WriteFile(logPath, []byte(screen), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(logPath, base, base); err != nil {
+			t.Fatal(err)
+		}
+		if err := room.Join(room.Card{
+			ID:      id,
+			Member:  id,
+			Nick:    id,
+			Tool:    tool,
+			Mode:    mode,
+			Task:    task,
+			PID:     os.Getpid(),
+			CtlSock: ctl.sockPath,
+			LogPath: logPath,
+			Joined:  base.Format(time.RFC3339),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { room.Leave(id) })
+		return ctl, logPath
+	}
+
+	msg1Time := base.Add(1 * time.Minute)
+	msg2Time := base.Add(4 * time.Minute)
+	line1 := (bus.MessageSender{Name: "mgr-sol"}).SteerLine("check sprint 994")
+	line2 := (bus.MessageSender{Name: "mgr-two"}).SteerLine("status please")
+
+	// 1. Steward session with TWO stuck typed deliveries in one input line.
+	stewCtl, stewLog := makeSession("esme-stew", "codex", "steward", "",
+		"Worked for 20s\r\n› "+line1+" "+line2+"\r\n? for shortcuts\r\n")
+	_ = os.Chtimes(stewLog, msg2Time, msg2Time)
+	if err := room.Emit(room.Event{Type: room.EventSteer, TS: msg1Time.Format(time.RFC3339), Actor: "mgr-sol", Target: "esme-stew", Body: "check sprint 994"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := room.Emit(room.Event{Type: room.EventSteer, TS: msg2Time.Format(time.RFC3339), Actor: "mgr-two", Target: "esme-stew", Body: "status please"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Recognized question on screen -> gets NO Enter (Case B).
+	waitCtl, _ := makeSession("wait-question", "claude", "session", "Sprint #994",
+		"Bash command\r\nDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel\r\n")
+	if err := room.Emit(room.Event{Type: room.EventSteer, TS: msg1Time.Format(time.RFC3339), Actor: "mgr-sol", Target: "wait-question", Body: "go on"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Unknown menu with highlighted choice (extra status lines keep ParseWait false while looksLikeQuestionForm is true) -> NO Enter, records unknown.
+	menuCtl, _ := makeSession("menu-unknown", "codex", "session", "Sprint #994",
+		"Select target\r\n› 1. Production\r\n  2. Staging\r\nfooter 1\r\nfooter 2\r\nfooter 3\r\n")
+	if err := room.Emit(room.Event{Type: room.EventSteer, TS: msg1Time.Format(time.RFC3339), Actor: "mgr-sol", Target: "menu-unknown", Body: "deploy"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Different or half-typed text in composer -> NO Enter, records unknown.
+	halfCtl, _ := makeSession("half-typed", "codex", "session", "Sprint #994",
+		"Worked for 10s\r\n› git reset --hard\r\n? for shortcuts\r\n")
+	if err := room.Emit(room.Event{Type: room.EventSteer, TS: msg1Time.Format(time.RFC3339), Actor: "mgr-sol", Target: "half-typed", Body: "check status"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Board post alone (no EventSteer) -> NO Enter.
+	boardLine := (bus.MessageSender{Name: "mgr-sol"}).SteerLine("board message")
+	boardCtl, _ := makeSession("board-only", "codex", "session", "Sprint #994",
+		"Worked for 10s\r\n› "+boardLine+"\r\n? for shortcuts\r\n")
+	if _, err := bus.PostMessageSeq(bus.Post{At: msg1Time.Format(time.RFC3339), From: "mgr-sol", To: "board-only", Body: "board message"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 6. Working agent -> left alone, NO Enter.
+	busyCtl, busyLog := makeSession("busy-worker", "codex", "session", "Sprint #994",
+		"\x1b[25;3HWorking\x1b[25;11H(0s • \x1b[1mesc\x1b[0m to interrupt)\r\n")
+	_ = os.Chtimes(busyLog, msg1Time.Add(2*time.Second), msg1Time.Add(2*time.Second))
+	if err := room.Emit(room.Event{Type: room.EventSteer, TS: msg1Time.Format(time.RFC3339), Actor: "mgr-sol", Target: "busy-worker", Body: "keep going"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sweep before 5m (at msg1Time + 4m30s): nobody gets Enter.
+	if err := HealSweep(ctx, msg1Time.Add(4*time.Minute+30*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if got := stewCtl.EnterCount(); got != 0 {
+		t.Fatalf("steward got Enter before 5m: %d", got)
+	}
+
+	// Sweep past 5m (at msg1Time + 5m05s): ONLY steward gets 1 Enter; all five guard sessions get 0 Enters.
+	enterAt := msg1Time.Add(5*time.Minute + 5*time.Second)
+	if err := HealSweep(ctx, enterAt); err != nil {
+		t.Fatal(err)
+	}
+	if got := stewCtl.EnterCount(); got != 1 {
+		t.Fatalf("steward Enter count = %d, want 1", got)
+	}
+	for name, ctl := range map[string]*fakeDialogSocket{
+		"wait-question": waitCtl,
+		"menu-unknown":  menuCtl,
+		"half-typed":    halfCtl,
+		"board-only":    boardCtl,
+		"busy-worker":   busyCtl,
+	} {
+		if got := ctl.EnterCount(); got != 0 {
+			t.Fatalf("%s must receive 0 Enters, got %d", name, got)
+		}
+	}
+
+	// Unknown menu and half-typed composer recorded "unknown", while recognized question did not.
+	if hs, ok := teamrun.LookupHealSession("menu-unknown", os.Getpid(), ""); !ok || !hs.Unknown {
+		t.Fatalf("menu-unknown should be marked unknown, got %+v", hs)
+	}
+	if hs, ok := teamrun.LookupHealSession("half-typed", os.Getpid(), ""); !ok || !hs.Unknown {
+		t.Fatalf("half-typed should be marked unknown, got %+v", hs)
+	}
+	if hs, ok := teamrun.LookupHealSession("wait-question", os.Getpid(), ""); ok && hs.Unknown {
+		t.Fatalf("recognized wait-question must not be marked unknown: %+v", hs)
+	}
+
+	// Sweep at msg2Time + 5m30s (second stuck message is now >5m old too, and 2m after Enter passed):
+	// still ONLY ONE Enter total for the stall (H3), sender + manager (assistant) notified once,
+	// and Needs you shows ONE stuck line with Restart button!
+	escalateAt := msg2Time.Add(5*time.Minute + 30*time.Second)
+	if err := HealSweep(ctx, escalateAt); err != nil {
+		t.Fatal(err)
+	}
+	if got := stewCtl.EnterCount(); got != 1 {
+		t.Fatalf("two stuck messages must get at most 1 Enter per stall, got %d", got)
+	}
+	for _, recipient := range []string{"mgr-sol", "mgr-two", "asst-ora"} {
+		posts, _, _, err := bus.Unseen(recipient, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(posts) != 1 {
+			t.Fatalf("expected 1 stuck alert to %s, got %d: %+v", recipient, len(posts), posts)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:22751/api/sprint/needs", nil)
+	req.RemoteAddr = "127.0.0.1:5555"
+	req.Host = "127.0.0.1:22751"
+	req.AddCookie(cookie)
+	waits := s.visibleWaits(req, escalateAt, nil)
+	stuckRows := 0
+	for _, w := range waits {
+		if w.WaitKind == "stuck" {
+			stuckRows++
+			if w.RestartName != "esme-stew" {
+				t.Fatalf("stuck row RestartName = %q, want esme-stew", w.RestartName)
+			}
+		}
+	}
+	if stuckRows != 1 {
+		t.Fatalf("expected 1 stuck row in Needs you, got %d (%+v)", stuckRows, waits)
+	}
+
+	// Once a real turn starts and finishes on the steward, the stall and Needs you row clear.
+	recoveredAt := escalateAt.Add(30 * time.Second)
+	if err := os.WriteFile(stewLog, []byte("• Checked sprint 994.\r\n  Worked for 6s\r\n› \r\n? for shortcuts\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(stewLog, recoveredAt, recoveredAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := HealSweep(ctx, recoveredAt.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	waits = s.visibleWaits(req, recoveredAt.Add(time.Minute), nil)
+	for _, w := range waits {
+		if w.WaitKind == "stuck" {
+			t.Fatalf("stuck Needs you row did not clear after turn started: %+v", w)
+		}
 	}
 }

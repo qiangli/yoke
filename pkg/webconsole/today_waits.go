@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpty"
+	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/room"
@@ -356,6 +357,47 @@ func (s *server) visibleWaits(r *http.Request, now time.Time, asking map[string]
 			WaitKind:  "unwatched",
 			WaitAgent: "Team",
 		})
+	}
+	ownerViewer, _ := s.boardAnswerer(r)
+	if s.localViewer(r, false) || (ownerViewer != "" && !coopauth.ArrivedViaCloud(r)) {
+		if healStates, err := teamrun.LoadHealSessions(); err == nil {
+			for _, hs := range healStates {
+				if hs.EscalatedAt.IsZero() || hs.Session == "" {
+					continue
+				}
+				c, ok := room.PeekMember(hs.Session)
+				if !ok || !room.LocalOwner(c) || c.Turn.Active(now) {
+					continue
+				}
+				if hs.PID != 0 && c.PID != hs.PID || hs.HolderStart != "" && c.HolderStart != hs.HolderStart {
+					continue
+				}
+				m, hasM := work[team.WindowKey(c)]
+				if !hasM {
+					m = memberForCard(c)
+				}
+				name := memberWaitName(m, c)
+				restartTarget := strings.TrimSpace(hs.Member)
+				if restartTarget == "" {
+					restartTarget = c.ID
+				}
+				id := waitID(team.WindowKey(c), fmt.Sprintf("stuck.%d", hs.EscalatedAt.UnixNano()))
+				visible = append(visible, needView{
+					ID:          id,
+					Short:       id[:min(8, len(id))],
+					Kind:        "waiting",
+					Title:       fmt.Sprintf("%s has not started a turn for an open message", name),
+					State:       "open",
+					Urgency:     "high",
+					Created:     hs.EscalatedAt,
+					AgeSeconds:  int(now.Sub(hs.EscalatedAt).Seconds()),
+					WaitKind:    "stuck",
+					SessionKey:  team.WindowKey(c),
+					WaitAgent:   name,
+					RestartName: restartTarget,
+				})
+			}
+		}
 	}
 	sort.SliceStable(visible, func(i, j int) bool { return visible[i].Created.Before(visible[j].Created) })
 	return visible

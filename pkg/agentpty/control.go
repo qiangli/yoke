@@ -64,7 +64,7 @@ var errHeldBeforeWrite = errors.New("held before write: the person is typing")
 // bytes (chat interrupt, explicit Enter, approval keys) rather than text
 // to type. Verbatim frames are never held behind the person's line.
 func isVerbatimFrame(line string) bool {
-	return strings.HasPrefix(line, "\x00R") || strings.HasPrefix(line, "\x00F") || strings.HasPrefix(line, "\x00E")
+	return strings.HasPrefix(line, "\x00R") || strings.HasPrefix(line, "\x00F")
 }
 
 func writePTYControlLine(ptmx io.Writer, line string) error {
@@ -78,17 +78,8 @@ func writePTYControlLineHeld(ptmx io.Writer, line string, typing *typingState) e
 	if line == "" {
 		return nil
 	}
-	if _, ok := parseVerifiedEnterFrame(line); ok {
-		if typing != nil && typing.blocked() {
-			return ErrHeldTyping
-		}
-		release, ok := typing.beginText()
-		if !ok {
-			return ErrHeldTyping
-		}
-		defer release()
-		_, err := ptmx.Write([]byte{'\r'})
-		return err
+	if isVerifiedEnterFrame(line) {
+		return fmt.Errorf("%w: verified Enter requires DialogGuard screen check", ErrEnterUnverified)
 	}
 	// Verbatim frame: \x00R<base64> (or forced \x00F<base64>) — decoded bytes
 	// written to PTY exactly as-is (no trailing \r).
@@ -221,6 +212,9 @@ func tailPTYControlFile(path string, send func(string) error) {
 		if line != "" {
 			line = strings.TrimSuffix(line, "\n")
 			line = strings.TrimSuffix(line, "\r")
+			if isVerifiedEnterFrame(line) {
+				continue
+			}
 			_ = send(line)
 		}
 		if err == nil {
@@ -506,6 +500,14 @@ func (s *controlServer) serveConn(c net.Conn) {
 				_ = s.typing.writeKeys(s.keys, keys)
 			}
 			continue // keys from anyone else, or after control ended, are dropped
+		}
+		if isVerifiedEnterFrame(line) {
+			if err := s.send(line); err != nil {
+				_, _ = fmt.Fprintf(c, "REFUSED %s\n", sanitizeHolder(err.Error()))
+			} else {
+				_, _ = fmt.Fprintf(c, "OK\n")
+			}
+			continue
 		}
 		_ = s.send(line)
 	}

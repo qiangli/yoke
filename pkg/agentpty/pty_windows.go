@@ -215,12 +215,16 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		if isKeyboardFrame(line) {
 			return nil // keyboard control needs a live socket (controlServer), never the file fallback
 		}
+		if isVerifiedEnterFrame(line) {
+			return fmt.Errorf("%w: verified Enter requires DialogGuard screen check", ErrEnterUnverified)
+		}
 		if isVerbatimFrame(line) {
 			return writePTYControlLine(ctl, line)
 		}
 		return typing.submitControl(func() error { return writePTYControlLineHeld(ctl, line, typing) })
 	}
 	if opts.Dialogs != nil {
+		opts.Dialogs.setSize(rows, cols)
 		opts.Dialogs.mu.Lock()
 		opts.Dialogs.pty = p
 		opts.Dialogs.typing = typing
@@ -319,6 +323,9 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 					if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil && (w != lastW || h != lastH) {
 						lastW, lastH = w, h
 						_ = p.Resize(w, h)
+						if opts.Dialogs != nil {
+							opts.Dialogs.setSize(uint16(h), uint16(w))
+						}
 					}
 				}
 			}

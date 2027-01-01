@@ -549,10 +549,12 @@ func steerCard(c room.Card, from, text string, send func(string, string) error, 
 		rec.Headless = c.Mode == "weave" && c.CtlSock == ""
 		return rec, nil
 	}
-	if err := deliverSteerWith(c, sender.SteerLine(text), func(frame string) error { return send(c.CtlSock, frame) }); err != nil {
+	line := sender.SteerLine(text)
+	if err := deliverSteerWith(c, line, func(frame string) error { return send(c.CtlSock, frame) }); err != nil {
 		return rec, err
 	}
 	_ = room.Emit(room.Event{Type: room.EventSteer, Actor: sender.Name, SenderLabel: sender.Label(), Target: c.ID, Body: text})
+	verifySteerEnterAtSource(c, line, send)
 	return rec, nil
 }
 

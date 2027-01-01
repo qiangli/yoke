@@ -34,6 +34,9 @@ type DialogGuard struct {
 	inputMu sync.Mutex
 	pty     io.Writer
 	tail    string
+	rawTail string
+	rows    uint16
+	cols    uint16
 	dialog  bool
 
 	// sendingFirst is true from the first chunk of a text frame in Send until
@@ -180,7 +183,7 @@ func (g *DialogGuard) Write(p []byte) (int, error) {
 // key frames and explicit Enters are acts of the person/operator and
 // are never held.
 func (g *DialogGuard) controlLineHeld(pty io.Writer, line string, typing *typingState) error {
-	if typing == nil || isVerbatimFrame(line) ||
+	if typing == nil || isVerbatimFrame(line) || isVerifiedEnterFrame(line) ||
 		line+"\n" == EnterFrame(false) || line+"\n" == EnterFrame(true) {
 		return g.controlLine(pty, line)
 	}
@@ -188,7 +191,11 @@ func (g *DialogGuard) controlLineHeld(pty io.Writer, line string, typing *typing
 }
 
 func (g *DialogGuard) controlLine(pty io.Writer, line string) error {
-	if payload, ok := parseVerifiedEnterFrame(line); ok {
+	if isVerifiedEnterFrame(line) {
+		payload, ok := parseVerifiedEnterFrame(line)
+		if !ok {
+			return fmt.Errorf("%w: invalid verified Enter frame", ErrEnterUnverified)
+		}
 		return g.SendVerifiedEnter(pty, payload)
 	}
 	if line+"\n" == EnterFrame(false) {
@@ -292,9 +299,27 @@ func (g *DialogGuard) observe(chunk string) {
 	g.mu.Unlock()
 }
 
+func (g *DialogGuard) setSize(rows, cols uint16) {
+	g.mu.Lock()
+	g.rows, g.cols = rows, cols
+	g.mu.Unlock()
+}
+
+func (g *DialogGuard) screenViewLocked() string {
+	raw := g.rawTail
+	if raw == "" {
+		raw = g.tail
+	}
+	if raw == "" {
+		return ""
+	}
+	return WaitScreen(raw, int(g.cols), int(g.rows))
+}
+
 func (g *DialogGuard) observeScreen(chunk string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.rawTail = appendWaitTail(g.rawTail, chunk)
 	g.tail = appendDialogTail(g.tail, chunk)
 	if g.sendingFirst {
 		// While g.Send is actively typing a steer line before its first '\r',
@@ -352,6 +377,17 @@ func appendDialogTail(tail, chunk string) string {
 	const limit = 8 << 10
 	if len(tail) > limit {
 		tail = tail[len(tail)-limit:]
+	}
+	return tail
+}
+
+func appendWaitTail(tail, chunk string) string {
+	tail += chunk
+	if i := strings.LastIndex(tail, "\x1b[2J"); i >= 0 {
+		tail = tail[i+4:]
+	}
+	if len(tail) > waitTailCap {
+		tail = tail[len(tail)-waitTailCap:]
 	}
 	return tail
 }
