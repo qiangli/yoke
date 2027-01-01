@@ -354,12 +354,19 @@ func TestTodayWindowMemberKey(t *testing.T) {
 // A person must not have to ask for plain answers, or for an agent to look
 // something up before it answers.
 func TestTodayAgentsAreToldAPersonReads(t *testing.T) {
+	// An override is the person's own act: the brief offers neither the flag
+	// with a command nor a reason to give it.
+	for _, never := range []string{"--override --reason", "--reason '", "owner asked in chat"} {
+		if strings.Contains(assistantBrief, never) {
+			t.Errorf("assistant brief contains %q", never)
+		}
+	}
 	for name, c := range map[string]struct {
 		text string
 		want []string
 	}{
 		"mail":      {todayMailCommands("test", false), []string{"A person reads it", "plain words"}},
-		"assistant": {assistantBrief, []string{"Never claim owner authority", "bashy sprint start N --owner", "bashy sprint stop N --override --reason", "plain words", "Do not guess", "bashy kb search", "bashy mb send", "bashy form add", "bashy ui --surface=web", "bashy ask, never in this chat"}},
+		"assistant": {assistantBrief, []string{"Never claim owner authority", "bashy sprint start N --owner", "bashy sprint stop N.", "bashy sprint instruct N --instruction", "Never add --override", "plain words", "Do not guess", "bashy kb search", "bashy mb send", "bashy form add", "bashy ui --surface=web", "bashy ask, never in this chat"}},
 	} {
 		for _, want := range c.want {
 			if !strings.Contains(c.text, want) {
