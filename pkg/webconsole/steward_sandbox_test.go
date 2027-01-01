@@ -47,7 +47,7 @@ func newStewardSandbox(t *testing.T) *stewardSandbox {
 	if err := os.MkdirAll(agents, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"planner", "builder"} {
+	for _, name := range []string{"planner", "builder", "lead"} {
 		body := "name: " + name + "\nkind: agent\ntool: claude\nmodel: opus5\n"
 		if err := os.WriteFile(filepath.Join(agents, name+".yaml"), []byte(body), 0600); err != nil {
 			t.Fatal(err)
@@ -99,10 +99,23 @@ func (s *stewardSandbox) load(t *testing.T) *board.Board {
 
 func (s *stewardSandbox) handoff(t *testing.T) {
 	t.Helper()
-	s.run(t, "start", "1", "--owner", "planner", "--for", "1h")
-	s.run(t, "handoff", "1", "--to", "builder", "--reviewer", "planner", "-m", "Implement the requested change")
+	// The steward coordinates: it cannot manage the sprint itself.
+	var refusal bytes.Buffer
+	own := weave.NewSprintCmd()
+	own.SetOut(&refusal)
+	own.SetErr(&refusal)
+	own.SetArgs([]string{"start", "1", "--owner", "planner", "--for", "1h"})
+	if err := own.ExecuteContext(t.Context()); err == nil || !strings.Contains(refusal.String(), "the steward coordinates this work") {
+		t.Fatalf("steward as manager: %v: %s", err, refusal.String())
+	}
+	if card := s.load(t).Sprints[0]; card.Column != "backlog" || card.LeaseHolder != "" {
+		t.Fatalf("a refused start changed sprint #1: %+v", card)
+	}
+	t.Setenv("WEAVE_CONDUCTOR", "lead")
+	s.run(t, "start", "1", "--owner", "lead", "--for", "1h")
+	s.run(t, "handoff", "1", "--to", "builder", "--reviewer", "lead", "-m", "Implement the requested change")
 	card := s.load(t).Sprints[0]
-	if card.Reviewer != "planner" || card.LeaseHolder != "" || !strings.HasPrefix(card.Continuity, "to builder: Implement the requested change") {
+	if card.Reviewer != "lead" || card.LeaseHolder != "" || !strings.HasPrefix(card.Continuity, "to builder: Implement the requested change") {
 		t.Fatalf("handoff missing from sprint #1: %+v", card)
 	}
 	t.Logf("sprint #%d handed off to builder, reviewer %s, lease released", card.ID, card.Reviewer)

@@ -221,7 +221,7 @@ func TestDOMStewardChatHandoff(t *testing.T) {
 		_ = chromedp.Run(ctx, chromedp.Evaluate(`document.body.innerText.slice(-1800)`, &body))
 		t.Fatalf("chat: %v\n%s", err, body)
 	}
-	const prompt = "Run backlog sprint #1 and hand it to builder with yourself as reviewer."
+	const prompt = "Run backlog sprint #1 and hand it to builder with lead as reviewer."
 	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/?app=steward"),
 		chromedp.Poll(`document.querySelector('[data-testid=chat-target]')?.innerText.includes("planner · claude · opus5") &&
 			document.querySelector('main textarea:not(:disabled)') != null`, nil),
@@ -242,11 +242,11 @@ func TestDOMStewardChatHandoff(t *testing.T) {
 	refresh()
 	if err := chromedp.Run(ctx, chromedp.Poll(`(() => {
 		const text = document.querySelector('bashy-sprint [data-sprint="1"] summary')?.innerText || "";
-		return ["handed off","manager builder","reviewer planner"].every(part => text.includes(part));
+		return ["handed off","manager builder","reviewer lead"].every(part => text.includes(part));
 	})()`, nil)); err != nil {
 		fail(err)
 	}
-	t.Log("live Steward route shows handed off, manager builder, reviewer planner")
+	t.Log("live Steward route shows handed off, manager builder, reviewer lead")
 }
 
 // Keep serving the already-loaded shell while the Meet API is unavailable.
