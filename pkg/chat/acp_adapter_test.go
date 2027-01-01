@@ -307,7 +307,7 @@ func TestACPSessionRunsThePinnedAdapter(t *testing.T) {
 	t.Setenv(agentlaunch.ACPEnv, "1")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	s, err := Start(ctx, "fakeacp", SessionOptions{Prompt: "via adapter", Cwd: t.TempDir()})
+	s, err := Start(ctx, "fakeacp", SessionOptions{Prompt: "via adapter", Cwd: t.TempDir(), SkipUserPrefs: true})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

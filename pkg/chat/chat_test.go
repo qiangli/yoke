@@ -123,8 +123,9 @@ func TestInvokeUsesSeededHeadlessContract(t *testing.T) {
 	if res.ExitCode != 0 || exeName(r.agent) != "codex" {
 		t.Fatalf("unexpected result=%+v runner.agent=%q", res, r.agent)
 	}
-	if len(r.args) != 4 || r.args[0] != "exec" || r.args[1] != "--skip-git-repo-check" ||
-		r.args[2] != "--dangerously-bypass-approvals-and-sandbox" {
+	// An unattended start keeps the account's connectors off.
+	if len(r.args) != 6 || r.args[0] != "exec" || r.args[1] != "--disable" || r.args[2] != "apps" ||
+		r.args[3] != "--skip-git-repo-check" || r.args[4] != "--dangerously-bypass-approvals-and-sandbox" {
 		t.Fatalf("missing codex headless contract: %#v", r.args)
 	}
 	if r.args[len(r.args)-1] != "review this" {

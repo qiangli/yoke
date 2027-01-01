@@ -13,6 +13,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/userprefs"
 )
 
 // TestFakeACPAgentHelper is the FAKE ACP AGENT — a real subprocess speaking
@@ -141,8 +142,13 @@ func TestACPSessionIsDrivenOverTheProtocol(t *testing.T) {
 	if got := s.ACPStopReason(); got != string(acp.StopReasonEndTurn) {
 		t.Errorf("ACPStopReason = %q, want %q", got, acp.StopReasonEndTurn)
 	}
-	if got := s.Turn(); got != "ack:hello" {
-		t.Errorf("Turn = %q, want %q", got, "ack:hello")
+	// The first turn carries the person's preferences ahead of the prompt.
+	first := "ack:" + userprefs.PrependOnce("hello")
+	if first == "ack:hello" {
+		t.Fatal("no preferences text to send ahead of the prompt")
+	}
+	if got := s.Turn(); got != first {
+		t.Errorf("Turn = %q, want %q", got, first)
 	}
 
 	// A steer is the next prompt in the SAME session, and it is answered.
@@ -169,10 +175,10 @@ func TestACPSessionIsDrivenOverTheProtocol(t *testing.T) {
 	}
 
 	// The transcript is the same tee every observer of a session already reads.
-	if got := s.Output(); !strings.Contains(got, "ack:hello") || !strings.Contains(got, "ack:again") {
+	if got := s.Output(); !strings.Contains(got, first) || !strings.Contains(got, "ack:again") {
 		t.Errorf("Output = %q, want both turns", got)
 	}
-	if got := streamed.String(); !strings.Contains(got, "ack:hello") {
+	if got := streamed.String(); !strings.Contains(got, first) {
 		t.Errorf("Stream = %q, want the agent's text", got)
 	}
 
@@ -202,8 +208,9 @@ func TestACPSessionNoticesAgentProcessExit(t *testing.T) {
 	defer cancel()
 
 	s, err := Start(ctx, "fakeacp", SessionOptions{
-		Prompt: "exit after this turn",
-		Cwd:    t.TempDir(),
+		Prompt:        "exit after this turn",
+		Cwd:           t.TempDir(),
+		SkipUserPrefs: true,
 	})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
