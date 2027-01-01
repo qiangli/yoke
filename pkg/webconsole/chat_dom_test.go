@@ -291,6 +291,8 @@ func TestTodayChatEndToEnd(t *testing.T) {
 	if strings.Contains(listText, "silas-fake") {
 		t.Fatalf("raw agent id leaked into chat list: %q", listText)
 	}
+	// The real record carries the time of both sides' messages.
+	useChat(t, ctx, chromedp.Poll(`!!document.querySelector('.tc-msg.tc-owner time[datetime]') && !!document.querySelector('.tc-msg:not(.tc-owner) time[datetime]')`, nil))
 	if dir := os.Getenv("TODAY_SCREENSHOT_DIR"); dir != "" {
 		var buf []byte
 		if err := chromedp.Run(ctx,

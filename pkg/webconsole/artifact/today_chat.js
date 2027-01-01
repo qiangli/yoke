@@ -104,6 +104,16 @@
   .tc-owner a {color:inherit}
   .tc-who{font-size:12px;margin-top:3px}
   .tc-owner .tc-who{color:inherit}
+  .tc-msg{position:relative}
+  .tc-day{flex:none;align-self:center;font-size:12px;color:var(--muted-foreground);user-select:none;-webkit-user-select:none}
+  #today-chat-card .tc-time{display:block;margin:2px -4px -4px auto;padding:3px 4px;font-size:12px;line-height:1.5;white-space:nowrap;color:var(--muted-foreground);user-select:none;-webkit-user-select:none}
+  #today-chat-card .tc-time:hover{background:transparent}
+  #today-chat-card .tc-owner .tc-time{color:inherit;opacity:.85}
+  #today-chat-card .tc-owner .tc-time:is(:focus-visible,[data-open]){opacity:1}
+  .tc-time::after{content:attr(data-full);display:none;position:absolute;bottom:4px;left:0;z-index:2;width:max-content;max-width:min(17rem,calc(100cqw - 64px));box-sizing:border-box;padding:4px 8px;white-space:normal;text-align:left;background:var(--card);color:var(--foreground);border:1px solid var(--border);border-radius:8px;box-shadow:0 4px 14px #0002}
+  .tc-owner .tc-time::after{left:auto;right:0}
+  .tc-time:focus-visible::after,.tc-time[data-open]::after{display:block}
+  @media (hover:hover){.tc-time:hover::after{display:block}}
   #today-chat-form {display:flex;gap:8px;align-items:end;border:1px solid var(--border);margin:12px 16px 16px;padding:9px;border-radius:12px}
   #today-chat-form:focus-within{border-color:var(--primary)}
   #today-chat-input {flex:1;resize:none;padding:4px;min-width:0;outline:none}
@@ -1402,6 +1412,44 @@
       can.find(o => o.seats.includes('assistant'));
   }
 
+  // When a message was posted, in the reader's locale and time zone. Only a
+  // full timestamp with its zone counts; Go's zero time (year 1) is no time.
+  const stamped = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)$/;
+  function postedAt(m) {
+    const ms = stamped.test(m.ts) ? Date.parse(m.ts) : NaN;
+    return ms > 0 ? new Date(ms) : null;
+  }
+  const clock = new Intl.DateTimeFormat(undefined, {hour:'numeric', minute:'2-digit'});
+  const calendar = new Intl.DateTimeFormat(undefined, {year:'numeric', month:'long', day:'numeric'});
+  const fullTime = new Intl.DateTimeFormat(undefined, {weekday:'long', year:'numeric', month:'long', day:'numeric',
+    hour:'numeric', minute:'2-digit'});
+  function dayName(date) {
+    const back = new Date(), day = date.toDateString();
+    if (day === back.toDateString()) return 'Today';
+    back.setDate(back.getDate() - 1);
+    return day === back.toDateString() ? 'Yesterday' : calendar.format(date);
+  }
+  // The full time is drawn by CSS from data-full, so it is never part of the
+  // message's text. openTime keeps a tapped one open when the list is redrawn.
+  let openTime = '';
+  function timeButton(m, date) {
+    const id = m.role + ' ' + m.ts, full = fullTime.format(date);
+    const b = el('button', {type:'button', class:'tc-time', 'data-time':id, 'data-full':full, 'aria-label':'Posted ' + full},
+      el('time', {datetime:date.toISOString()}, clock.format(date)));
+    if (id === openTime) b.dataset.open = '';
+    b.onclick = () => {
+      openTime = openTime === id ? '' : id;
+      for (const other of list.querySelectorAll('.tc-time'))
+        other.toggleAttribute('data-open', other.dataset.time === openTime);
+    };
+    return b;
+  }
+  document.addEventListener('click', e => {
+    if (e.target.closest?.('.tc-time')) return;
+    openTime = '';
+    for (const b of list.querySelectorAll('.tc-time[data-open]')) b.removeAttribute('data-open');
+  });
+
   function draw() {
     const a = current();
     if (!a) return;
@@ -1436,12 +1484,14 @@
     const {sent, minutes, late, overdue} = awaited(a, messages);
     const canWatch = overdue && !terminal.hidden && !terminal.disabled && !!a.session_key;
     const recent = preview && preview.key === (a.session_key || a.window) ? preview.lines : '';
-    const hash = JSON.stringify([view.assistant_turn, a.session_key, recent, messages, working(a), !!ended, a.stopped, overdue, late && minutes, canWatch]);
+    // The day is part of it: "Today" turns into "Yesterday" at midnight.
+    const hash = JSON.stringify([new Date().toDateString(), view.assistant_turn, a.session_key, recent, messages, working(a), !!ended, a.stopped, overdue, late && minutes, canWatch]);
     if (rendered === hash) return;
     const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
     rendered = hash;
+    const focused = list.contains(document.activeElement) && document.activeElement.dataset.time;
     list.replaceChildren();
-    let last = '';
+    let last = '', lastDay = '';
     for (const m of messages) {
       const own = m.role === 'owner';
       if (own) last = m.text;
@@ -1483,6 +1533,12 @@
       else if (!((overdue || late) && m === sent) && (m.delivery || ['pending', 'queued', 'failed'].includes(m.status))) box.append(el('div', {
         class: 'tc-who'
       }, m.delivery || m.status));
+      const date = postedAt(m);
+      if (date) {
+        if (date.toDateString() !== lastDay) list.append(el('div', {class:'tc-day'}, dayName(date)));
+        lastDay = date.toDateString();
+        box.append(timeButton(m, date));
+      }
       list.append(box);
     }
     if (recent) list.append(el('pre', {class:'tc-empty', style:'white-space:pre-wrap;overflow-wrap:anywhere'}, recent));
@@ -1525,6 +1581,7 @@
     }
     if (!ended && !a.stopped && failures.has(key())) showFailed();
     if (bottom) list.scrollTop = list.scrollHeight;
+    if (focused) Array.from(list.querySelectorAll('.tc-time')).find(b => b.dataset.time === focused)?.focus({preventScroll: true});
   }
 
   function status(text, action) {
