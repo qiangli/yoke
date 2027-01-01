@@ -85,7 +85,7 @@
   .tc-agent small:not(.tc-state) {display:block;white-space:normal}
   .tc-state{font-size:12px;margin-left:6px;white-space:nowrap}
   .tc-agent .tc-label small.tc-goal {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .tc-state.tc-stopped {white-space:normal}
+  .tc-state.tc-stopped,.tc-state.tc-writing {white-space:normal}
   #today-chat-agent .tc-context {display:block;color:var(--muted-foreground);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .tc-pop .tc-count {display:block;padding:8px 10px;color:var(--muted-foreground)}
   .tc-pop input[type=search]{width:100%;box-sizing:border-box;font:inherit;color:inherit;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px;position:sticky;top:0}
@@ -1105,6 +1105,20 @@
     if (inTo) return false;
     return (room.chat_cc || []).some(n => String(n).toLowerCase() === low);
   }
+  function roomWriters(room, events) {
+    if (!room || room.status === 'closed') return [];
+    const idx = events.findLastIndex(e => e?.kind === 'human');
+    if (idx < 0) return [];
+    const at = postedAt(events[idx]);
+    if (at && Date.now() - at.getTime() > 20 * 60 * 1000) return [];
+    const tail = events.slice(idx + 1);
+    if (tail.some(e => e?.kind === 'note')) return [];
+    const done = new Set(tail.filter(e => e?.kind === 'turn' || e?.kind === 'agent-mail' ||
+      (e?.kind === 'message' && e.role !== 'owner' && e.speaker !== room.human)).map(e => String(e.speaker || '').toLowerCase()));
+    const ev = events[idx], raw = [ev.to, ...(Array.isArray(ev.also_to) ? ev.also_to : [])].filter(Boolean);
+    const to = new Set((raw.length ? raw : room.chat_to || []).map(n => String(n).toLowerCase()));
+    return uniqueNames(room.chat_to || []).filter(n => to.has(n.toLowerCase()) && !done.has(n.toLowerCase()));
+  }
   function roomTopic(toList) {
     const names = uniqueNames(toList).map(teamDisplayName);
     if (names.length === 2) return names[0] + ' and ' + names[1];
@@ -1518,13 +1532,14 @@
     if (roomMode === 'room' && activeRoom) {
       const chatTo = uniqueNames(activeRoom.chat_to || []);
       const closed = activeRoom.status === 'closed';
-      const state = closed ? 'closed' : 'open';
+      const writing = roomWriters(activeRoom, roomEvents).map(teamDisplayName);
+      const state = closed ? 'closed' : writing.length ? writing.join(', ') + (writing.length > 1 ? ' are writing…' : ' is writing…') : 'open';
       const titleSig = 'room:' + state;
       if (roomTitleSig !== titleSig) {
         roomTitleSig = titleSig;
         agent.replaceChildren(el('span', {class: 'tc-dot' + (closed ? '' : ' live'), title: state, 'aria-label': state}),
           el('span', {class: 'tc-label'}, el('strong', {id: 'today-chat-title'}, 'Conversation'), ' ',
-            el('small', {class: 'tc-state'}, state)));
+            el('small', {class: 'tc-state' + (writing.length ? ' tc-writing' : '')}, state)));
       }
       form.hidden = closed;
       send.textContent = 'Send';
@@ -1570,11 +1585,10 @@
       let lastDay = '';
       const seenTimes = new Map();
       for (const ev of visibleEvents) {
-        const isNote = ev.kind === 'note';
-        const failedEmptyTurn = (ev.kind === 'turn' || ev.kind === 'agent-mail') &&
-          ['stopped', 'error', 'timeout'].includes(ev.status) && !String(ev.text || '').trim();
-        if (isNote || failedEmptyTurn) {
-          const noteText = isNote ? String(ev.text || '').trim() : (teamDisplayName(ev.speaker) + ' did not answer (' + ev.status + ').');
+        if ((ev.kind === 'turn' || ev.kind === 'agent-mail') &&
+          ['stopped', 'error', 'timeout'].includes(ev.status) && !String(ev.text || '').trim()) continue;
+        if (ev.kind === 'note') {
+          const noteText = String(ev.text || '').trim();
           if (!noteText) continue;
           const noteEl = el('div', {class: 'tc-room-note', role: 'status'});
           appendSafeText(noteEl, noteText);

@@ -111,6 +111,21 @@ func (m *mockChatmailServer) pushEvent(roomID string, ev mockRoomEvent) {
 	}
 }
 
+func (m *mockChatmailServer) waitSub(t *testing.T, roomID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		m.mu.Lock()
+		n := len(m.subs[roomID])
+		m.mu.Unlock()
+		if n > 0 {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("no observer connected for %s", roomID)
+}
+
 var mockWSUpgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool { return true },
 }
@@ -258,18 +273,7 @@ func (m *mockChatmailServer) wrap(next http.Handler) http.Handler {
 			if err != nil {
 				return
 			}
-			m.mu.Lock()
-			if m.subs[roomID] == nil {
-				m.subs[roomID] = map[*websocket.Conn]struct{}{}
-			}
-			m.subs[roomID][conn] = struct{}{}
-			m.mu.Unlock()
-			defer func() {
-				m.mu.Lock()
-				delete(m.subs[roomID], conn)
-				m.mu.Unlock()
-				_ = conn.Close()
-			}()
+			defer func() { _ = conn.Close() }()
 			if conn.WriteJSON(map[string]any{"kind": "info", "data": st}) != nil {
 				return
 			}
@@ -281,6 +285,31 @@ func (m *mockChatmailServer) wrap(next http.Handler) http.Handler {
 			if conn.WriteJSON(map[string]any{"kind": "history-end", "note": fmt.Sprintf("%d event(s) of history", len(history))}) != nil {
 				return
 			}
+			sent := len(history)
+			for {
+				m.mu.Lock()
+				if len(m.roomEvents[roomID]) == sent {
+					if m.subs[roomID] == nil {
+						m.subs[roomID] = map[*websocket.Conn]struct{}{}
+					}
+					m.subs[roomID][conn] = struct{}{}
+					m.mu.Unlock()
+					break
+				}
+				extra := append([]mockRoomEvent{}, m.roomEvents[roomID][sent:]...)
+				sent += len(extra)
+				m.mu.Unlock()
+				for _, ev := range extra {
+					if conn.WriteJSON(map[string]any{"kind": "event", "data": ev}) != nil {
+						return
+					}
+				}
+			}
+			defer func() {
+				m.mu.Lock()
+				delete(m.subs[roomID], conn)
+				m.mu.Unlock()
+			}()
 			for {
 				if _, _, err := conn.ReadMessage(); err != nil {
 					return
@@ -1598,4 +1627,118 @@ func TestNewMessageKeepsDirectDraft(t *testing.T) {
 	if len(srv.dmPosts) != 2 || srv.dmPosts[1]["text"] != "Single To from clean draft" {
 		t.Fatalf("expected single-To compose send to post directly, got %+v", srv.dmPosts)
 	}
+}
+
+// A-260, A-261: While a group reply is being prepared, the existing chat status
+// (.tc-state) names only current To participants still writing (never Cc),
+// reconciles on reply, failure, timeout, and reload without stale writing on
+// old rooms, hides empty failed turns so only the room note speaks, adds no
+// Stop button, and preserves 1:1 status behavior.
+func TestDOMGroupWritingAndTimeout(t *testing.T) {
+	srv := newMockChatmailServer()
+	now := time.Now().UTC()
+	srv.rooms["room-old"] = &mockRoomState{
+		ID:           "room-old",
+		Topic:        "Old conversation",
+		Human:        "person",
+		Participants: []string{"ada", "biba", "cai"},
+		ChatTo:       []string{"ada", "biba"},
+		ChatCc:       []string{"cai"},
+		Status:       "open",
+	}
+	srv.roomOrder = []string{"room-old"}
+	srv.roomEvents["room-old"] = []mockRoomEvent{
+		{Speaker: "person", Kind: "human", To: "ada", AlsoTo: []string{"biba"}, Text: "Old question", TS: now.Add(-2 * time.Hour).Format(time.RFC3339)},
+		{Speaker: "ada", Kind: "turn", Status: "ok", Text: "Old Ada reply", TS: now.Add(-2 * time.Hour).Format(time.RFC3339)},
+	}
+	_, ctx := startRoomDOM(t, srv)
+
+	pollState := func(want string) chromedp.Action {
+		return chromedp.Poll(fmt.Sprintf(
+			`document.querySelector('#today-chat-agent .tc-state')?.textContent===%q`, want),
+			nil, chromedp.WithPollingTimeout(5*time.Second))
+	}
+
+	// 1. Open a group room (To: Ada, Biba; Cc: Cai) and send a message.
+	useChat(t, ctx,
+		seeChat("Recent Ada hello"),
+		clickStill("#today-chat-new-message"),
+		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
+		selectOption("#today-chat-add-to", "biba"),
+		selectOption("#today-chat-add-cc", "cai"),
+		typeChat("Check the build"),
+		clickStill("#today-chat-send"),
+		seeChat("Check the build"),
+		pollState("Ada, Biba are writing…"),
+		chromedp.Poll(`(()=>{
+			const st=document.querySelector('#today-chat-agent .tc-state')?.textContent||'';
+			return st.includes('Ada')&&st.includes('Biba')&&!st.includes('Cai')&&!document.querySelector('#today-chat-stop');
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	// 2. Ada finishes replying -> Ada leaves status, Biba remains writing.
+	srv.waitSub(t, "room-1")
+	srv.pushEvent("room-1", mockRoomEvent{Speaker: "ada", Kind: "turn", Status: "ok", Text: "Ada reply here", TS: time.Now().UTC().Format(time.RFC3339)})
+	useChat(t, ctx,
+		seeChat("Ada reply here"),
+		pollState("Biba is writing…"),
+	)
+
+	// 3. Biba times out (empty timeout turn + room timeout note) -> Biba leaves
+	// status, Ada's reply remains, and only ONE timeout note appears on page.
+	srv.pushEvent("room-1", mockRoomEvent{Speaker: "biba", Kind: "turn", Status: "timeout", Text: "", TS: time.Now().UTC().Format(time.RFC3339)})
+	srv.pushEvent("room-1", mockRoomEvent{Speaker: "meet", Kind: "note", Text: "Biba did not answer (took too long)", TS: time.Now().UTC().Format(time.RFC3339)})
+	useChat(t, ctx,
+		pollState("open"),
+		chromedp.Poll(`(()=>{
+			const notes=[...document.querySelectorAll('#today-chat-list .tc-room-note')].map(n=>n.textContent.trim());
+			return notes.length===1&&notes[0]==='Biba did not answer (took too long)'&&
+				document.querySelector('#today-chat-list').textContent.includes('Ada reply here');
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+	focusChatCardAtViewport(t, ctx, 1280, 844)
+	assertChatCardChromeAndBounds(t, ctx, "timeout-1280", true, false)
+
+	// 4. Reload finished room and open an old room -> no stale "writing".
+	useChat(t, ctx,
+		chromedp.Reload(),
+		seeChat("Ada reply here"),
+		pollState("open"),
+		chromedp.Poll(`document.querySelectorAll('#today-chat-list .tc-room-note').length===1`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickStill("#today-chat-agent"),
+		clickStill(".tc-room-row[data-room='room-old']"),
+		seeChat("Old Ada reply"),
+		pollState("open"),
+	)
+
+	// 5. Reload while Biba is still writing -> still names Biba (never Cc),
+	// reconciles on failure turn + note, and preserves 1:1 status behavior.
+	useChat(t, ctx,
+		clickStill("#today-chat-agent"),
+		clickStill(".tc-room-row[data-room='room-1']"),
+		seeChat("Ada reply here"),
+		typeChat("Second check"),
+		clickStill("#today-chat-send"),
+		pollState("Ada, Biba are writing…"),
+	)
+	srv.waitSub(t, "room-1")
+	srv.pushEvent("room-1", mockRoomEvent{Speaker: "ada", Kind: "turn", Status: "ok", Text: "Ada second reply", TS: time.Now().UTC().Format(time.RFC3339)})
+	useChat(t, ctx,
+		seeChat("Ada second reply"),
+		pollState("Biba is writing…"),
+		chromedp.Reload(),
+		seeChat("Ada second reply"),
+		pollState("Biba is writing…"),
+	)
+	srv.waitSub(t, "room-1")
+	srv.pushEvent("room-1", mockRoomEvent{Speaker: "biba", Kind: "turn", Status: "error", Text: "", TS: time.Now().UTC().Format(time.RFC3339)})
+	srv.pushEvent("room-1", mockRoomEvent{Speaker: "meet", Kind: "note", Text: "Biba did not answer this message: its turn stopped.", TS: time.Now().UTC().Format(time.RFC3339)})
+	useChat(t, ctx,
+		pollState("open"),
+		chromedp.Poll(`document.querySelectorAll('#today-chat-list .tc-room-note').length===2`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickStill("#today-chat-agent"),
+		clickStill("#today-chat-people .tc-agent[data-agent='key-ada']"),
+		seeChat("Recent Ada hello"),
+		chromedp.Poll(`document.querySelector('#today-chat-title')?.textContent==='Ada'&&document.querySelector('#today-chat-agent .tc-state')?.textContent==='ready'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
 }
