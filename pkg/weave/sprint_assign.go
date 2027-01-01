@@ -32,18 +32,36 @@ func WithSprintAssignGuard(cmd *cobra.Command, guard func(int64, time.Time, stri
 	cmd.SetContext(context.WithValue(ctx, sprintAssignGuardKey{}, guard))
 }
 
+// The story and run identify the exact assignment and its evidence thread.
+// Keep the checkpoint in both the board record and the worker's brief.
+type deliveryRoute struct {
+	Scope      string    `json:"scope"`
+	ReportTo   string    `json:"report_to"`
+	Checkpoint time.Time `json:"checkpoint"`
+	Evidence   string    `json:"evidence"`
+}
+type deliveryRouteKey struct{}
+
+func (r *deliveryRoute) brief() string {
+	if r == nil {
+		return ""
+	}
+	return fmt.Sprintf("\nWork only on %q. Report to %s by %s on the story with %s. Report blockers promptly. Leave other managers' workers alone.\n", r.Scope, r.ReportTo, r.Checkpoint.Format(time.RFC3339), r.Evidence)
+}
+
 type sprintAssignEvent struct {
-	Instance    string  `json:"instance,omitempty"`
-	Story       string  `json:"story"`
-	Agent       string  `json:"agent"`
-	Seat        string  `json:"seat,omitempty"`
-	WantedBand  int     `json:"wanted_band,omitempty"`
-	Band        int     `json:"band,omitempty"`
-	ChosenAgent string  `json:"chosen_agent,omitempty"`
-	Expected    float64 `json:"expected"`
-	Reason      string  `json:"reason"`
-	Run         int64   `json:"run"`
-	Manual      bool    `json:"manual,omitempty"`
+	Route       *deliveryRoute `json:"delegation,omitempty"`
+	Instance    string         `json:"instance,omitempty"`
+	Story       string         `json:"story"`
+	Agent       string         `json:"agent"`
+	Seat        string         `json:"seat,omitempty"`
+	WantedBand  int            `json:"wanted_band,omitempty"`
+	Band        int            `json:"band,omitempty"`
+	ChosenAgent string         `json:"chosen_agent,omitempty"`
+	Expected    float64        `json:"expected"`
+	Reason      string         `json:"reason"`
+	Run         int64          `json:"run"`
+	Manual      bool           `json:"manual,omitempty"`
 }
 
 type sprintAssignLaunch struct {
@@ -298,6 +316,10 @@ func sprintAssignSeedIn(cmd *cobra.Command, sprint int64, root, storyRoot string
 	}
 	body += fmt.Sprintf("\n\nDelivery commit trailers:\nSprint: #%d\nStory: #%d\nStory-ID: %s\n", sprint, story.Seq, story.ID)
 	body += sprintAssignCollaborationPreamble
+	if cmd != nil && cmd.Context() != nil {
+		route, _ := cmd.Context().Value(deliveryRouteKey{}).(*deliveryRoute)
+		body += route.brief()
+	}
 	body = applySprintDirectivesForID(body, sprint)
 	if len(scriptBody) > 0 {
 		body = scriptBody[0].Body
@@ -521,7 +543,13 @@ func sprintAssignCommand(review bool) *cobra.Command {
 			}
 			pool = eligible
 		}
+		route := &deliveryRoute{Scope: story.ID + " " + story.Title, ReportTo: weaveStoryConductorName(s, ""), Checkpoint: time.Now().UTC().Add(30 * time.Minute).Truncate(time.Second), Evidence: "the result, commit if applicable and check results or a blocker"}
+		if review {
+			route.Evidence = "the independent verdict with findings and checks or a blocker"
+		}
+		cmd.SetContext(context.WithValue(cmd.Context(), deliveryRouteKey{}, route))
 		record := func(kind string, e sprintAssignEvent) error {
+			e.Route = route
 			if kind == "review-assign" {
 				return launchSprintReview(cmd, id, root, e)
 			}
@@ -811,7 +839,7 @@ func launchSprintReview(cmd *cobra.Command, id int64, root string, event sprintA
 		event.Run = q.NextID
 		q.NextID++
 		q.Root = root
-		body := fmt.Sprintf("Independently review the latest submission for story %[1]s in bashy sprint show %[2]d. Report findings on the sprint. Run bashy sprint review-result %[2]d --story %[1]s --verdict approve or use --verdict request-changes. Do not edit the delivery.", event.Story, id)
+		body := fmt.Sprintf("Independently review the latest submission for story %[1]s in bashy sprint show %[2]d. Report findings on the sprint. Run bashy sprint review-result %[2]d --story %[1]s --verdict approve or use --verdict request-changes. Do not edit the delivery.", event.Story, id) + event.Route.brief()
 		q.Items = append(q.Items, &weaveItem{ID: event.Run, Title: "Review story " + event.Story, Body: body, State: "todo", Created: time.Now().UTC(), Judge: weaveJudgeNone})
 		return nil
 	}); err != nil {

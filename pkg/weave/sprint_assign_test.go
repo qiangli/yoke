@@ -172,6 +172,7 @@ func TestAssignBusyUsesLiveQueueCheck(t *testing.T) {
 }
 
 func TestAssignCommandSeedsLinksAndInjectsIdentity(t *testing.T) {
+	t.Setenv("WEAVE_CONDUCTOR", "coordinator")
 	root := setupIsolationFixture(t)
 	t.Chdir(root)
 	home := t.TempDir()
@@ -243,6 +244,18 @@ func TestAssignCommandSeedsLinksAndInjectsIdentity(t *testing.T) {
 		data, _ := json.Marshal(s)
 		if !bytes.Contains(data, []byte("assign")) {
 			t.Fatalf("missing assignment before launch: %s", data)
+		}
+		var event sprintAssignEvent
+		for _, entry := range s.Thread {
+			if entry.Kind == "assign" {
+				if err := json.Unmarshal([]byte(entry.Body), &event); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		route := event.Route
+		if route == nil || event.Agent != r.Agent || event.Run != r.Run || event.Story != story.ID || route.Scope != story.ID+" "+story.Title || route.ReportTo != "coordinator" || route.Evidence == "" || time.Until(route.Checkpoint) < 29*time.Minute || time.Until(route.Checkpoint) > 30*time.Minute || !strings.Contains(run.Body, route.brief()) {
+			t.Fatalf("incomplete delegation %+v / %+v", event, route)
 		}
 		if r.beforeLaunch == nil {
 			t.Fatal("assignment lost its local launch guard")
