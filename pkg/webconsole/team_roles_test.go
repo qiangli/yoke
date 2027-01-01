@@ -18,6 +18,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/weave"
 )
@@ -368,5 +369,33 @@ func TestTeamStewardKeptNumber(t *testing.T) {
 				t.Fatal(code, body)
 			}
 		})
+	}
+}
+
+func TestTeamChangeOneShot(t *testing.T) {
+	e := setupTeamRoles(t)
+	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	e.steward.status.Members = map[string]string{"yara-tm": meet.StewardMemberOK}
+	join := func(id, mode string) {
+		t.Helper()
+		if err := room.Join(room.Card{ID: id, Member: "yara-tm", Nick: "yara-tm", PID: os.Getpid(), Mode: mode}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	join("oneshot-worker", "oneshot")
+	for _, role := range []string{"assistant", "steward", "conductor:12"} {
+		if why := e.reason(t, role, "yara-tm"); !strings.Contains(why, "cannot take messages") {
+			t.Errorf("%s: %q", role, why)
+		}
+		if code, body := e.change(fmt.Sprintf(`{"role":%q,"name":"yara-tm","confirm":"4"}`, role), e.owner); code != http.StatusConflict || !strings.Contains(body, "cannot take messages") {
+			t.Errorf("%s: %d %s", role, code, body)
+		}
+	}
+	if len(e.handed) > 0 || e.steward.start.Agent != "" {
+		t.Fatal("dispatched a refused role")
+	}
+	join("live-fern", "interactive")
+	if why := e.reason(t, "conductor:12", "yara-tm"); why != "" {
+		t.Fatalf("interactive session blocked: %s", why)
 	}
 }

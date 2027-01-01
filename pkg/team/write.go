@@ -101,6 +101,11 @@ func (m mutation) apply(r *roster, g graph) (mutation, error) {
 			if err != nil {
 				return m, refuse("bashy agent list", "assign %q: %v", label, err)
 			}
+			if label == "assistant" {
+				if err := bus.CheckRoleSession(holder); err != nil {
+					return m, err
+				}
+			}
 			m.role.Holder = holder
 		}
 		switch label {

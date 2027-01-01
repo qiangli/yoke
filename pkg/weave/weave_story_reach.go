@@ -144,10 +144,9 @@ func sprintOwnerInRoster(name string) bool {
 // but PRESENT. Reported, never enforced — see the package comment.
 func sprintOwnerLive(name string) bool { return sprintOwnerInRoster(name) }
 
-// validateSprintClaimant refuses to seat an owner that cannot receive a turn.
-//
-// This is stricter than validateSprintOwner and applies only where a sprint is
-// CLAIMED — take, start, resume. The name must ADDRESS somebody. That is all.
+// validateSprintClaimant checks the registered address for both story workers
+// and sprint managers. Only role changes also check bus.CheckRoleSession.
+// A one-shot can claim a task even though it cannot take the manager role.
 //
 // It used to additionally require a live delivery path, which meant an agent
 // could not take a seat without first registering a process and then holding a

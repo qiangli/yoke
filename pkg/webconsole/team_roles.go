@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/weave"
@@ -155,6 +156,8 @@ func (s *server) teamRoleOptions(r *http.Request, role string) (options []teamRo
 			o.Reason = stewardRefusal(steward, m.Name)
 		case isManager && strings.EqualFold(m.Name, sprintReviewer):
 			o.Reason = "Checks this sprint's work, so cannot also manage it."
+		case m.OneShot && bus.CheckRoleSession(m.Name) != nil:
+			o.Reason = "This background task cannot take messages. Open a conversation with this member first."
 		case isManager && m.State == "leased":
 			o.Reason = "Busy with other work"
 			if m.Task != "" {

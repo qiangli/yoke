@@ -59,6 +59,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
@@ -221,6 +222,9 @@ func newSprintStartCmd() *cobra.Command {
 					return err
 				}
 				who, _ = canonicalFleetAgentName(who)
+				if err := bus.CheckRoleSession(who); err != nil {
+					return err
+				}
 				before, err := sprintOwnerSnapshot(id)
 				if err != nil {
 					return err

@@ -1600,6 +1600,9 @@ func sprintTakeOwner(cmd *cobra.Command, flags *weaveOutputFlags, as string) (st
 		return "", ec(weavecli.EmitError(cmd.ErrOrStderr(), flags.mode(), "sprint take", weavecli.ExitPrecondFail, err))
 	}
 	who, _ = canonicalFleetAgentName(who)
+	if err := bus.CheckRoleSession(who); err != nil {
+		return "", ec(weavecli.EmitError(cmd.ErrOrStderr(), flags.mode(), "sprint take", weavecli.ExitPrecondFail, err))
+	}
 	return who, nil
 }
 
@@ -1658,6 +1661,19 @@ Use distinct seats even when one tool runs both. For example:
 			}
 			var before *weaveStory
 			if to != "" {
+				// Refuse a named one-shot before leasing a pool member or releasing the incumbent.
+				if circle == "" && !strings.HasPrefix(to, "band:") {
+					target := strings.TrimPrefix(to, "member:")
+					if target == to {
+						target = sprintReviewerHolder(to)
+					}
+					if canonical, ok := canonicalFleetAgentName(target); ok {
+						target = canonical
+					}
+					if err := bus.CheckRoleSession(target); err != nil {
+						return err
+					}
+				}
 				// Checked before any seat is leased, so a refusal costs nothing.
 				before, err = sprintOwnerSnapshot(id)
 				if err != nil {
