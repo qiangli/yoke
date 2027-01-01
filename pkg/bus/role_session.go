@@ -12,7 +12,8 @@ import (
 
 // CheckRoleSession rules out a known one-shot recipient. Absence from the
 // room is not a refusal: a host may be about to launch a managed session.
-// An empty target checks only the caller (team take assistant).
+// An empty target checks only the caller. A steward launch claims the role
+// before opening its own chat, even if the member has a separate task.
 func CheckRoleSession(target string) error {
 	cards, err := room.PeekMembers()
 	if err != nil {

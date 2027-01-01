@@ -537,10 +537,8 @@ func (s *Store) claimLocked(ctx context.Context, holder principal.Ref, req SeatR
 	if s.verifier == nil {
 		return View{}, &ErrNoVerifier{Action: ActionClaim}
 	}
-	if holder.Kind == principal.KindAgent {
-		if err := bus.CheckRoleSession(holder.Name); err != nil {
-			return View{}, err
-		}
+	if err := bus.CheckRoleSession(""); err != nil {
+		return View{}, err
 	}
 	var out View
 	err := func() error {
@@ -685,10 +683,8 @@ func (s *Store) takeoverLocked(ctx context.Context, holder principal.Ref, req Se
 	if s.verifier == nil {
 		return View{}, &ErrNoVerifier{Action: ActionTakeover}
 	}
-	if holder.Kind == principal.KindAgent {
-		if err := bus.CheckRoleSession(holder.Name); err != nil {
-			return View{}, err
-		}
+	if err := bus.CheckRoleSession(""); err != nil {
+		return View{}, err
 	}
 	var out View
 	err := func() error {

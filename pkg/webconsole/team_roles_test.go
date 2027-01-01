@@ -383,7 +383,7 @@ func TestTeamChangeOneShot(t *testing.T) {
 		}
 	}
 	join("oneshot-worker", "oneshot")
-	for _, role := range []string{"assistant", "steward", "conductor:12"} {
+	for _, role := range []string{"assistant", "conductor:12"} {
 		if why := e.reason(t, role, "yara-tm"); !strings.Contains(why, "cannot take messages") {
 			t.Errorf("%s: %q", role, why)
 		}
@@ -393,6 +393,12 @@ func TestTeamChangeOneShot(t *testing.T) {
 	}
 	if len(e.handed) > 0 || e.steward.start.Agent != "" {
 		t.Fatal("dispatched a refused role")
+	}
+	if why := e.reason(t, "steward", "yara-tm"); why != "" {
+		t.Fatalf("steward start blocked: %s", why)
+	}
+	if code, body := e.change(`{"role":"steward","name":"yara-tm","confirm":"4"}`, e.owner); code != http.StatusOK || e.steward.start.Agent != "yara-tm" {
+		t.Fatalf("steward start: %d %s", code, body)
 	}
 	join("live-fern", "interactive")
 	if why := e.reason(t, "conductor:12", "yara-tm"); why != "" {
