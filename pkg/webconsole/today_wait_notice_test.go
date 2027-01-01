@@ -30,6 +30,7 @@ type noticeFixture struct {
 	screen string
 	now    time.Time
 	sent   []string
+	held   bool
 	fail   error
 	log    bytes.Buffer
 }
@@ -50,7 +51,13 @@ func newNoticeFixture(t *testing.T) *noticeFixture {
 	srv := httptest.NewServer(h)
 	f.base = srv.URL
 	old := WaitNotice
-	WaitNotice = func(_ context.Context, text string) error { f.sent = append(f.sent, text); return f.fail }
+	WaitNotice = func(_ context.Context, text string) error {
+		if f.held {
+			return ErrWaitNoticeHeld
+		}
+		f.sent = append(f.sent, text)
+		return f.fail
+	}
 	t.Cleanup(func() { WaitNotice = old; srv.Close(); room.Leave(card.ID) })
 	return f
 }
@@ -67,7 +74,7 @@ func (f *noticeFixture) pass(d time.Duration) {
 		f.now = f.now.Add(waitNoticeTick)
 		// The test may run in a terminal somebody types in.
 		if q, ok := f.s.notices.due(f.s.openQuestions(f.now), f.now, func(int) bool { return false }); ok {
-			f.s.sendWaitNotice(context.Background(), &f.log, q)
+			f.s.sendWaitNotice(context.Background(), &f.log, q, f.now)
 		}
 	}
 }
@@ -183,9 +190,11 @@ func TestWaitNoticeSharedAndMissedReads(t *testing.T) {
 	q := waitQuestion{ids: []string{"a"}, agent: "Ada"}
 	n.due([]waitQuestion{q, q}, now, nobody)
 	now = now.Add(waitNoticeAfter)
-	if _, ok := n.due([]waitQuestion{q, q}, now, nobody); !ok {
+	got, ok := n.due([]waitQuestion{q, q}, now, nobody)
+	if !ok {
 		t.Fatal("no notice for a terminal with two seats")
 	}
+	n.shown(got.ids, now)
 	if _, ok := n.due([]waitQuestion{q, q}, now, nobody); ok {
 		t.Fatal("two seats on one terminal: announced twice")
 	}
@@ -201,6 +210,8 @@ func TestWaitNoticeSharedAndMissedReads(t *testing.T) {
 	two.due([]waitQuestion{c, d}, now, nobody)
 	if got, ok := two.due([]waitQuestion{c, d}, now.Add(waitNoticeAfter), nobody); !ok || got.ids[0] != "c" {
 		t.Fatalf("first of two: %+v", got)
+	} else {
+		two.shown(got.ids, now.Add(waitNoticeAfter))
 	}
 	if _, ok := two.due([]waitQuestion{c}, now.Add(waitNoticeAfter+waitNoticeTick), nobody); ok {
 		t.Fatal("announced a question that had been answered")
@@ -263,4 +274,57 @@ func TestWaitNoticeWaitsWhileThePersonTypes(t *testing.T) {
 			next = time.Now().Add(200 * time.Millisecond)
 		}
 	}
+}
+
+func TestWaitNoticeQuietTimeFixedClock(t *testing.T) {
+	// 1. Same open question, quiet then awake: none before end, exactly one after,
+	//    and staying open for many ticks produces no second notice.
+	t.Run("quiet then awake and many ticks", func(t *testing.T) {
+		f := newNoticeFixture(t)
+		f.now = time.Date(2027, 1, 5, 22, 30, 0, 0, time.UTC)
+		f.held = true
+		f.write(noticeQuestion)
+		f.pass(2 * time.Minute)
+		f.want("held during quiet time", 0)
+		if f.log.Len() != 0 {
+			t.Fatalf("held notice must not log failure: %q", f.log.String())
+		}
+
+		// Quiet time ends at 07:00 next morning; same question is still open.
+		f.now = time.Date(2027, 1, 6, 7, 0, 0, 0, time.UTC)
+		f.held = false
+		f.pass(waitNoticeTick)
+		f.want("exactly one notice after quiet time ends", 1)
+
+		// Question stays open for many ticks (> waitNoticeKeep): no second notice.
+		f.pass(3 * time.Minute)
+		f.want("no second notice while still open", 1)
+	})
+
+	// 2. Answered during quiet time: none at all (neither during quiet nor after).
+	t.Run("answered during quiet time", func(t *testing.T) {
+		f := newNoticeFixture(t)
+		f.now = time.Date(2027, 1, 5, 22, 30, 0, 0, time.UTC)
+		f.held = true
+		f.write(noticeQuestion)
+		f.pass(2 * time.Minute)
+		f.want("held during quiet time", 0)
+
+		f.write("working again\n")
+		f.pass(2 * time.Minute)
+		f.now = time.Date(2027, 1, 6, 7, 0, 0, 0, time.UTC)
+		f.held = false
+		f.pass(2 * time.Minute)
+		f.want("none after quiet time when answered during quiet", 0)
+	})
+
+	// 3. No quiet time set: announced at once (after waitNoticeAfter).
+	t.Run("no quiet time set", func(t *testing.T) {
+		f := newNoticeFixture(t)
+		f.now = time.Date(2027, 1, 5, 23, 30, 0, 0, time.UTC)
+		f.held = false
+		f.write(noticeQuestion)
+		f.pass(30 * time.Second)
+		f.want("announced at once without quiet time", 1)
+	})
 }

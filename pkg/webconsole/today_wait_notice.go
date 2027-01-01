@@ -5,6 +5,7 @@ package webconsole
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -20,8 +21,13 @@ import (
 
 // WaitNotice shows one short text on this computer's desktop. The host sets
 // it; nil means no notices. It applies the person's own off switch and quiet
-// hours.
+// hours. Returning ErrWaitNoticeHeld means the notice is held for quiet hours
+// and should be retried on later ticks.
 var WaitNotice func(ctx context.Context, text string) error
+
+// ErrWaitNoticeHeld reports that a waiting notice was held during quiet time
+// rather than sent.
+var ErrWaitNoticeHeld = errors.New("waiting notice held")
 
 const (
 	waitNoticeTick = 3 * time.Second
@@ -83,7 +89,7 @@ func (n *waitNotices) due(open []waitQuestion, now time.Time, typing func(pid in
 			told = told || ok
 		}
 		if !found && !told && now.Sub(at) >= waitNoticeAfter && !typing(q.pid) {
-			out, told, found = q, true, true
+			out, found = q, true
 		}
 		for _, id := range q.ids {
 			first[id] = at
@@ -214,14 +220,21 @@ func (s *server) watchWaits(ctx context.Context, log io.Writer) {
 func (s *server) noticeWaits(ctx context.Context, log io.Writer, now time.Time) {
 	typing := func(pid int) bool { return typedWithin(pid, now, waitNoticeIdle) }
 	if q, ok := s.notices.due(s.openQuestions(now), now, typing); ok {
-		s.sendWaitNotice(ctx, log, q)
+		s.sendWaitNotice(ctx, log, q, now)
 	}
 }
 
-func (s *server) sendWaitNotice(ctx context.Context, log io.Writer, q waitQuestion) {
+func (s *server) sendWaitNotice(ctx context.Context, log io.Writer, q waitQuestion, now time.Time) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := WaitNotice(ctx, q.agent+" waits for your answer"); err != nil {
+	err := WaitNotice(ctx, q.agent+" waits for your answer")
+	if errors.Is(err, ErrWaitNoticeHeld) {
+		return
+	}
+	// Mark as told only when sent (or failed once, keeping today's behaviour);
+	// held notices stay untold so they are retried until quiet time ends.
+	s.notices.shown(q.ids, now)
+	if err != nil {
 		fmt.Fprintf(log, "The notification for a waiting terminal failed: %v. The question stands in Needs you; bashy notify waiting shows the setting.\n", err)
 	}
 }

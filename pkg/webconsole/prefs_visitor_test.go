@@ -28,10 +28,14 @@ func TestPairedPhoneOfAnotherPersonReceivesNoPrefs(t *testing.T) {
 	isolateNeedsStore(t)
 	t.Setenv(userprefs.DirEnv, filepath.Join(t.TempDir(), "prefs"))
 	t.Setenv("TZ", "UTC")
-	if _, err := userprefs.Set(userprefs.SetOptions{Name: "owner_reports", Value: "as a table"}); err != nil {
+	owner, err := userprefs.HostPerson()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := userprefs.Set(userprefs.SetOptions{Name: userprefs.KeyLanguage, Value: "fr-FR"}); err != nil {
+	if _, err := userprefs.Set(userprefs.SetOptions{Name: "owner_reports", Value: "as a table", CallerHuman: owner}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := userprefs.Set(userprefs.SetOptions{Name: userprefs.KeyLanguage, Value: "fr-FR", CallerHuman: owner}); err != nil {
 		t.Fatal(err)
 	}
 

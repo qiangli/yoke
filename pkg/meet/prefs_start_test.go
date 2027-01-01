@@ -29,10 +29,10 @@ func seedOwnerPrefsForMeet(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("USER", owner)
-	if _, err := userprefs.Set(userprefs.SetOptions{Name: "owner_reports", Value: "as a table"}); err != nil {
+	if _, err := userprefs.Set(userprefs.SetOptions{Name: "owner_reports", Value: "as a table", CallerHuman: owner}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := userprefs.Set(userprefs.SetOptions{Name: userprefs.KeyLanguage, Value: "fr-FR"}); err != nil {
+	if _, err := userprefs.Set(userprefs.SetOptions{Name: userprefs.KeyLanguage, Value: "fr-FR", CallerHuman: owner}); err != nil {
 		t.Fatal(err)
 	}
 	return owner
