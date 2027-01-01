@@ -174,7 +174,14 @@ func gatewayGateArgv(verb string, d gatewayDirective) []string {
 
 func planGatewayDirective(ctx context.Context, d gatewayDirective, workdir string) (gatewayPlanInfo, string, int) {
 	argv := gatewayGateArgv("plan", d)
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	// A service-started host (the outpost daemon under launchd/systemd)
+	// cannot find bashy by name: its PATH omits the user's install dir.
+	// Resolve the paired binary first; a miss is loud about the real fix.
+	bin, err := resolveGatewayBashy(gatewayBashyExecutable)
+	if err != nil {
+		return gatewayPlanInfo{}, "gateway gate unavailable: " + err.Error(), 126
+	}
+	cmd := exec.CommandContext(ctx, bin, argv[1:]...)
 	cmd.Dir, cmd.Env = workdir, os.Environ()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -1326,7 +1333,17 @@ func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir st
 	} else {
 		argv = append([]string{"bashy"}, argv...)
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	bin := argv[0]
+	if bin == "bashy" {
+		// The gate and the first-party verbs run the paired bashy, which a
+		// service-started host cannot find by name on its narrow PATH.
+		resolved, err := resolveGatewayBashy(gatewayBashyExecutable)
+		if err != nil {
+			return err.Error(), 126, verified
+		}
+		bin = resolved
+	}
+	cmd := exec.CommandContext(ctx, bin, argv[1:]...)
 	cmd.Dir = workdir
 	var offer *bus.GatewayRecordOffer
 	if d.Verb == "delegate" {
