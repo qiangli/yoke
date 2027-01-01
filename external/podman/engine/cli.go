@@ -14,6 +14,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/qiangli/yoke/pkg/nfthelper"
+	"github.com/qiangli/yoke/pkg/podstore"
 	"github.com/spf13/cobra"
 
 	ociMachine "github.com/qiangli/yoke/pkg/oci/machine"
@@ -136,8 +137,13 @@ func buildManagedExec(ctx context.Context, bin, socket string, args []string) *e
 				env = append(env, nfthelper.EnvName+"=1")
 			}
 			if os.Getenv("CONTAINERS_CONF_OVERRIDE") == "" {
-				if conf, err := writeHelperConf(filepath.Dir(bin), helperDir); err == nil {
+				// Own store only together with file locks: see pkg/podstore.
+				store := podstore.Pick(args)
+				if conf, err := writeHelperConf(filepath.Dir(bin), helperDir, store != nil); err == nil {
 					env = append(env, "CONTAINERS_CONF_OVERRIDE="+conf)
+					if store != nil {
+						cmd.Args = append(append([]string{bin}, store.Flags()...), args...)
+					}
 				}
 			}
 		}
@@ -149,11 +155,15 @@ func buildManagedExec(ctx context.Context, bin, socket string, args []string) *e
 // writeHelperConf writes (idempotently) a containers.conf override that points
 // conmon, the helper dir and the OCI runtimes at the files shipped in the same
 // engine tarball; CONTAINERS_HELPER_BINARY_DIR alone does not fix conmon lookup.
-func writeHelperConf(binDir, helperDir string) (string, error) {
+func writeHelperConf(binDir, helperDir string, fileLocks bool) (string, error) {
 	if _, err := nfthelper.Ensure(); err != nil {
 		return "", err
 	}
-	return writeConfFile(helperConfContent(binDir, helperDir))
+	content := helperConfContent(binDir, helperDir)
+	if fileLocks {
+		content = strings.Replace(content, "[engine]\n", "[engine]\nlock_type = \"file\"\n", 1)
+	}
+	return writeConfFile(content)
 }
 
 // helperConfContent renders the override; helper_binaries_dir is

@@ -96,7 +96,18 @@ func TestManagedExecLinuxHelpers(t *testing.T) {
 		}
 		return ""
 	}
+	// The own store and the file locks come together or not at all.
+	t.Setenv("BASHY_PODMAN_STORE", "own")
+	ownCmd := buildManagedExec(context.Background(), filepath.Join(binDir, "podman"), "", []string{"ps"})
+	ownConf, _ := os.ReadFile(find(ownCmd))
+	if got := strings.Join(ownCmd.Args[1:], " "); !strings.HasPrefix(got, "--root ") || !strings.HasSuffix(got, " ps") || !strings.Contains(string(ownConf), "[engine]\nlock_type = \"file\"\n") {
+		t.Fatalf("own store: args %q conf:\n%s", got, ownConf)
+	}
+	t.Setenv("BASHY_PODMAN_STORE", "shared")
 	cmd := buildManagedExec(context.Background(), filepath.Join(binDir, "podman"), "", nil)
+	if len(cmd.Args) != 1 {
+		t.Fatalf("shared store must add no arguments: %q", cmd.Args)
+	}
 	conf := find(cmd)
 	if conf == "" {
 		t.Fatal("missing CONTAINERS_CONF_OVERRIDE")
@@ -104,6 +115,9 @@ func TestManagedExecLinuxHelpers(t *testing.T) {
 	data, err := os.ReadFile(conf)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "lock_type") {
+		t.Fatalf("shared store must keep podman's own locks:\n%s", data)
 	}
 	for _, want := range []string{
 		"conmon_path = [\"" + filepath.Join(helpers, "conmon") + "\"]",
