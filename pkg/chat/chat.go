@@ -954,6 +954,13 @@ func withChildEnvKV(env []string, name, value string) []string {
 	return append(out, prefix+value)
 }
 
+// nativeChildEnv is the environment of a first-party harness started
+// interactively: the operator's own, without the name of the session that
+// starts it.
+func nativeChildEnv(instance string, notice io.Writer) []string {
+	return secrets.WorkerEnv(instance, toolPathEnv(agentlaunch.WithoutStarterName(os.Environ())), os.Environ(), nil, nil, notice)
+}
+
 // agentChildEnv builds the environment for a spawned agent process.
 func agentChildEnv(ctx context.Context) []string {
 	return agentChildEnvFor(ctx, "", os.Stderr)
@@ -961,7 +968,8 @@ func agentChildEnv(ctx context.Context) []string {
 
 func agentChildEnvFor(ctx context.Context, instance string, notice io.Writer) []string {
 	parent := os.Environ()
-	base := parent
+	// The child is another session: it gets its own name below, or none.
+	base := agentlaunch.WithoutStarterName(parent)
 	var names []string
 	var aliases map[string][]string
 	caller, offered := coopauth.CallerFromOffer(ctx)

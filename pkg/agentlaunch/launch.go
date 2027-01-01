@@ -1161,6 +1161,24 @@ func launcherMark(kv string) bool {
 	return name == "CLAUDE_PID" || name == "CLAUDE_CODE_EXECPATH" || slices.Contains(fleet.MarkerEnvs(), name)
 }
 
+// WithoutStarterName takes out of env what names the session that starts
+// another: its agent name in every variable a name is read from, its instance
+// and its session claim. A started session gets its own name from its start, or
+// none. The person's name in BASHY_PRINCIPAL stays: it names who the work is
+// for, not a session.
+func WithoutStarterName(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		switch name, value, _ := strings.Cut(kv, "="); name {
+		case "BASHY_AGENT", "BASHY_AGENT_ID", "BASHY_AGENT_BINDING", "WEAVE_AGENT",
+			InstanceEnv, InstanceUUIDEnv, InstanceFamilyEnv, InstanceLabelEnv, SessionClaimEnv:
+			return true
+		case "BASHY_PRINCIPAL":
+			return strings.HasPrefix(strings.TrimSpace(value), "dhnt:agent/")
+		}
+		return false
+	})
+}
+
 func PrincipalEnv(base []string, l Launch) []string {
 	// The gateway ceiling follows children. The initiating account does not.
 	base = slices.DeleteFunc(slices.Clone(base), func(kv string) bool {

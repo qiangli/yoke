@@ -152,9 +152,6 @@ func TestStandingSessionSpeaksUnderItsOwnName(t *testing.T) {
 	if got := ownSeatEnv([]string{"BASHY_PRINCIPAL=dhnt:person/kim"}, Launch{}, standing); len(got) != 1 {
 		t.Error("the person was dropped")
 	}
-	if got := ownSeatEnv([]string{"BASHY_AGENT=launcher"}, l, SessionOptions{Mode: "session"}); envValue(got, "BASHY_AGENT") != "launcher" {
-		t.Error("a helper session no longer works for its launcher")
-	}
 	env := ownSeatEnv(agentChildEnv(withLaunch(context.Background(), l)), l, standing)
 	for _, kv := range env {
 		if strings.HasSuffix(kv, "=launcher") {

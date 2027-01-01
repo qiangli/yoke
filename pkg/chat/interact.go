@@ -25,8 +25,6 @@ import (
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/teamrun"
-
-	"github.com/qiangli/yoke/pkg/secrets"
 )
 
 // principalName is the human/agent this session is attributed to on its room card.
@@ -342,7 +340,7 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 		// adds only the control channel + membership, never a governance override.
 		// The per-user binary homes are still appended — that is the environment
 		// the operator's own shell has, not a governance override.
-		cmd.Env = secrets.WorkerEnv(instCtx.Instance.UUID, toolPathEnv(os.Environ()), os.Environ(), nil, nil, status)
+		cmd.Env = nativeChildEnv(instCtx.Instance.UUID, status)
 	} else {
 		// agentChildEnv is the one choke point that scrubs the operator's vault
 		// secrets, grants back only this model's one API key, forces the child's
