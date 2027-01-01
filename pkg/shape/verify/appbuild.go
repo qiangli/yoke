@@ -9,6 +9,11 @@ package verify
 // permission. It uses only what the principal installed in the app's own
 // source checkout, never the node_modules of the candidate's workspace, which
 // the agent under test could have written.
+//
+// A build runs candidate code (scripts, vite.config, plugins), so it runs only
+// under `bashy contain --net deny --dir CLONE`: no network, no home folder or
+// keychains, writes only in the clone, a fresh environment. Where that
+// confinement cannot run a build, the candidate is refused, never built open.
 
 import (
 	"context"
@@ -18,8 +23,10 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -31,7 +38,16 @@ import (
 // BuildCheck is the name of the build step in an evidence record.
 const BuildCheck = "build"
 
-const buildTimeout = 5 * time.Minute
+const (
+	buildTimeout  = 5 * time.Minute
+	buildMaxRSS   = 4 << 30
+	buildMaxProcs = 256
+)
+
+// buildConfinedOS is the system whose bashy contain backend can run a build.
+// The image backend of the others carries no node and is outside the process
+// limits.
+const buildConfinedOS = "darwin"
 
 type nodePackage struct {
 	Scripts              map[string]string `json:"scripts"`
@@ -88,6 +104,11 @@ func appBuild(ctx context.Context, o Options, frozen string) (*evidence.CheckRes
 	refuse := func(reason string) (*evidence.CheckResult, string, error) {
 		return &evidence.CheckResult{Name: BuildCheck, Status: evidence.StatusFail, Detail: trim(reason)}, trim(reason), nil
 	}
+	// The verifier reads and rewrites this file outside the confinement: a
+	// link could point it anywhere.
+	if st, err := os.Lstat(filepath.Join(dir, "package.json")); err == nil && !st.Mode().IsRegular() {
+		return refuse("build failed: package.json is not a regular file; commit it as one")
+	}
 	pkg, err := readPackage(dir)
 	if err != nil {
 		return refuse("build failed: " + err.Error() + "; fix package.json in the candidate")
@@ -115,30 +136,81 @@ func appBuild(ctx context.Context, o Options, frozen string) (*evidence.CheckRes
 		}
 	}
 
-	// npm from PATH, else bashy's managed one.
-	argv := []string{"npm"}
-	command := "npm run build"
-	if p, err := exec.LookPath("npm"); err == nil {
-		argv = []string{p}
-	} else {
-		argv, command = []string{selfbin.Resolve(""), "npm"}, "bashy npm run build"
+	if runtime.GOOS != buildConfinedOS {
+		return refuse(fmt.Sprintf("this app has a build step and a build cannot be confined on %s yet, so it is not verified; verify it with bashy on macOS", runtime.GOOS))
 	}
 	missing := func(why string) (*evidence.CheckResult, string, error) {
 		return refuse(fmt.Sprintf("build tool missing: npm cannot run (%s); run `bashy npm --version` to install it, then verify again", why))
 	}
-	if out, ok, err := buildRun(ctx, dir, append(argv, "--version"), buildTimeout); err != nil {
+	npm, readable, err := buildTool(ctx)
+	if err != nil {
 		return missing(err.Error())
+	}
+	if out, ok, err := buildRun(ctx, dir, readable, npm, "--version"); err != nil {
+		return refuse("the build cannot be confined, so it did not run: " + err.Error())
 	} else if !ok {
 		return missing(firstErrorLine(out))
 	}
-	out, ok, err := buildRun(ctx, dir, append(argv, "run", "build"), buildTimeout)
+	out, ok, err := buildRun(ctx, dir, readable, npm, "run", "build")
 	if err != nil {
-		return refuse(fmt.Sprintf("build failed: `%s`: %v", command, err))
+		return refuse(fmt.Sprintf("build failed: `npm run build`: %v", err))
 	}
 	if !ok {
-		return refuse(fmt.Sprintf("build failed: `%s`: %s", command, firstErrorLine(out)))
+		return refuse("build failed: `npm run build`: " + firstErrorLine(out))
 	}
-	return &evidence.CheckResult{Name: BuildCheck, Status: evidence.StatusPass, Detail: command}, "", nil
+	return &evidence.CheckResult{Name: BuildCheck, Status: evidence.StatusPass, Detail: "npm run build"}, "", nil
+}
+
+// buildTool finds npm (from PATH, else in bashy's managed node) and the tool
+// folders the confined build may read. No candidate code runs here.
+func buildTool(ctx context.Context) (string, []string, error) {
+	npm, err := exec.LookPath("npm")
+	node, nodeErr := exec.LookPath("node")
+	if err != nil {
+		empty, err := os.MkdirTemp("", "shape-build-tool-")
+		if err != nil {
+			return "", nil, err
+		}
+		defer os.RemoveAll(empty)
+		ctx, cancel := context.WithTimeout(ctx, buildTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, selfbin.Resolve(os.Getenv("BASHY_SHAPE_RUNNER")), "node", "-p", "process.execPath")
+		cmd.Dir = empty
+		out, err := cmd.Output()
+		if err != nil {
+			return "", nil, fmt.Errorf("no npm on PATH and `bashy node` failed: %v", err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		node, nodeErr = strings.TrimSpace(lines[len(lines)-1]), nil
+		npm = filepath.Join(filepath.Dir(node), "npm")
+	}
+	realNPM, err := filepath.EvalSymlinks(npm)
+	if err != nil {
+		return "", nil, err
+	}
+	// The folder of npm and, for node, its install prefix (bin, lib).
+	folders := []string{filepath.Dir(realNPM)}
+	if nodeErr == nil {
+		real, err := filepath.EvalSymlinks(node)
+		if err != nil {
+			return "", nil, err
+		}
+		folders = append(folders, filepath.Dir(filepath.Dir(real)))
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", nil, err
+	}
+	if u, err := user.Current(); err == nil {
+		home = u.HomeDir
+	}
+	for _, f := range folders {
+		// Never open the home folder, or a whole folder directly in it.
+		if programPathInside(f, home) || filepath.Dir(f) == home {
+			return "", nil, fmt.Errorf("npm is installed in %s, which a confined build may not read", f)
+		}
+	}
+	return npm, folders, nil
 }
 
 // installedDependencies says why the dependencies installed in checkout cannot
@@ -196,33 +268,31 @@ func setBuildScript(dir, script string) error {
 	return os.WriteFile(path, b, 0o644)
 }
 
-// buildRun runs one build command in dir with the checks' scrubbed, secret-free
-// environment and a time limit. It is not a sandbox (see contain).
-func buildRun(ctx context.Context, dir string, argv []string, timeout time.Duration) (string, bool, error) {
+// buildRun runs one build command on dir under `bashy contain` with no network
+// and a time, memory and process limit.
+func buildRun(ctx context.Context, dir string, readable []string, npm string, args ...string) (string, bool, error) {
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", false, err
+	}
 	out, err := os.CreateTemp("", "shape-build-out-")
 	if err != nil {
 		return "", false, err
 	}
 	defer os.Remove(out.Name())
 	defer out.Close()
-	env := checkEnvAt(dir, filepath.Join(dir, ".shape-build-calls"))
-	// npm starts node by name: its directory joins the scrubbed PATH.
-	if path, err := exec.LookPath(argv[0]); err == nil {
-		search := filepath.Dir(path)
-		if node, err := exec.LookPath("node"); err == nil {
-			search += string(os.PathListSeparator) + filepath.Dir(node)
-		}
-		base := "/usr/bin:/bin"
-		for _, kv := range contain.Scrub(dir, nil, nil) {
-			if v, ok := strings.CutPrefix(kv, "PATH="); ok {
-				base = v
-			}
-		}
-		env["PATH"] = search + string(os.PathListSeparator) + base
+	argv := []string{selfbin.Resolve(os.Getenv("BASHY_SHAPE_RUNNER")), "contain", "--net", "deny", "--dir", dir}
+	search := filepath.Dir(npm)
+	for _, f := range readable {
+		argv = append(argv, "--ro", f)
+		search += string(os.PathListSeparator) + filepath.Join(f, "bin")
 	}
+	argv = append(append(argv, "--", npm), args...)
 	res, err := contain.Run(ctx, contain.Spec{
 		Dir: dir, Argv: argv, Cap: "read,write,exec,net", Effects: []string{"read", "write", "exec"},
-		EnvSet: env, Timeout: timeout, Stdout: out, Stderr: out,
+		EnvSet:  map[string]string{"PATH": search + string(os.PathListSeparator) + "/usr/bin:/bin"},
+		Timeout: buildTimeout, MaxRSSBytes: buildMaxRSS, MaxProcs: buildMaxProcs,
+		Stdout: out, Stderr: out,
 	})
 	if err != nil {
 		return "", false, err
@@ -232,15 +302,14 @@ func buildRun(ctx context.Context, dir string, argv []string, timeout time.Durat
 		return "", false, err
 	}
 	if res.Limited != "" {
-		return "", false, fmt.Errorf("stopped by the %s limit (%s)", res.Limited, timeout)
+		return "", false, fmt.Errorf("stopped by the %s limit", res.Limited)
 	}
-	// Messages name files of the app, not of the temporary clone. The clone is
-	// reached through a link on some systems: strip the resolved path first.
-	text := string(b)
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		text = strings.ReplaceAll(text, real+string(filepath.Separator), "")
+	// 125 is bashy contain's "cannot enforce; nothing ran".
+	if res.ExitCode == 125 {
+		return "", false, errors.New(firstErrorLine(string(b)))
 	}
-	return strings.ReplaceAll(text, dir+string(filepath.Separator), ""), res.ExitCode == 0, nil
+	// Messages name files of the app, not of the temporary clone.
+	return strings.ReplaceAll(string(b), dir+string(filepath.Separator), ""), res.ExitCode == 0, nil
 }
 
 var errorLine = regexp.MustCompile(`(?i)error|not found|cannot|failed`)

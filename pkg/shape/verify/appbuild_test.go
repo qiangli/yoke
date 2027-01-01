@@ -2,7 +2,10 @@ package verify
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -21,6 +24,7 @@ printf '\n> app@1.0.0 build\n> vite build\n\n'
 grep -q 'vite build' package.json || exit 0
 if grep -q '"dep"' package.json && ! [ -f node_modules/dep/index.js ]; then echo "error: dep not found"; exit 1; fi
 [ -z "$SHAPE_TEST_SECRET" ] || { echo "error: secret visible"; exit 1; }
+if [ -f probe.sh ]; then /bin/sh probe.sh || exit 1; fi
 if grep -q BROKEN src/app.tsx; then echo "$(pwd -P)/src/app.tsx(1,1): error TS1005: ';' expected."; exit 2; fi
 mkdir -p dist && : > dist/index.html
 `
@@ -40,6 +44,7 @@ const (
 
 type appCase struct {
 	base, cand map[string]string // files written at each commit
+	link       map[string]string // candidate files replaced by links
 	spec       string
 	deps       string
 }
@@ -77,6 +82,15 @@ func verifyApp(t *testing.T, c appCase) (Report, int) {
 			t.Fatal(err)
 		}
 	}
+	for k, target := range c.link {
+		p := filepath.Join(dir, k)
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+	}
 	runs := 0
 	r, err := Run(context.Background(), Options{
 		Home: t.TempDir(), RepoDir: dir, BaseSHA: base, CandidateSHA: commit(),
@@ -88,10 +102,21 @@ func verifyApp(t *testing.T, c appCase) (Report, int) {
 	return r, runs
 }
 
+// confined reports whether this system can run a build; where it cannot, the
+// contract is a clear refusal.
+func confined() bool { return runtime.GOOS == buildConfinedOS }
+
 func useNPM(t *testing.T, present bool) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the stand-in npm is a POSIX script")
+	if confined() {
+		bashy, err := exec.LookPath("bashy")
+		if err != nil {
+			t.Fatal("bashy is needed on PATH: the build runs under bashy contain")
+		}
+		if !present {
+			bashy = filepath.Join(t.TempDir(), "no-bashy")
+		}
+		t.Setenv("BASHY_SHAPE_RUNNER", bashy)
 	}
 	bin := t.TempDir()
 	if present {
@@ -129,6 +154,10 @@ func TestVerifyBuildFailureIsNotVerified(t *testing.T) {
 		base: map[string]string{"package.json": withBuild, "src/app.tsx": "ok\n"},
 		cand: map[string]string{"src/app.tsx": "BROKEN\n"},
 	})
+	if !confined() {
+		wantRefused(t, r, runs, "cannot be confined")
+		return
+	}
 	wantRefused(t, r, runs, "build failed: `npm run build`: src/app.tsx(1,1): error TS1005")
 
 	r, runs = verifyApp(t, appCase{
@@ -147,6 +176,10 @@ func TestVerifyBuildScriptIsFrozen(t *testing.T) {
 			base: map[string]string{"package.json": withBuild, "src/app.tsx": "ok\n"},
 			cand: map[string]string{"package.json": weakened, "src/app.tsx": "BROKEN\n"},
 		})
+		if !confined() {
+			wantRefused(t, r, runs, "cannot be confined")
+			continue
+		}
 		wantRefused(t, r, runs, "error TS1005")
 	}
 }
@@ -173,6 +206,10 @@ func TestVerifyWithoutBuildStepPasses(t *testing.T) {
 func TestVerifyBuildToolMissingNamesTheFix(t *testing.T) {
 	useNPM(t, false)
 	r, runs := verifyApp(t, appCase{base: map[string]string{"package.json": withBuild}})
+	if !confined() {
+		wantRefused(t, r, runs, "cannot be confined")
+		return
+	}
 	wantRefused(t, r, runs, "build tool missing", "`bashy npm --version`")
 }
 
@@ -198,11 +235,69 @@ func TestVerifyBuildUsesOnlyInstalledDependencies(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, _ = verifyApp(t, appCase{base: app, deps: checkout})
-	if !r.Passed() {
+	if r.Passed() != confined() {
 		t.Fatalf("installed dependencies: %+v", r.Record)
 	}
 
 	r, runs = verifyApp(t, appCase{base: app, deps: checkout,
 		cand: map[string]string{"package-lock.json": `{"changed":true}`}})
 	wantRefused(t, r, runs, "changes the dependencies")
+}
+
+// A link for package.json would have the verifier write outside the clone.
+func TestVerifyBuildRefusesLinkedPackage(t *testing.T) {
+	useNPM(t, true)
+	target := filepath.Join(t.TempDir(), "outside.json")
+	if err := os.WriteFile(target, []byte(withoutBuild), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, runs := verifyApp(t, appCase{
+		base: map[string]string{"package.json": withBuild},
+		link: map[string]string{"package.json": target},
+	})
+	wantRefused(t, r, runs, "not a regular file")
+	if b, _ := os.ReadFile(target); string(b) != withoutBuild {
+		t.Fatalf("written through the link: %s", b)
+	}
+}
+
+// The build runs candidate code: it reaches no file outside its clone and no
+// network, and a link for package.json is refused before anything is written.
+func TestVerifyBuildIsConfined(t *testing.T) {
+	useNPM(t, true)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(outside, []byte("s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(t.TempDir(), "written")
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	for name, script := range map[string]string{
+		"read outside":  "cat " + outside,
+		"write outside": ": > " + probe,
+		"read home":     "ls " + home,
+		"network":       "curl -sf -m 5 " + server.URL,
+	} {
+		// The stand-in runs the probe as the app's build code would run.
+		r, _ := verifyApp(t, appCase{base: map[string]string{
+			"package.json": withBuild, "src/app.tsx": "ok\n", "probe.sh": script + "\n",
+		}})
+		if r.Passed() {
+			t.Fatalf("%s: a confined build did it: %+v", name, r.Record)
+		}
+	}
+	// The control: a probe that stays inside builds.
+	r, _ := verifyApp(t, appCase{base: map[string]string{
+		"package.json": withBuild, "src/app.tsx": "ok\n", "probe.sh": "ls . && : > inside\n",
+	}})
+	if r.Passed() != confined() {
+		t.Fatalf("inside the clone: %+v", r.Record)
+	}
+	if _, err := os.Stat(probe); err == nil {
+		t.Fatal("the build wrote outside its clone")
+	}
 }
