@@ -196,12 +196,16 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	}
 	env := Scrub(dir, s.EnvAllow, s.EnvSet)
 	var argv []string
+	var cleaner OCICleaner
 	if s.Level == LevelSandbox {
 		// The host never resolves the candidate's interpreter: it runs
 		// inside the image, by name, where the image's PATH finds it.
 		oci := s.OCI
 		if oci == nil {
 			oci = BashyOCI{}
+		}
+		if c, ok := oci.(OCICleaner); ok {
+			cleaner = c
 		}
 		argv, err = oci.Argv(dir, append([]string{filepath.Base(s.Argv[0])}, s.Argv[1:]...), env, s)
 		if err != nil {
@@ -262,6 +266,11 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	case waitErr = <-done:
 	case <-rctx.Done():
 		kill(cmd.Process.Pid)
+		if cleaner != nil {
+			cctx, ccancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_ = cleaner.Cleanup(cctx)
+			ccancel()
+		}
 		waitErr = <-done
 		if ctx.Err() == nil {
 			res.Limited = "timeout"
@@ -273,6 +282,11 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	case l := <-limited:
 		res.Limited = l
 	default:
+	}
+	if cleaner != nil && (res.Limited != "" || waitErr != nil) {
+		cctx, ccancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_ = cleaner.Cleanup(cctx)
+		ccancel()
 	}
 	if waitErr == nil {
 		res.ExitCode = 0

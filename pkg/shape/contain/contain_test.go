@@ -10,7 +10,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // helperArg as os.Args[1] turns the test binary into the helper process the
@@ -65,6 +67,8 @@ func helperMain(args []string) int {
 		for _, a := range args[1:] {
 			fmt.Println(a)
 		}
+	case "sleep":
+		time.Sleep(10 * time.Second)
 	default:
 		fmt.Fprintln(os.Stderr, "unknown helper mode", args[0])
 		return 2
@@ -393,5 +397,83 @@ func TestSandboxZeroSetupDefaultImage(t *testing.T) {
 	b, _ := os.ReadFile(out.Name())
 	if string(b) != "bashy\n-c\ntrue\n" {
 		t.Fatalf("launcher output = %q", b)
+	}
+}
+
+type cleaningFakeOCI struct {
+	cleaned atomic.Int32
+}
+
+func (f *cleaningFakeOCI) Argv(_ string, _, _ []string, _ Spec) ([]string, error) {
+	return []string{helperExe, helperArg, "sleep"}, nil
+}
+
+func (f *cleaningFakeOCI) Cleanup(_ context.Context) error {
+	f.cleaned.Add(1)
+	return nil
+}
+
+func TestBashyOCIHardenedAndTimeoutCleanup(t *testing.T) {
+	dir := filepath.Join(string(filepath.Separator)+"clone", "c1")
+	spec := Spec{Dir: dir, MaxRSSBytes: 2 << 30, MaxProcs: 256}
+	env := []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "NODE_ENV=production"}
+
+	b := BashyOCI{
+		Bin:          "bashy",
+		Image:        "docker.io/library/node:22-slim@sha256:" + strings.Repeat("a", 64),
+		Name:         "bashy-nodebuild-test1",
+		AllowNetwork: false,
+		Hardened:     true,
+		PassPATH:     true,
+	}
+	got, err := b.Argv(dir, []string{"npm", "run", "build"}, env, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := " " + strings.Join(got, " ") + " "
+	for _, want := range []string{
+		" --network=none ",
+		" --name bashy-nodebuild-test1 ",
+		" --stop-timeout 1 ",
+		" --cap-drop=ALL ",
+		" --security-opt=no-new-privileges ",
+		" --read-only ",
+		" --tmpfs /tmp:rw,nosuid,nodev,size=512m ",
+		" --unsetenv-all ",
+		" --memory 2147483648 ",
+		" --memory-swap 2147483648 ",
+		" --pids-limit 256 ",
+		" -e PATH=/usr/local/bin:/usr/bin:/bin ",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("hardened argv missing %q:\n%q", want, got)
+		}
+	}
+
+	bNet := b
+	bNet.AllowNetwork = true
+	gotNet, err := bNet.Argv(dir, []string{"npm", "ci", "--ignore-scripts"}, env, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if containsArg(gotNet, "--network=none") {
+		t.Fatalf("AllowNetwork=true must omit --network=none: %q", gotNet)
+	}
+
+	// Timeout must invoke OCICleaner.Cleanup so no container lingers.
+	clone := t.TempDir()
+	oci := &cleaningFakeOCI{}
+	res, err := Run(context.Background(), Spec{
+		Dir: clone, Argv: []string{"npm", "run", "build"}, Level: LevelSandbox,
+		Cap: "read", Effects: []string{"read"}, OCI: oci, Timeout: 150 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if res.Limited != "timeout" {
+		t.Fatalf("Limited = %q, want timeout", res.Limited)
+	}
+	if oci.cleaned.Load() == 0 {
+		t.Fatal("OCICleaner.Cleanup was not called on timeout")
 	}
 }

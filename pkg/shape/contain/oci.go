@@ -4,11 +4,20 @@
 package contain
 
 import (
+	"context"
 	"os"
+	"os/exec"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
 )
+
+// OCICleaner is optionally implemented by an OCIRunner that assigns an explicit
+// container name and needs forcible removal on timeout, cancellation, or exit.
+type OCICleaner interface {
+	Cleanup(ctx context.Context) error
+}
 
 // OCIRunner turns a LevelSandbox run into the host command that launches it
 // in a container. contain then runs that command under its ordinary guards
@@ -76,6 +85,38 @@ type BashyOCI struct {
 	Bin string
 	// Image overrides $BASHY_SANDBOX_IMAGE and the release default.
 	Image string
+	// Name sets --name on the container so Cleanup can forcibly remove it on
+	// timeout or cancellation.
+	Name string
+	// AllowNetwork permits container networking (used only for Phase 1
+	// `npm ci --ignore-scripts`). False (the default) forces --network=none.
+	AllowNetwork bool
+	// Hardened adds --cap-drop=ALL, --security-opt=no-new-privileges,
+	// --read-only, private /tmp tmpfs, --unsetenv-all, --stop-timeout 1,
+	// --memory-swap matching MaxRSSBytes, and --userns=keep-id on Linux.
+	Hardened bool
+	// PassPATH forwards PATH from env as -e PATH=... (needed with Hardened
+	// because --unsetenv-all clears the image's default PATH).
+	PassPATH bool
+}
+
+// Cleanup implements OCICleaner by forcibly removing the named container.
+func (b BashyOCI) Cleanup(ctx context.Context) error {
+	name := strings.TrimSpace(b.Name)
+	if name == "" {
+		return nil
+	}
+	bin := b.Bin
+	if bin == "" {
+		bin = "bashy"
+	}
+	path, err := resolveOnPath(bin)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, path, "oci", "rm", "-f", "-i", name)
+	cmd.Env = Scrub("", launcherEnv, nil)
+	return cmd.Run()
 }
 
 // Argv implements OCIRunner.
@@ -94,17 +135,40 @@ func (b BashyOCI) Argv(dir string, argv, env []string, s Spec) ([]string, error)
 	if bin == "" {
 		bin = "bashy"
 	}
-	out := []string{bin, "oci", "run", "--rm", "-i", "--network=none",
-		"-v", dir + ":" + ociWorkdir, "-w", ociWorkdir}
+	out := []string{bin, "oci", "run", "--rm", "-i"}
+	if !b.AllowNetwork {
+		out = append(out, "--network=none")
+	}
+	if name := strings.TrimSpace(b.Name); name != "" {
+		out = append(out, "--name", name)
+	}
+	if b.Hardened {
+		out = append(out,
+			"--stop-timeout", "1",
+			"--cap-drop=ALL",
+			"--security-opt=no-new-privileges",
+			"--read-only",
+			"--tmpfs", "/tmp:rw,nosuid,nodev,size=512m",
+			"--unsetenv-all",
+		)
+		if runtime.GOOS == "linux" {
+			out = append(out, "--userns=keep-id")
+		}
+	}
+	out = append(out, "-v", dir+":"+ociWorkdir, "-w", ociWorkdir)
 	if s.MaxRSSBytes > 0 {
-		out = append(out, "--memory", strconv.FormatUint(s.MaxRSSBytes, 10))
+		mem := strconv.FormatUint(s.MaxRSSBytes, 10)
+		out = append(out, "--memory", mem)
+		if b.Hardened {
+			out = append(out, "--memory-swap", mem)
+		}
 	}
 	if s.MaxProcs > 0 {
 		out = append(out, "--pids-limit", strconv.Itoa(s.MaxProcs))
 	}
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
-		if k == "PATH" {
+		if k == "PATH" && !b.PassPATH {
 			continue // the image's own PATH finds its interpreter
 		}
 		out = append(out, "-e", k+"="+containerPath(containerPath(v, dir), s.Dir))
