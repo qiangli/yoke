@@ -116,9 +116,9 @@ type Options struct {
 	// so it outranks containment, the environment and a tool's own default
 	// (agentlaunch.Options.DenyUnsafe).
 	DenyUnsafe bool
-	// NoTrust skips automatic vendor trust preseed and automatic approval of
-	// trust/permission prompts, stopping the turn with ErrPermissionRequired
-	// instead (used by read-only group chat turns).
+	// NoTrust keeps one-shot turns on the non-interactive pipe path, skipping
+	// PTY, vendor trust preseed, and automatic prompt approval (used by
+	// read-only group chat turns).
 	NoTrust bool
 	shaping bool
 	// AllowPremium is the explicit human override for urgent work that may cross
@@ -570,39 +570,26 @@ func recordDispatch(ctx context.Context, cmd *exec.Cmd) error {
 	return card.RecordDispatch(cmd.Process.Pid, card.Nick)
 }
 
-func (r execRunner) runPTY(ctx context.Context, cmd *exec.Cmd, agent string, permWatch *permissionPromptWatcher) (string, int, error) {
+func (r execRunner) runPTY(ctx context.Context, cmd *exec.Cmd, agent string) (string, int, error) {
 	var buf bytes.Buffer
 	sink := captureOutput(ctx, &buf)
-	var dialogs *agentpty.DialogGuard
-	if r.noTrust {
-		// Disable trustClearTap and block automated keystrokes into any dialog;
-		// permWatch terminates the turn as soon as a trust/permission prompt appears.
-		dialogs = agentpty.NewDialogGuard(nil)
-	}
 	// Reflex coach (P2a): a pty invoke/delegate HAS a control socket, so this is
 	// the full detect+steer path — the same protection weave gets. Off with
-	// BASHY_NO_COACH. Disabled under NoTrust so no automated steers fire.
+	// BASHY_NO_COACH.
 	var coach *Coach
-	if ReflexEnabled() && !r.noTrust {
+	if ReflexEnabled() {
 		coach = newPTYCoach(agent, r.ctlSock, r.catalog)
 		sink = io.MultiWriter(sink, coach)
-	}
-	if permWatch != nil {
-		sink = permWatch.wrapStream(sink, "pty", 0)
 	}
 	exit, killReason, err := agentpty.Run(cmd, sink, agentpty.Options{
 		OnStart:          func(string) error { return recordDispatch(ctx, cmd) },
 		CtlSock:          r.ctlSock,
-		Dialogs:          dialogs,
 		KillOnParentExit: r.killOnParentExit,
 		// Always capture. The caller records this turn; the human, if there is
 		// one, is watching through an observer rather than typing at the agent.
 		Capture: true,
 	})
 	NoteCoach(coach, nil)
-	if permWatch != nil && permWatch.Triggered() {
-		return "", 1, ErrPermissionRequired
-	}
 	out := buf.String()
 	if err != nil {
 		return out, exit, err
@@ -668,6 +655,27 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 			return "", 1, err
 		}
 	}
+	// Attach to a PTY once the command — and above all its environment — is
+	// fully built, so the PTY path cannot diverge from the pipe path in what the
+	// agent actually inherits. On Windows there is no PTY: fall through to the
+	// pipe rather than failing, since a run without trust-clearing and steering
+	// is degraded, not broken. NoTrust stays pipe-only.
+	if r.pty && !r.noTrust && agentpty.Supported() {
+		cmd := agentCommand(ctx, agent, args, cwd)
+		defer func() { observeBudgetProcess(ctx, cmd) }()
+		// Prevention before cure. A trust prompt that never appears cannot be
+		// mis-answered, cannot be raced, and costs nothing to avoid — so the
+		// tool's own config is seeded first, and agentpty's reactive gate clearing
+		// is the backstop for the prompts a preseed does not cover.
+		//
+		// Best-effort: an unwritable config is a reason to fall back on clearing
+		// the prompt, never a reason to refuse to launch the agent.
+		if p, ok := agentctl.ProfileFor(profile); ok && p.Preseed != "" {
+			_ = agentctl.ApplyTrustPreseed(cmd.Dir, p.Preseed)
+		}
+		return judgeToolFailure(launch, hasLaunch)(r.runPTY(ctx, cmd, profile))
+	}
+
 	var permWatch *permissionPromptWatcher
 	runCtx := ctx
 	if r.noTrust {
@@ -678,29 +686,6 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 	}
 	cmd := agentCommand(runCtx, agent, args, cwd)
 	defer func() { observeBudgetProcess(ctx, cmd) }()
-
-	// Attach to a PTY once the command — and above all its environment — is
-	// fully built, so the PTY path cannot diverge from the pipe path in what the
-	// agent actually inherits. On Windows there is no PTY: fall through to the
-	// pipe rather than failing, since a run without trust-clearing and steering
-	// is degraded, not broken.
-	if r.pty && agentpty.Supported() {
-		// Prevention before cure. A trust prompt that never appears cannot be
-		// mis-answered, cannot be raced, and costs nothing to avoid — so the
-		// tool's own config is seeded first, and agentpty's reactive gate clearing
-		// is the backstop for the prompts a preseed does not cover.
-		//
-		// Best-effort: an unwritable config is a reason to fall back on clearing
-		// the prompt, never a reason to refuse to launch the agent.
-		// Read-only group turns (NoTrust) deliberately skip preseed so no vendor
-		// trust or permission file is created or modified.
-		if !r.noTrust {
-			if p, ok := agentctl.ProfileFor(profile); ok && p.Preseed != "" {
-				_ = agentctl.ApplyTrustPreseed(cmd.Dir, p.Preseed)
-			}
-		}
-		return judgeToolFailure(launch, hasLaunch)(r.runPTY(runCtx, cmd, profile, permWatch))
-	}
 
 	// Own process group, so cancelling this turn can reach the agent's CHILDREN.
 	// Set only on the pipe path: the PTY path needs Setsid (the subagent must be a

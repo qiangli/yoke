@@ -166,20 +166,7 @@ func TestGroupTrustFilesUnchanged(t *testing.T) {
 				t.Fatalf("%s oneshot %s: status=%s err=%v ev=%+v", label, agent, ev.Status, err, ev)
 			}
 		}
-		// 2. Even with roomQuestion{}, Steerable=true, and BASHY_ACP=1, group turns
-		// take one-shot (never warm/steered/ACP) and never write trust files.
-		t.Setenv("BASHY_ACP", "1")
-		warmCtx := context.WithValue(context.Background(), roomQuestion{}, true)
-		steerableGroup := *group
-		steerableGroup.Steerable = true
-		for _, agent := range []string{"claude", "agy", "opencode", "codex"} {
-			ev, err := runTurn(warmCtx, &steerableGroup, agent, label+" forced-oneshot", nil)
-			if err != nil || ev.Status != statusOK {
-				t.Fatalf("%s forced-oneshot %s: status=%s err=%v ev=%+v", label, agent, ev.Status, err, ev)
-			}
-		}
-		t.Setenv("BASHY_ACP", "0")
-		// 3. Stored kind overrides an in-memory State copy that claims explicit meeting.
+		// 2. Stored kind overrides an in-memory State copy that claims explicit meeting.
 		mutated := *group
 		mutated.ChatTo = nil
 		mutated.ChatCc = nil

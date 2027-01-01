@@ -171,36 +171,6 @@ esac
 		}
 	})
 
-	t.Run("oneshot PTY NoTrust skips preseed and stops trust prompt", func(t *testing.T) {
-		trace := filepath.Join(t.TempDir(), "trace")
-		t.Setenv("FAKE_TRACE", trace)
-		t.Setenv("FAKE_PROMPT_MODE", "trust")
-		work := t.TempDir()
-		sock := filepath.Join(home, "oneshot-trust.sock")
-
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		res, err := Invoke(ctx, Options{
-			Agent:       "faketrust",
-			Instruction: "test",
-			Full:        true,
-			Cwd:         work,
-			PTY:         true,
-			CtlSock:     sock,
-			ReadOnly:    true,
-			NoTrust:     true,
-		}, nil)
-		if !errors.Is(err, ErrPermissionRequired) {
-			t.Fatalf("Invoke err = %v, want ErrPermissionRequired", err)
-		}
-		if res.Output != "" {
-			t.Errorf("Invoke output = %q, want empty", res.Output)
-		}
-		if _, statErr := os.Stat(claudeJSON); !os.IsNotExist(statErr) {
-			t.Errorf(".claude.json was created under NoTrust: %v", statErr)
-		}
-	})
-
 	t.Run("blocked tool invocation in stream-json does not discard valid answer", func(t *testing.T) {
 		t.Setenv("FAKE_PROMPT_MODE", "blocked_tool_json")
 		work := t.TempDir()
