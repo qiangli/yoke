@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/fleet"
 )
 
 // The `sense:` observation contract (Sprint 284 M1, decided by the sprint
@@ -131,6 +133,9 @@ func senseAllowed(rd SenseReading, principal string) bool {
 	if len(rd.Principals) == 0 {
 		return true
 	}
+	if fleet.IsUnnamedAgent(principal) {
+		return false // a session started without a name is on no list
+	}
 	for _, p := range rd.Principals {
 		if p == principal {
 			return true
@@ -142,3 +147,6 @@ func senseAllowed(rd SenseReading, principal string) bool {
 // errEmptySenseID reports `kb show sense:` with no id; it surfaces as an
 // outcome-`error` envelope, like ref.ErrEmptyID does for vocabulary kinds.
 var errEmptySenseID = errors.New("sense: a ref needs an id after the kind — sense:<id>, as in sense:cpu-0")
+
+// SenseAdmits reports whether principal may read rd.
+func SenseAdmits(rd SenseReading, principal string) bool { return senseAllowed(rd, principal) }

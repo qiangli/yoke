@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/steward"
 )
@@ -240,6 +241,10 @@ func (entry Link) heldBy(actor caller) bool {
 	// person holds the owner link, and a person can hold no other link, so a
 	// person-kind principal carrying an agent holder's name is not that holder.
 	if actor.person != (entry.Label == "owner") {
+		return false
+	}
+	// A session started without a name holds no seat, whatever a record says.
+	if !actor.person && fleet.IsUnnamedAgent(actor.name) {
 		return false
 	}
 	if entry.instance != "" {

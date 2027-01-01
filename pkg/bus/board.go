@@ -1456,6 +1456,10 @@ func ResolveSendTarget(target string) (addr, kind string, ok bool) {
 // `dhnt:agent/Omar` resolves the same agent `codex-gpt5.6-sol` does.
 func resolveAgentName(target string) (string, bool) {
 	canon := strings.TrimSpace(target)
+	// The name of a session started without one is no registered agent's.
+	if fleet.IsUnnamedAgent(canon) {
+		return "", false
+	}
 	if FleetResolveName != nil {
 		if n := strings.TrimSpace(FleetResolveName(target)); n != "" {
 			canon = n

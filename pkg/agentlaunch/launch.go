@@ -1166,17 +1166,45 @@ func launcherMark(kv string) bool {
 // and its session claim. A started session gets its own name from its start, or
 // none. The person's name in BASHY_PRINCIPAL stays: it names who the work is
 // for, not a session.
+//
+// Where the starter was an agent, the result names the started session
+// fleet.UnnamedAgent until its start gives it a name of its own (PrincipalEnv),
+// so a session started without a name is never taken for the person. Where
+// the starter was the person nothing is added.
 func WithoutStarterName(env []string) []string {
-	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+	agent := false
+	out := slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		switch name, value, _ := strings.Cut(kv, "="); name {
-		case "BASHY_AGENT", "BASHY_AGENT_ID", "BASHY_AGENT_BINDING", "WEAVE_AGENT",
-			InstanceEnv, InstanceUUIDEnv, InstanceFamilyEnv, InstanceLabelEnv, SessionClaimEnv:
+		case "BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", InstanceEnv, InstanceUUIDEnv:
+			agent = agent || strings.TrimSpace(value) != ""
+			return true
+		case "BASHY_AGENT_BINDING", InstanceFamilyEnv, InstanceLabelEnv, SessionClaimEnv:
 			return true
 		case "BASHY_PRINCIPAL":
-			return strings.HasPrefix(strings.TrimSpace(value), "dhnt:agent/")
+			if strings.HasPrefix(strings.TrimSpace(value), "dhnt:agent/") {
+				agent = true
+				return true
+			}
 		}
 		return false
 	})
+	if !agent {
+		return out
+	}
+	return append(out,
+		"BASHY_AGENT="+fleet.UnnamedAgent,
+		"BASHY_AGENT_ID="+fleet.UnnamedAgent,
+		"BASHY_PRINCIPAL=dhnt:agent/"+fleet.UnnamedAgent,
+	)
+}
+
+// unnamedEntry reports a name variable that holds fleet.UnnamedAgent.
+func unnamedEntry(kv string) bool {
+	switch name, value, _ := strings.Cut(kv, "="); name {
+	case "BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", "BASHY_PRINCIPAL":
+		return fleet.IsUnnamedAgent(value)
+	}
+	return false
 }
 
 func PrincipalEnv(base []string, l Launch) []string {
@@ -1194,6 +1222,7 @@ func PrincipalEnv(base []string, l Launch) []string {
 		case strings.HasPrefix(kv, "BASHY_PRINCIPAL="),
 			strings.HasPrefix(kv, "BASHY_AGENT_ID="),
 			strings.HasPrefix(kv, "BASHY_AGENT_BINDING="),
+			unnamedEntry(kv), // the launch names the session: see WithoutStarterName
 			launcherMark(kv):
 		default:
 			out = append(out, kv)

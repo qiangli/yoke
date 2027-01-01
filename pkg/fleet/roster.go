@@ -44,6 +44,9 @@ func (r Roster) Validate() error {
 		if m == "" {
 			return fmt.Errorf("fleet: roster %q: empty member", r.Name)
 		}
+		if IsUnnamedAgent(m) {
+			return fmt.Errorf("fleet: roster %q: %q names a session started without a name and cannot be a member", r.Name, m)
+		}
 		if seen[m] {
 			return fmt.Errorf("fleet: roster %q: duplicate member %q", r.Name, m)
 		}
@@ -52,6 +55,9 @@ func (r Roster) Validate() error {
 	for role, who := range r.Roles {
 		if strings.TrimSpace(role) == "" || strings.TrimSpace(who) == "" {
 			return fmt.Errorf("fleet: roster %q: role entries need a name and a value", r.Name)
+		}
+		if IsUnnamedAgent(who) {
+			return fmt.Errorf("fleet: roster %q: %q names a session started without a name and cannot fill role %q", r.Name, who, role)
 		}
 	}
 	return nil

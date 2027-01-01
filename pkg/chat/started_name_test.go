@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/agentlaunch"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/team"
 )
@@ -56,11 +57,14 @@ func TestStartedSessionCarriesItsOwnNameOrNone(t *testing.T) {
 			if strings.Contains(v, "starter") {
 				t.Errorf("%s: %s=%s is the starter's", name, k, v)
 			}
-			if !c.named && envCount(c.env, k) != 0 {
-				t.Errorf("%s: %s=%q, want no name at all", name, k, v)
-			}
 		}
 		if !c.named {
+			// Started by an agent without a name: the one name nothing is held under.
+			for k, want := range map[string]string{"BASHY_AGENT": fleet.UnnamedAgent, "BASHY_AGENT_ID": fleet.UnnamedAgent, "BASHY_PRINCIPAL": "dhnt:agent/" + fleet.UnnamedAgent} {
+				if v := envValue(c.env, k); v != want || envCount(c.env, k) != 1 {
+					t.Errorf("%s: %s=%q (%d entries), want %q once", name, k, v, envCount(c.env, k), want)
+				}
+			}
 			continue
 		}
 		if id, p := envValue(c.env, "BASHY_AGENT_ID"), envValue(c.env, "BASHY_PRINCIPAL"); id != "child" || p != "dhnt:agent/child" {
@@ -125,8 +129,8 @@ func TestStartedAgentSpeaksAndSitsAsItself(t *testing.T) {
 		t.Error("the started agent sits in its starter's seat")
 	}
 	become(bare)
-	if who := principal.ResolveCaller(); who.Agent == "starter" || who.Instance == "starter" {
-		t.Errorf("a session started without a name resolves to its starter: %+v", who)
+	if who := principal.ResolveCaller(); who.Agent != fleet.UnnamedAgent || who.Person != "" || who.Instance != "" {
+		t.Errorf("a session started without a name resolves to %+v, want the agent %s", who, fleet.UnnamedAgent)
 	}
 	if seated() {
 		t.Error("a session started without a name sits in its starter's seat")

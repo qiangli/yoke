@@ -908,7 +908,11 @@ func ownSeatEnv(env []string, l Launch, opt SessionOptions) []string {
 	}
 	named := toAgentLaunch(l).Named()
 	env = slices.DeleteFunc(slices.Clone(env), func(pair string) bool {
-		switch name, value, _ := strings.Cut(pair, "="); name {
+		name, value, _ := strings.Cut(pair, "=")
+		if !named && fleet.IsUnnamedAgent(value) {
+			return false // the name of a session an agent started without one stays
+		}
+		switch name {
 		case "BASHY_AGENT_ID", "BASHY_AGENT_BINDING": // a named launch has just set its own
 			return !named
 		case "BASHY_PRINCIPAL":

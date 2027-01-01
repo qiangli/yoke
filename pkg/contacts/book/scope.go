@@ -16,6 +16,7 @@ import (
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
 	busevent "github.com/qiangli/yoke/pkg/bus/event"
+	"github.com/qiangli/yoke/pkg/fleet"
 )
 
 const (
@@ -118,6 +119,9 @@ func SetRule(rule Rule) error {
 		strings.TrimSpace(rule.Agent) != rule.Agent || strings.TrimSpace(rule.Target) != rule.Target ||
 		strings.ContainsAny(rule.Agent+rule.Target, "\r\n\x00") || rule.Target == "circle:" {
 		return errors.New("contacts: specify an agent and a contact ID, email, circle:<name>, or *")
+	}
+	if fleet.IsUnnamedAgent(rule.Agent) {
+		return fmt.Errorf("contacts: %q names a session started without a name and cannot hold a rule", rule.Agent)
 	}
 	if email := Email(rule.Target); email != "" && !strings.HasPrefix(rule.Target, "circle:") {
 		rule.Target = email
@@ -236,7 +240,8 @@ func Authorize(agent, action string, target Target, route string) error {
 		return err
 	}
 	rules, policyErr := readRules(dir)
-	allowed := policyErr == nil && allowTarget(rules, agent, action, target)
+	// A session started without a name holds no rule, not even one for "*".
+	allowed := policyErr == nil && !fleet.IsUnnamedAgent(agent) && allowTarget(rules, agent, action, target)
 	entry := Decision{Time: time.Now().UTC(), Agent: agent, Action: action, Contact: target.ID, Decision: "refused", Route: route}
 	if entry.Contact == "" {
 		entry.Contact = target.Email

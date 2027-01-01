@@ -221,6 +221,11 @@ func SameHolder(a, b principal.Ref) bool { return sameHolder(a, b) }
 // must never reuse the parent's claim. Name and host identify a holder when
 // one side carries no episode (a legacy or unattributed identity).
 func sameHolder(a, b principal.Ref) bool {
+	// Sessions started without a name all carry one name: none of them is
+	// another's holder, so a claim under that name is nobody's to reuse.
+	if principal.IsUnnamedAgent(a.Name) || principal.IsUnnamedAgent(b.Name) {
+		return false
+	}
 	if a.Episode != "" && b.Episode != "" {
 		return a.Episode == b.Episode && a.Name != "" && a.Name == b.Name && a.Host == b.Host
 	}
