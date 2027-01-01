@@ -343,6 +343,12 @@ func (s Service) autoDecide(ctx context.Context, c Candidate, justVerified bool)
 	if err != nil {
 		return out, err
 	}
+	if dbDiff, derr := s.inspectDatabaseChange(&c, dir); derr != nil {
+		return s.waiting(ctx, c, "its database changes could not be checked")
+	} else if dbDiff.Any() || len(dbDiff.Deleted) > 0 {
+		_ = SaveCandidate(dir, c)
+		return s.waiting(ctx, c, c.DatabaseChange.Message)
+	}
 	effects, err := s.candidateEffects(ctx, c, dir)
 	if err != nil {
 		return s.waiting(ctx, c, "its effects could not be read")

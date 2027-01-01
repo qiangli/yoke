@@ -4,6 +4,7 @@
 package webconsole
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	shapecore "github.com/qiangli/yoke/pkg/shape"
 	shape "github.com/qiangli/yoke/pkg/shape/state"
 	shapeverify "github.com/qiangli/yoke/pkg/shape/verify"
 	"github.com/qiangli/yoke/pkg/src"
@@ -158,5 +160,118 @@ func TestShapeHistoryUndoAcrossDatabaseChangeRefused(t *testing.T) {
 	post("/api/shape/notes/history/undo", "", http.StatusOK)
 	if st := readState(); st.ActiveRevision != vMig {
 		t.Fatalf("after non-DB console undo: active=%s, want %s", st.ActiveRevision, vMig)
+	}
+}
+
+func TestConsoleDatabaseChangeMarkAndAccept(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	work := filepath.Join(t.TempDir(), "work")
+	if err := copyTree(filepath.Join(notesFixture, "app"), work); err != nil {
+		t.Fatal(err)
+	}
+	r, err := gogit.PlainInit(work, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := r.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wt.AddWithOptions(&gogit.AddOptions{All: true}); err != nil {
+		t.Fatal(err)
+	}
+	baseHash, err := wt.Commit("notes: base", &gogit.CommitOptions{Author: &object.Signature{
+		Name: "history-fixture", Email: "history@example.test", When: time.Now(),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(home, "src", "local", "notes")
+	if _, err := gogit.PlainClone(source, false, &gogit.CloneOptions{URL: work}); err != nil {
+		t.Fatal(err)
+	}
+	sr, err := gogit.PlainOpen(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sr.Storer.SetReference(plumbing.NewHashReference("refs/heads/pristine", baseHash)); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := productionShapeOptions()
+	opts.Home, opts.WorkRoot, opts.Runner = home, filepath.Join(t.TempDir(), "shape-work"), shapedFixtureRunner(t)
+	opts.Verifier = productionVerifier{home: home, runner: shapeverify.TrustedRunner{Bin: shapedFixtureRunner(t)[0], Effects: []string{"read"}}}
+	opts.Activator.(*productionActivator).home = home
+	panel := Panel{Name: "notes", Label: "Notes", Path: "/notes/", ShapedSource: source, Auth: AuthSystem, Source: "registered", Available: true}
+	pairPath := filepath.Join(home, "pairing.json")
+	sessions := websession.NewStore(time.Hour, []byte("test-key-test-key-test-key-32byt"))
+	h := newTestHandler(t, Options{
+		RequireLogin: true, Sessions: sessions,
+		Pairing: true, PairStorePath: pairPath, Panels: []Panel{panel}, Shape: opts,
+	})
+	pairs := newPairStore(pairPath)
+	alice := pairedPrincipal(t, h, pairs, "alice")
+	bob := pairedPrincipal(t, h, pairs, "bob")
+	const peer = "192.0.2.20:5555"
+
+	svc := shapecore.Service{
+		App: shapecore.App{Name: "notes", SourceDir: source},
+		Options: shapecore.Options{
+			Home:      home,
+			WorkRoot:  opts.WorkRoot,
+			Verifier:  opts.Verifier,
+			Activator: opts.Activator,
+		},
+	}
+	ws := t.TempDir()
+	if err := copyTree(filepath.Join(notesFixture, "app"), ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, "prisma", "migrations", "20270101_init"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "prisma", "migrations", "20270101_init", "migration.sql"), []byte("create table notes (id int);\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cand, err := svc.Import(t.Context(), shapecore.Caller{Principal: "device:alice", Actor: "device:alice", RepresentedUser: "device:alice"}, shapecore.Wish{Request: "Add notes migration"}, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// GET candidate shows database_change mark and tool hint before approval.
+	w := do(h, http.MethodGet, "/api/shape/notes/candidates/"+cand.ID, peer, alice)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET candidate = %d: %s", w.Code, w.Body.String())
+	}
+	var got Candidate
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.DatabaseChange == nil || got.DatabaseChange.Notice != "changes the database, cannot be undone" ||
+		!strings.Contains(got.DatabaseChange.Message, "npx prisma migrate deploy") {
+		t.Fatalf("console candidate missing DB mark/tool: %+v", got.DatabaseChange)
+	}
+
+	// Approve before acceptance is refused (409).
+	w = send(h, http.MethodPost, "/api/shape/notes/candidates/"+cand.ID+"/approve", peer, alice, "")
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "changes the database, cannot be undone") {
+		t.Fatalf("console approve before accept = %d: %s", w.Code, w.Body.String())
+	}
+
+	// Bob (another principal) cannot accept alice's candidate.
+	w = send(h, http.MethodPost, "/api/shape/notes/candidates/"+cand.ID+"/accept-db", peer, bob, "")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("bob accept-db = %d, want 404: %s", w.Code, w.Body.String())
+	}
+
+	// Alice accepts, then approves.
+	w = send(h, http.MethodPost, "/api/shape/notes/candidates/"+cand.ID+"/accept-db", peer, alice, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("alice accept-db = %d: %s", w.Code, w.Body.String())
+	}
+	w = send(h, http.MethodPost, "/api/shape/notes/candidates/"+cand.ID+"/approve", peer, alice, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("alice approve after accept-db = %d: %s", w.Code, w.Body.String())
 	}
 }

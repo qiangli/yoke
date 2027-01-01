@@ -145,49 +145,51 @@ type CoverageSummary struct {
 type Candidate struct {
 	SupersededBy string `json:"superseded_by,omitempty"`
 	// WishCaller preserves the generation identity and scope context for a redo.
-	WishCaller          *Caller          `json:"wish_caller,omitempty"`
-	Publication         *Publication     `json:"publication,omitempty"`
-	Why                 string           `json:"why,omitempty"`
-	Expect              string           `json:"expect,omitempty"`
-	Source              Source           `json:"source,omitempty,omitzero"`
-	ProgramPreview      *ProgramPreview  `json:"program_preview,omitempty"`
-	ActivationPrincipal string           `json:"activation_principal,omitempty"`
-	ArtifactPath        string           `json:"artifact_path,omitempty"`
-	ProgramPolicy       string           `json:"program_policy,omitempty"`
-	ID                  string           `json:"id"`
-	App                 string           `json:"app"`
-	Principal           string           `json:"principal"`
-	Request             string           `json:"request"`
-	Reproduction        string           `json:"reproduction,omitempty"`
-	Expected            string           `json:"expected,omitempty"`
-	Evidence            string           `json:"evidence,omitempty"`
-	Page                string           `json:"page,omitempty"`
-	Element             string           `json:"element,omitempty"`
-	Kind                string           `json:"kind,omitempty"`
-	Status              string           `json:"status"`
-	Error               string           `json:"error,omitempty"`
-	BaseRev             string           `json:"base_rev,omitempty"`
-	Rev                 string           `json:"rev,omitempty"`
-	Agent               string           `json:"agent,omitempty"`
-	Identity            string           `json:"agent_identity,omitempty"`
-	Receipt             string           `json:"agent_receipt,omitempty"`
-	Coverage            *CoverageSummary `json:"coverage,omitempty"`
-	Next                []string         `json:"next,omitempty"`
-	Verdict             *Verdict         `json:"verdict,omitempty"`
-	SpecReview          *SpecReview      `json:"spec_review,omitempty"`
-	NewApp              json.RawMessage  `json:"new_app,omitempty"`
-	Deciding            bool             `json:"deciding,omitempty"`
-	Created             time.Time        `json:"created"`
-	Actor               string           `json:"actor,omitempty"`
-	RepresentedUser     string           `json:"represented_user,omitempty"`
-	Scope               string           `json:"scope,omitempty"`
-	AppKind             string           `json:"app_kind,omitempty"`
-	Story               string           `json:"story,omitempty"`
-	Todo                string           `json:"todo,omitempty"`
-	TrackingItem        string           `json:"tracking_item,omitempty"`
-	TrackingRoot        string           `json:"tracking_root,omitempty"`
-	Workspace           string           `json:"workspace,omitempty"`
-	Artifact            string           `json:"artifact,omitempty"`
+	WishCaller          *Caller             `json:"wish_caller,omitempty"`
+	Publication         *Publication        `json:"publication,omitempty"`
+	Why                 string              `json:"why,omitempty"`
+	Expect              string              `json:"expect,omitempty"`
+	Source              Source              `json:"source,omitempty,omitzero"`
+	ProgramPreview      *ProgramPreview     `json:"program_preview,omitempty"`
+	ActivationPrincipal string              `json:"activation_principal,omitempty"`
+	ArtifactPath        string              `json:"artifact_path,omitempty"`
+	ProgramPolicy       string              `json:"program_policy,omitempty"`
+	ID                  string              `json:"id"`
+	App                 string              `json:"app"`
+	Principal           string              `json:"principal"`
+	Request             string              `json:"request"`
+	Reproduction        string              `json:"reproduction,omitempty"`
+	Expected            string              `json:"expected,omitempty"`
+	Evidence            string              `json:"evidence,omitempty"`
+	Page                string              `json:"page,omitempty"`
+	Element             string              `json:"element,omitempty"`
+	Kind                string              `json:"kind,omitempty"`
+	Status              string              `json:"status"`
+	Error               string              `json:"error,omitempty"`
+	BaseRev             string              `json:"base_rev,omitempty"`
+	Rev                 string              `json:"rev,omitempty"`
+	Agent               string              `json:"agent,omitempty"`
+	Identity            string              `json:"agent_identity,omitempty"`
+	Receipt             string              `json:"agent_receipt,omitempty"`
+	Coverage            *CoverageSummary    `json:"coverage,omitempty"`
+	Next                []string            `json:"next,omitempty"`
+	Verdict             *Verdict            `json:"verdict,omitempty"`
+	SpecReview          *SpecReview         `json:"spec_review,omitempty"`
+	DatabaseChange      *DatabaseChange     `json:"database_change,omitempty"`
+	DatabaseAcceptance  *DatabaseAcceptance `json:"database_acceptance,omitempty"`
+	NewApp              json.RawMessage     `json:"new_app,omitempty"`
+	Deciding            bool                `json:"deciding,omitempty"`
+	Created             time.Time           `json:"created"`
+	Actor               string              `json:"actor,omitempty"`
+	RepresentedUser     string              `json:"represented_user,omitempty"`
+	Scope               string              `json:"scope,omitempty"`
+	AppKind             string              `json:"app_kind,omitempty"`
+	Story               string              `json:"story,omitempty"`
+	Todo                string              `json:"todo,omitempty"`
+	TrackingItem        string              `json:"tracking_item,omitempty"`
+	TrackingRoot        string              `json:"tracking_root,omitempty"`
+	Workspace           string              `json:"workspace,omitempty"`
+	Artifact            string              `json:"artifact,omitempty"`
 	// AutoWaiting is set once the one plain-words approval was raised for a
 	// candidate the autonomy level would not activate.
 	AutoWaiting string `json:"auto_waiting,omitempty"`
@@ -488,9 +490,12 @@ func (s Service) Show(ctx context.Context, caller Caller, id string) (Candidate,
 	if e := s.validate(caller); e != nil {
 		return Candidate{}, e
 	}
-	c, _, e := s.loadFor(caller, id)
+	c, d, e := s.loadFor(caller, id)
 	if e != nil {
 		return c, e
+	}
+	if c.DatabaseChange == nil && c.Rev != "" && c.BaseRev != "" {
+		_, _ = s.inspectDatabaseChange(&c, d)
 	}
 	return s.WithBuildApproval(c), e
 }
@@ -771,6 +776,11 @@ func (s Service) complete(ctx context.Context, caller Caller, c Candidate, runEr
 		if s.Kind() == "web" {
 			c.Artifact = c.Rev
 		}
+		if _, de := s.inspectDatabaseChange(&c, d); de != nil {
+			c.Status = Failed
+			c.Error = de.Error()
+			runErr = de
+		}
 	}
 	if s.Options.Track != nil {
 		if e = s.Options.Track(ctx, &c); e != nil {
@@ -919,6 +929,21 @@ func (s Service) verify(ctx context.Context, c *Candidate, dir string, recordVer
 		}
 		return SaveCandidate(dir, *c)
 	}
+	dbDiff, de := s.inspectDatabaseChange(c, dir)
+	if de != nil {
+		return de
+	}
+	if msg := dbDiff.EditedApprovedMessage(); msg != "" {
+		c.Verdict = &Verdict{Pass: false, Detail: msg}
+		c.Status = Ready
+		recordVerdict(*c)
+		if s.Options.Track != nil {
+			if te := s.Options.Track(ctx, c); te != nil {
+				return te
+			}
+		}
+		return SaveCandidate(dir, *c)
+	}
 	var v Verdict
 	var e error
 	if s.ProfilePage() != nil {
@@ -931,6 +956,9 @@ func (s Service) verify(ctx context.Context, c *Candidate, dir string, recordVer
 	}
 	if e != nil {
 		return e
+	}
+	if v.Pass && c.DatabaseChange != nil {
+		v.Detail = c.DatabaseChange.Message
 	}
 	c.Verdict = &v
 	recordVerdict(*c)
@@ -1073,6 +1101,19 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 		if e = s.genieChecks(ctx, c, d); e != nil {
 			return c, e
 		}
+	}
+	dbDiff, de := s.inspectDatabaseChange(&c, d)
+	if de != nil {
+		return c, de
+	}
+	if msg := dbDiff.EditedApprovedMessage(); msg != "" {
+		_ = SaveCandidate(d, c)
+		return c, fmt.Errorf("%w: %s", ErrApprovedMigrationEdited, msg)
+	}
+	if dbDiff.Any() && !c.hasAcceptedDatabaseChange() {
+		_ = SaveCandidate(d, c)
+		return c, fmt.Errorf("%w: %s; run `bashy shape accept-db %s %s` or accept it in the console before approving",
+			ErrDatabaseAcceptanceRequired, c.DatabaseChange.Message, shellWord(c.App), shellWord(c.ID))
 	}
 	// Read before the verify below: that one writes a record nobody has seen.
 	if _, blocked := s.BuildApproval(c); blocked != "" {

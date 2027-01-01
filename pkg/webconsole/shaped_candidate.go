@@ -144,8 +144,10 @@ type Candidate struct {
 	// of its answer, shaped_suggest.go): stored with the version as
 	// Shape-Next trailers of its commit and shown as the wish form's
 	// placeholder on the next panel open — no model call then.
-	Next    []string `json:"next,omitempty"`
-	Verdict *Verdict `json:"verdict,omitempty"`
+	Next               []string                      `json:"next,omitempty"`
+	Verdict            *Verdict                      `json:"verdict,omitempty"`
+	DatabaseChange     *shapecore.DatabaseChange     `json:"database_change,omitempty"`
+	DatabaseAcceptance *shapecore.DatabaseAcceptance `json:"database_acceptance,omitempty"`
 	// NewApp is set, with Status "new_app", when Genie read the wish as
 	// "make a separate new app" and the server made it (shaped_newapp.go).
 	NewApp *NewApp `json:"new_app,omitempty"`
@@ -251,6 +253,15 @@ func (a *shapedApp) loadCandidateFor(caller shapecore.Caller, id string) (Candid
 	}
 	if !ok {
 		return Candidate{}, "", fs.ErrNotExist
+	}
+	if c.DatabaseChange == nil && c.Rev != "" && c.BaseRev != "" {
+		work := filepath.Join(dir, "work")
+		if _, err := os.Stat(filepath.Join(work, ".git")); err != nil {
+			work = a.repo
+		}
+		if dc, err := shapecore.InspectDatabaseChange(work, c.BaseRev, c.Rev); err == nil && dc != nil {
+			c.DatabaseChange = dc
+		}
 	}
 	return c, dir, nil
 }
@@ -1034,6 +1045,27 @@ func (s *server) handleShapeApprove(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, webCandidate(v))
 }
+
+func (s *server) handleShapeAcceptDB(w http.ResponseWriter, r *http.Request) {
+	a, principal, ok := s.shapeCaller(w, r)
+	if !ok {
+		return
+	}
+	v, e := a.candidateService().AcceptDatabaseChange(r.Context(), s.requestShapeCaller(a, r, principal), r.PathValue("id"))
+	if e != nil {
+		if errors.Is(e, fs.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		}
+		if errors.Is(e, shapecore.ErrUnauthorized) {
+			http.Error(w, e.Error(), http.StatusForbidden)
+			return
+		}
+		http.Error(w, e.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, http.StatusOK, webCandidate(v))
+}
 func (s *server) handleShapeReject(w http.ResponseWriter, r *http.Request) {
 	a, principal, ok := s.shapeCaller(w, r)
 	if !ok {
@@ -1226,6 +1258,7 @@ func (s *server) shapedRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/shape/{app}/candidates/{id}", s.handleShapeCandidate)
 	mux.HandleFunc("GET /api/shape/{app}/candidates/{id}/diff", s.handleShapeDiff)
 	mux.HandleFunc("POST /api/shape/{app}/candidates/{id}/verify", s.handleShapeVerify)
+	mux.HandleFunc("POST /api/shape/{app}/candidates/{id}/accept-db", s.handleShapeAcceptDB)
 	mux.HandleFunc("POST /api/shape/{app}/candidates/{id}/approve", s.handleShapeApprove)
 	mux.HandleFunc("POST /api/shape/{app}/candidates/{id}/reject", s.handleShapeReject)
 	mux.HandleFunc("POST /api/shape/{app}/submit", s.handleShapeSubmit)

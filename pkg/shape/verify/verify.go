@@ -319,6 +319,17 @@ func Run(ctx context.Context, o Options) (Report, error) {
 	if refusal != "" {
 		return finish(refusal, nil, nil)
 	}
+	// An already-approved migration file may not be edited or deleted; a new
+	// migration file must be added instead (database changes go forward only).
+	if !o.SourceCheckout && o.Spec != VersionSpec {
+		dbDiff, derr := DiffMigrations(clone, o.BaseSHA, o.CandidateSHA)
+		if derr != nil {
+			return Report{}, derr
+		}
+		if msg := dbDiff.EditedApprovedMessage(); msg != "" {
+			return finish(msg, nil, nil)
+		}
+	}
 	// The cap is the base's (a recorded version's own, on restore). A
 	// candidate may only ever declare effects the base already allowed;
 	// asking for more is an escalation and is refused before anything of

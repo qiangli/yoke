@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,5 +121,74 @@ func TestMigrationRecognitionAndGuards(t *testing.T) {
 	wantMod := []string{"supabase/migrations/001_init.sql"}
 	if !slices.Equal(diffMig.Added, wantAdded) || !slices.Equal(diffMig.Modified, wantMod) {
 		t.Fatalf("DiffMigrations = %+v, want added=%v modified=%v", diffMig, wantAdded, wantMod)
+	}
+}
+
+func TestApprovedMigrationFileMayNotBeEdited(t *testing.T) {
+	home := t.TempDir()
+	dir := t.TempDir()
+	r, err := gogit.PlainInit(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := r.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := wt.Add(rel); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(msg string) string {
+		t.Helper()
+		h, err := wt.Commit(msg, &gogit.CommitOptions{
+			Author: &object.Signature{Name: "tester", Email: "tester@example.invalid", When: time.Now()},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.String()
+	}
+
+	write("contract.bsh", "@effects(\"read\")\n")
+	write("checks/smoke.bsh", "test -s public/index.html\n")
+	write("public/index.html", "<h1>app</h1>\n")
+	write("migrations/001_init.sql", "create table users (id int);\n")
+	base := commit("approved baseline with 001_init.sql")
+
+	// Adding a NEW migration file passes verification checks.
+	write("migrations/002_posts.sql", "create table posts (id int);\n")
+	added := commit("add 002_posts.sql")
+
+	// Editing an already-approved migration file must fail verification.
+	write("migrations/001_init.sql", "create table users (id bigint);\n")
+	edited := commit("edit 001_init.sql")
+
+	runner := TrustedRunner{Bin: "/bin/sh", Effects: []string{"read"}}
+	repAdded, err := Run(t.Context(), Options{
+		Home: home, RepoDir: dir, BaseSHA: base, CandidateSHA: added, Principal: "alice", Runner: runner,
+	})
+	if err != nil || !repAdded.Passed() {
+		t.Fatalf("adding new migration failed verify: %v %+v", err, repAdded.Record)
+	}
+
+	repEdited, err := Run(t.Context(), Options{
+		Home: home, RepoDir: dir, BaseSHA: added, CandidateSHA: edited, Principal: "alice", Runner: runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repEdited.Passed() || !strings.Contains(repEdited.Record.Reason, "already approved migration file may not be edited") ||
+		!strings.Contains(repEdited.Record.Reason, "migrations/001_init.sql") {
+		t.Fatalf("editing approved migration passed or wrong reason: %+v", repEdited.Record)
 	}
 }

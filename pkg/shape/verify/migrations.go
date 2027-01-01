@@ -105,6 +105,37 @@ func (d MigrationDiff) Any() bool {
 	return len(d.Added) > 0 || len(d.Modified) > 0
 }
 
+// Edited returns the sorted list of already-existing migration files that were
+// modified or deleted.
+func (d MigrationDiff) Edited() []string {
+	seen := make(map[string]bool, len(d.Modified)+len(d.Deleted))
+	var out []string
+	for _, p := range d.Modified {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	for _, p := range d.Deleted {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// EditedApprovedMessage returns the refusal message when a candidate edits or
+// deletes an already-approved migration file.
+func (d MigrationDiff) EditedApprovedMessage() string {
+	edited := d.Edited()
+	if len(edited) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("an already approved migration file may not be edited (%s); add a new migration file instead — database changes go forward only", strings.Join(edited, ", "))
+}
+
 // All returns the sorted list of added and modified migration files.
 func (d MigrationDiff) All() []string {
 	seen := make(map[string]bool, len(d.Added)+len(d.Modified))

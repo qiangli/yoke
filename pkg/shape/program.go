@@ -287,6 +287,15 @@ func (p programVerifier) Verify(ctx context.Context, req VerifyRequest) (verdict
 	}); e != nil {
 		return Verdict{Pass: false, Detail: e.Error()}, nil
 	}
+	if p.retained == "" {
+		dbDiff, derr := shapeverify.DiffMigrationTrees(baseTree, candidateTree)
+		if derr != nil {
+			return Verdict{}, derr
+		}
+		if msg := dbDiff.EditedApprovedMessage(); msg != "" {
+			return Verdict{Pass: false, Detail: msg}, nil
+		}
+	}
 	// Match the web verifier's advertised temporary branch for detached clones.
 	r, e := gogit.PlainOpen(req.CandidateDir)
 	if e != nil {

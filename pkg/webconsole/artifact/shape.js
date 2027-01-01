@@ -64,6 +64,12 @@ function render(c) {
   if (c.element) meta.push("pointing at " + c.element);
   if (c.agent) meta.push("by " + c.agent);
   if (c.verdict) meta.push(c.verdict.pass ? "verified" : "verification failed" + (c.verdict.detail ? ": " + c.verdict.detail : ""));
+  if (c.database_change) {
+    meta.push(c.database_change.message || c.database_change.notice || "changes the database, cannot be undone");
+    if (c.database_acceptance && c.database_acceptance.rev === c.rev) {
+      meta.push("database change accepted by " + (c.database_acceptance.by || "approver"));
+    }
+  }
   if (c.error) meta.push(c.error);
   if (meta.length) card.append(el("div", "shape-meta", meta.join(" · ")));
   // The command is the candidate's text: el() sets it as text, never markup.
@@ -75,11 +81,14 @@ function render(c) {
     prev.href = url("shape/" + encodeURIComponent(app) + "/preview/" + c.id + "/");
     prev.setAttribute("aria-label", "Review candidate " + c.id + " in place, inside the app");
     acts.append(prev, el("span", "spacer"),
-      button("Reject", "", () => call("POST", "/candidates/" + c.id + "/reject")),
-      // No record of an added build command: no Approve, only the way to one.
-      c.approve_blocked
-        ? button("Verify", "primary", () => call("POST", "/candidates/" + c.id + "/verify"))
-        : button("Approve", "primary", () => call("POST", "/candidates/" + c.id + "/approve")));
+      button("Reject", "", () => call("POST", "/candidates/" + c.id + "/reject")));
+    if (c.database_change && (!c.database_acceptance || c.database_acceptance.rev !== c.rev)) {
+      acts.append(button("Accept database change", "", () => call("POST", "/candidates/" + c.id + "/accept-db")));
+    }
+    // No record of an added build command: no Approve, only the way to one.
+    acts.append(c.approve_blocked
+      ? button("Verify", "primary", () => call("POST", "/candidates/" + c.id + "/verify"))
+      : button("Approve", "primary", () => call("POST", "/candidates/" + c.id + "/approve")));
     card.append(acts);
   } else if (c.status !== "running") {
     const acts = el("div", "row foot");
