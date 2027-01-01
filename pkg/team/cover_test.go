@@ -11,6 +11,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/steward"
 	"github.com/qiangli/yoke/pkg/teamrun"
 )
@@ -177,4 +178,109 @@ func TestManagerCoverAcrossStop(t *testing.T) {
 	tick(5*time.Hour, 0)
 	tick(5*time.Hour+10*time.Minute-time.Second, 0)
 	tick(5*time.Hour+10*time.Minute, 1)
+}
+
+func TestManagerPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		live, stopped, paused bool
+		notices               int
+	}{
+		{"idle past lease", true, false, false, 0},
+		{"reopened after stop", true, true, false, 0},
+		{"lapsed without session", false, false, false, 1},
+		{"stopped without session", false, true, false, 1},
+		{"paused while open", true, false, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture(t)
+			seat := role.SprintSeat{Number: 1014, Open: true, Holder: "alpha", Liveness: role.LivenessLapsed}
+			if tc.stopped || tc.paused {
+				seat.Liveness = role.LivenessLive
+			}
+			role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) { return []role.SprintSeat{seat}, nil }
+			if tc.live {
+				joinOpenSession(t, "alpha")
+			}
+			_, err := teamrun.Update(func(s *teamrun.State) error {
+				if tc.stopped {
+					s.Named = priorStop("alpha")
+				}
+				if tc.paused {
+					s.Pauses = map[string]teamrun.PauseRequest{"new-alpha": {Name: "alpha", ID: "new-alpha", Ready: true}}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			for _, elapsed := range []time.Duration{0, managerGrace, managerGrace + time.Minute} {
+				if err := observeManagers(now.Add(elapsed), time.Hour+elapsed, "olivia"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			posts, err := bus.Posts()
+			if err != nil || len(posts) != tc.notices {
+				t.Fatalf("got %d notices, want %d: %v", len(posts), tc.notices, err)
+			}
+			st, err := teamrun.Load()
+			if err != nil || len(st.Away) != tc.notices {
+				t.Fatal(st.Away, err)
+			}
+		})
+	}
+}
+func joinOpenSession(t *testing.T, name string) {
+	t.Helper()
+	c := room.Card{ID: "new-" + name, Member: name, Mode: "interactive", PID: os.Getpid()}
+	if err := room.Join(c); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { room.Leave(c.ID) })
+}
+func priorStop(name string) *teamrun.State {
+	return &teamrun.State{State: teamrun.Stopped, Scoped: true, Agents: []teamrun.Agent{{ID: "old-" + name, Name: name, Kind: "interactive", State: teamrun.Ended}}}
+}
+func TestReopenedStewardReceivesQuestion(t *testing.T) {
+	fixture(t)
+	hostSeats = func(time.Time) (bus.HostRole, steward.Liveness, []steward.DeputyOccupancy) {
+		return bus.HostRole{Label: "steward", Holder: "pat"}, steward.LivenessLive, nil
+	}
+	if _, err := teamrun.Update(func(s *teamrun.State) error { s.Named = priorStop("pat"); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	joinOpenSession(t, "pat")
+	scope := RequestScope{At: "steward", Kind: "info", Delegate: "pat", Delegation: &Decisions{Kinds: []string{"info"}}}
+	r, _, err := RouteRequest("", scope, time.Now())
+	if err != nil || r.CurrentLink != "steward" || r.Holder != "pat" {
+		t.Fatal(r, err)
+	}
+}
+
+func TestManagerReopensBeforeNotice(t *testing.T) {
+	fixture(t)
+	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
+		return []role.SprintSeat{{Number: 1014, Open: true, Holder: "alpha", Liveness: role.LivenessLive}}, nil
+	}
+	a := teamrun.ManagerAbsence{Holder: "alpha", Key: "prior", Elapsed: managerGrace}
+	if _, err := teamrun.Update(func(s *teamrun.State) error {
+		s.Named = priorStop("alpha")
+		s.Away = map[int64]teamrun.ManagerAbsence{1014: a}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	joinOpenSession(t, "alpha")
+	now := time.Now()
+	if err := stepIn(1014, a, now, "olivia"); err != nil {
+		t.Fatal(err)
+	}
+	if posts, err := bus.Posts(); err != nil || len(posts) != 0 {
+		t.Fatal(posts, err)
+	}
+	scope := RequestScope{At: "conductor:1014", Sprint: "1014", Kind: "info"}
+	if r, _, err := RouteRequest("", scope, now); err != nil || r.Holder != "alpha" {
+		t.Fatal(r, err)
+	}
 }

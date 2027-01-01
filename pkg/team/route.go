@@ -288,19 +288,24 @@ func requestGraph(scope RequestScope, now time.Time) (graph, error) {
 		return nil, e
 	}
 	if st.State == teamrun.Running {
-		lost, e := lostMembers(now)
+		// Without a stop, a lost session or an absence timer there is
+		// nothing for a live card to override. An ordinary timeout must
+		// still save its route when the room is unavailable for delivery.
+		checkOpen := len(st.Away) > 0 || len(st.Back()) > 0 || st.Named != nil && len(st.Named.Back()) > 0
+		present, e := readPresence(now, checkOpen)
 		if e != nil {
 			return nil, e
 		}
 		for _, label := range []string{"steward", "assistant"} {
 			entry := g[label]
-			entry.away = lost.officerAway(st, entry)
+			// Keep the existing reason for a vacant or expired office.
+			entry.away = entry.seatSkip() == "" && present.officerAway(st, entry)
 			g[label] = entry
 		}
 		for id, a := range st.Away {
 			label := fmt.Sprintf("conductor:%d", id)
 			entry, ok := g[label]
-			if ok && !entry.ended && entry.Holder == a.Holder && entry.instance == a.Instance && a.Elapsed >= managerGrace && (lost.absent(st, a.Holder) || entry.Liveness == role.LivenessLapsed) {
+			if ok && !entry.ended && entry.Holder == a.Holder && entry.instance == a.Instance && a.Elapsed >= managerGrace && present.absent(st, entry.Liveness, a.Holder) {
 				entry.away = true
 				g[label] = entry
 			}

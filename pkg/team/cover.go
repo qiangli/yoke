@@ -28,47 +28,70 @@ func CheckManagers(now time.Time, owner string) error {
 	return observeManagers(now, awake, owner)
 }
 
-// Only a recorded session with a dead process is loss evidence.
-// A second live window for the same agent keeps it available.
-type cutOff map[string]bool
+type presence struct {
+	open, lost map[string]bool
+}
 
-func lostMembers(now time.Time) (cutOff, error) {
+func readPresence(now time.Time, checkOpen bool) (presence, error) {
+	var p presence
 	lost, err := teamrun.PeekLost(now)
-	if err != nil || len(lost) == 0 {
-		return nil, err
+	if err != nil || !checkOpen && len(lost) == 0 {
+		return p, err
 	}
 	cards, err := room.PeekMembers()
 	if err != nil {
-		return nil, err
+		return p, err
 	}
-	gone := cutOff{}
+	p.open, p.lost = map[string]bool{}, map[string]bool{}
 	for _, a := range lost {
 		if a.PID > 0 && !room.PidAlive(a.PID) {
-			gone[normAgent(a.Name)] = true
+			p.lost[normAgent(a.Name)] = true
 		}
 	}
-	for _, c := range cards {
+	for _, c := range PageCards(cards, now) {
 		for _, name := range []string{c.Member, c.Nick, c.ID, c.Principal} {
-			delete(gone, normAgent(name))
+			if name != "" {
+				p.open[normAgent(name)] = true
+			}
+		}
+		if c.Instance != "" {
+			p.open["instance/"+c.Instance] = true
 		}
 	}
-	return gone, nil
+	return p, nil
 }
 
-func (lost cutOff) absent(s teamrun.State, name string) bool {
-	if name == "" {
-		return false
+// A pause applies across all windows. Otherwise one open window outweighs
+// an expired lease, a dead process or a saved session from an earlier stop.
+func (p presence) absent(s teamrun.State, live role.Liveness, names ...string) bool {
+	for _, name := range names {
+		if s.Held(name) {
+			return true
+		}
 	}
-	if s.Held(name) || lost[normAgent(name)] {
+	for _, name := range names {
+		if p.open[normAgent(name)] {
+			return false
+		}
+	}
+	if live == role.LivenessLapsed {
 		return true
 	}
-	for _, scope := range []*teamrun.State{s.Named, &s} {
-		if scope == nil {
+	for _, name := range names {
+		if name == "" {
 			continue
 		}
-		for _, a := range scope.Back() {
-			if sameAgent(name, a.Name) || name == a.ID {
-				return true
+		if p.lost[normAgent(name)] {
+			return true
+		}
+		for _, scope := range []*teamrun.State{s.Named, &s} {
+			if scope == nil {
+				continue
+			}
+			for _, a := range scope.Back() {
+				if sameAgent(name, a.Name) || name == a.ID {
+					return true
+				}
 			}
 		}
 	}
@@ -84,13 +107,13 @@ func observeManagers(now time.Time, awake time.Duration, owner string) error {
 	if e != nil {
 		return e
 	}
-	lost, e := lostMembers(now)
+	present, e := readPresence(now, true)
 	if e != nil {
 		return e
 	}
 	active := false
 	for _, seat := range seats {
-		if seat.Open && !seat.Ended && seat.Holder != "" && (seat.Liveness == role.LivenessLapsed || lost.absent(st, seat.Holder)) {
+		if seat.Open && !seat.Ended && seat.Holder != "" && present.absent(st, seat.Liveness, seat.Holder) {
 			active = true
 			break
 		}
@@ -112,8 +135,8 @@ func observeManagers(now time.Time, awake time.Duration, owner string) error {
 			if a.Holder != seat.Holder || a.Instance != seat.HolderInstance {
 				a = teamrun.ManagerAbsence{}
 			}
-			if !lost.absent(*s, seat.Holder) && seat.Liveness != role.LivenessLapsed {
-				if seat.Liveness == role.LivenessUnknown && a.Key != "" {
+			if !present.absent(*s, seat.Liveness, seat.Holder) {
+				if seat.Liveness == role.LivenessUnknown && !present.open[normAgent(seat.Holder)] && a.Key != "" {
 					a.Last = 0
 					next[seat.Number] = a
 				}
@@ -161,17 +184,17 @@ func stepIn(id int64, a teamrun.ManagerAbsence, now time.Time, owner string) err
 	if e != nil {
 		return e
 	}
-	lost, e := lostMembers(now)
+	present, e := readPresence(now, true)
 	if e != nil {
 		return e
 	}
-	if st.State != teamrun.Running || st.Away[id].Key != a.Key || link.ended || link.Holder != a.Holder || link.instance != a.Instance || (!lost.absent(st, a.Holder) && link.Liveness != role.LivenessLapsed) {
+	if st.State != teamrun.Running || st.Away[id].Key != a.Key || link.ended || link.Holder != a.Holder || link.instance != a.Instance || !present.absent(st, link.Liveness, a.Holder) {
 		return nil
 	}
 	to := owner
 	for _, label := range []string{"steward", "assistant"} {
 		entry := g[label]
-		if entry.seatSkip() == "" && !lost.officerAway(st, entry) && !sameAgent(entry.Holder, a.Holder) {
+		if entry.seatSkip() == "" && !present.officerAway(st, entry) && !sameAgent(entry.Holder, a.Holder) {
 			to = entry.address()
 			break
 		}
@@ -192,6 +215,10 @@ func stepIn(id int64, a teamrun.ManagerAbsence, now time.Time, owner string) err
 	return e
 }
 
-func (lost cutOff) officerAway(st teamrun.State, l Link) bool {
-	return lost.absent(st, l.Holder) || lost.absent(st, l.address()) || l.Label == "steward" && lost.absent(st, RunningSteward())
+func (p presence) officerAway(st teamrun.State, l Link) bool {
+	names := []string{l.Holder, l.address()}
+	if l.Label == "steward" {
+		names = append(names, RunningSteward())
+	}
+	return p.absent(st, l.Liveness, names...)
 }
