@@ -61,7 +61,7 @@ import (
 // part of the build id, so every record minted by an older engine goes
 // stale rather than being honoured by a verifier that would now judge
 // differently.
-const engineVersion = "shape-verify/4"
+const engineVersion = "shape-verify/5"
 
 // StagedChecks is the verifier-owned directory, inside the clone, that the
 // frozen check bodies are written to. It is not a candidate path: whatever
@@ -110,6 +110,9 @@ type Options struct {
 	// principal's line against the spec it carries (undo and restore). Like
 	// Contract it is supplied by the caller, never read from the candidate.
 	Spec string
+	// DepsDir is the principal's own source checkout of the app. The build
+	// step copies the dependencies installed there; empty means none are.
+	DepsDir string
 	// KeepClone leaves the isolated clone on disk for inspection.
 	KeepClone bool
 }
@@ -234,6 +237,8 @@ func Run(ctx context.Context, o Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	// An unreadable base package.json states no build step of its own.
+	basePackage, _ := readPackage(clone)
 	if err := detach(clone, o.CandidateSHA); err != nil {
 		return Report{}, err
 	}
@@ -339,6 +344,26 @@ func Run(ctx context.Context, o Options) (Report, error) {
 	observed := map[string]bool{}
 	var checks []evidence.CheckResult
 	allPass := true
+	// The build comes first: a candidate that does not build is not verified,
+	// whatever its checks say. An undo or restore (VersionSpec) returns to an
+	// already recorded version and needs no rebuild, and bashy's own source
+	// checkout has its own gates.
+	if o.Spec != VersionSpec && !o.SourceCheckout {
+		frozenScript := basePackage.Scripts["build"]
+		if specFrom == SpecFromCandidate {
+			frozenScript = ""
+		}
+		built, refused, err := appBuild(ctx, o, frozenScript)
+		if err != nil {
+			return Report{}, err
+		}
+		if refused != "" {
+			return finish(refused, []evidence.CheckResult{*built}, nil)
+		}
+		if built != nil {
+			checks = append(checks, *built)
+		}
+	}
 	for _, f := range frozen {
 		// A fresh log per check so one check's calls are attributable and
 		// a stale file cannot stand in for a run that never happened.

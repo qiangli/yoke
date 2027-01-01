@@ -226,6 +226,7 @@ func VerifyPRForPrincipal(ctx context.Context, home, id, principal string, runne
 	rep, err := verify.Run(ctx, verify.Options{
 		Home: home, RepoDir: dir, BaseSHA: baseSHA, CandidateSHA: pr.HeadSHA,
 		Principal: principal, Runner: runner, Spec: spec, SourceCheckout: pr.Shape == nil,
+		DepsDir: dir,
 	})
 	if err != nil {
 		return evidence.Record{}, fmt.Errorf("src: verify PR %s: %w", id, err)

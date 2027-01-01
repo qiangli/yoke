@@ -465,7 +465,7 @@ func adoptGate(home, dir, principal, baseSHA, candidateSHA string, runner verify
 	defer os.RemoveAll(filepath.Dir(work))
 	report, err := verify.Run(ctx, verify.Options{
 		Home: home, RepoDir: work, BaseSHA: baseSHA,
-		CandidateSHA: candidateSHA, Principal: principal, Runner: runner,
+		CandidateSHA: candidateSHA, Principal: principal, Runner: runner, DepsDir: dir,
 	})
 	if err != nil {
 		return nil, err

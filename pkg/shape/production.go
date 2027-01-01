@@ -107,7 +107,7 @@ func (v ProductionVerifier) Verify(ctx context.Context, req VerifyRequest) (Verd
 		report, rerr = shapeverify.Run(ctx, shapeverify.Options{
 			Home: home, RepoDir: req.CandidateDir, BaseSHA: req.BaseRev,
 			CandidateSHA: req.CandidateRev, Principal: req.Principal, Runner: v.Runner,
-			Spec: req.Spec,
+			Spec: req.Spec, DepsDir: req.SourceDir,
 		})
 		return rerr
 	})
