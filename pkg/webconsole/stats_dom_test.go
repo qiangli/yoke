@@ -409,6 +409,7 @@ func TestDOMResourceIconAvoidsAppTileStyles(t *testing.T) {
 				chromedp.Evaluate(`(() => {
       const gauge = customElements.get('bashy-gauge').create({id:'resources',cue:'alarm',label:'Resources',value:1,level:'warning',command:'fixture only'},()=>{});
       const tile = document.createElement('span'); tile.className='icon'; tile.textContent='A';
+      tile.style.flexShrink='0'; // The synthetic control is a body flex item, unlike a real app tile in its grid.
       document.body.append(gauge,tile);
       const icon=gauge.querySelector('svg'), r=icon.getBoundingClientRect(), t=tile.getBoundingClientRect();
       return {Width:r.width,Height:r.height,TileWidth:t.width,TileHeight:t.height,Shadow:getComputedStyle(icon).boxShadow,TileShadow:getComputedStyle(tile).boxShadow,Text:gauge.textContent};
