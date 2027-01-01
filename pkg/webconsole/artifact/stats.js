@@ -38,7 +38,7 @@
     bashy-gauge .dial strong, bashy-stats th {
       font-weight:650; font-size:.68rem; color:var(--muted-foreground); text-transform:uppercase; letter-spacing:.06em;
     }
-    bashy-gauge .icon { display:inline-block; vertical-align:middle; margin-right:.35em; }
+    bashy-gauge .gauge-icon { display:inline-block; vertical-align:middle; margin-right:.35em; }
     /* One image per stat, in one box of one size: the arc dial for a
        percentage, the bare figure for a count. The reading sits at the same
        place in both, so every row has one height and one number baseline. */
@@ -137,7 +137,7 @@
       button.title = command || label;
       button.onclick = () => open(record);
       if (this.light(record)) {
-        const icon = svg('svg', {class:'icon',viewBox:'0 0 24 24',width:16,height:16,fill:'none',
+        const icon = svg('svg', {class:'gauge-icon',viewBox:'0 0 24 24',width:16,height:16,fill:'none',
           stroke:'currentColor','stroke-width':2,'aria-hidden':true});
         icon.append(svg('path',{d:icons[cue]}));
         button.dataset.light = id;

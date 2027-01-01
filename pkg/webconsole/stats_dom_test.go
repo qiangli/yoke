@@ -87,7 +87,7 @@ const statsLayoutProbe = `(() => {
       baseline: px(s.top + s.height * 67 / 80 - r.top)};
   });
   const lights = [...stats.querySelectorAll(":scope > div:not(.instruments) > bashy-gauge")].map(g => ({
-    id: g.querySelector("[data-light]").dataset.light, graphics: graphics(g), icon: !!g.querySelector("svg.icon")}));
+    id: g.querySelector("[data-light]").dataset.light, graphics: graphics(g), icon: !!g.querySelector("svg.gauge-icon")}));
   return JSON.stringify({dials, lights, left: px(box.left + 1), right: px(box.right - 1),
     summary: [...document.querySelectorAll("#bd-summary .bd-stat .k")].map(n => n.textContent),
     wider: document.querySelector("bashy-stats").getBoundingClientRect().right > window.innerWidth + 1});
@@ -313,4 +313,36 @@ func TestSprintStatsDetails(t *testing.T) {
 		chromedp.Evaluate(`document.querySelector('#top-stats').show("cpu 25%")`, nil),
 		chromedp.Poll(`document.querySelector('`+quota+` b').textContent==="–" && document.querySelector('`+needs+` b').textContent==="–"`, nil))
 	assertNoJSErrors(t, "Sprint stats", errs())
+}
+
+// The shared app-tile .icon style must not resize or paint gauge SVGs.
+func TestDOMResourceIconAvoidsAppTileStyles(t *testing.T) {
+	stubBoard(t)
+	base, ctx, errs := domEnv(t, Options{})
+	for _, width := range []int64{1440, 390} {
+		for _, theme := range []string{"light", "dark"} {
+			var got struct {
+				Width, Height, TileWidth, TileHeight float64
+				Shadow, TileShadow, Text             string
+			}
+			if err := chromedp.Run(ctx, themed(theme), chromedp.EmulateViewport(width, 900), chromedp.Navigate(base+"/sprint/"),
+				chromedp.Poll(`!!customElements.get('bashy-gauge')`, nil),
+				chromedp.Evaluate(`(() => {
+      const gauge = customElements.get('bashy-gauge').create({id:'resources',cue:'alarm',label:'Resources',value:1,level:'warning',command:'fixture only'},()=>{});
+      const tile = document.createElement('span'); tile.className='icon'; tile.textContent='A';
+      document.body.append(gauge,tile);
+      const icon=gauge.querySelector('svg'), r=icon.getBoundingClientRect(), t=tile.getBoundingClientRect();
+      return {Width:r.width,Height:r.height,TileWidth:t.width,TileHeight:t.height,Shadow:getComputedStyle(icon).boxShadow,TileShadow:getComputedStyle(tile).boxShadow,Text:gauge.textContent};
+    })()`, &got)); err != nil {
+				t.Fatal(err)
+			}
+			if got.Width != 16 || got.Height != 16 || got.Shadow != "none" || !strings.Contains(got.Text, "Resources") {
+				t.Errorf("%d %s: resource icon inherited app-tile styles: %+v", width, theme, got)
+			}
+			if got.TileWidth != 60 || got.TileHeight != 60 || got.TileShadow == "none" {
+				t.Errorf("%d %s: app-tile styling changed: %+v", width, theme, got)
+			}
+		}
+	}
+	assertNoJSErrors(t, "resource icon", errs())
 }
