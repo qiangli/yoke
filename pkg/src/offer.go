@@ -425,6 +425,9 @@ func adoptUnlocked(home, app, offerTarget, principal string, opts AdoptOptions) 
 
 	// Ask the boundary before anything is verified or recorded.
 	if err := store.CheckActive(candidateSHA, state.Switch{Repo: dir, Base: oursSHA}); err != nil {
+		if errors.Is(err, state.ErrDatabaseAcceptanceRequired) {
+			return AdoptResult{}, databaseOfferRefusal(err, app, offer.ID, principal)
+		}
 		return AdoptResult{}, fmt.Errorf("src: adopt refused: %w", err)
 	}
 
@@ -457,6 +460,18 @@ func adoptUnlocked(home, app, offerTarget, principal string, opts AdoptOptions) 
 		Activation: actRes.Activation,
 		Previous:   actRes.Previous,
 	}, nil
+}
+
+// adopt has no way to take a person's acceptance, so its refusal names the
+// one that has: the offered files as the person's own candidate.
+func databaseOfferRefusal(cause error, app, offer, principal string) error {
+	return fmt.Errorf("src: adopt refused: %w\n"+
+		"adopt cannot accept a database change. You still run the same version; to keep it, do nothing.\n"+
+		"To take the offered version instead (its files as they are, without your own changes):\n"+
+		"  1. bashy shape adopt %[2]s %[3]s --preview --user %[4]s   (prints preview_dir)\n"+
+		"  2. bashy shape wish %[2]s --from PREVIEW_DIR --user %[4]s   (makes a candidate and prints its id)\n"+
+		"  3. the person who may approve: bashy shape accept-db %[2]s ID --user %[4]s\n"+
+		"  4. bashy shape approve %[2]s ID --user %[4]s", cause, app, offer, principal)
 }
 
 // adoptGate verifies base -> candidate for the adopting principal in an
