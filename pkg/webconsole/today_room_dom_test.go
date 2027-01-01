@@ -750,11 +750,57 @@ func TestRoomNeverShowsDirectChatLines(t *testing.T) {
 	)
 }
 
-// A-239: Before the first send, the room page shows a plain visible notice that
-// its agents start fresh, without 1:1 memory.
+// A-239, A-250: Before the first send, the group page shows a plain visible
+// notice that agents start fresh without private 1:1 chats and that agents here
+// read and answer ("Agents here read and answer. To have work done, write to one
+// agent."), with no page control to widen authority.
 func TestDOMRoomFreshAgentsNotice(t *testing.T) {
 	srv := newMockChatmailServer()
 	_, ctx := startRoomDOM(t, srv)
+
+	const (
+		wantPrivateSentence  = "Agents start fresh here and do not know your private 1:1 chats."
+		wantReadOnlySentence = "Agents here read and answer. To have work done, write to one agent."
+		wantFullNotice       = wantPrivateSentence + " " + wantReadOnlySentence
+	)
+	assertFreshNoticeAndNoWidenControl := func(tag string) {
+		t.Helper()
+		var problem string
+		useChat(t, ctx, chromedp.Evaluate(fmt.Sprintf(`(()=>{
+			const bad=[];
+			const card=document.querySelector('#today-chat-card');
+			const n=document.querySelector('#today-chat-fresh-notice');
+			const launch=document.querySelector('#today-chat-launch');
+			if(!card||!n)return 'missing card or fresh notice';
+			if(n.offsetWidth<=0||n.offsetHeight<=0)bad.push('fresh notice not visible');
+			const text=(n.textContent||'').replace(/\s+/g,' ').trim();
+			const low=text.toLowerCase();
+			if(!text.includes(%q))bad.push('missing private 1:1 sentence: '+text);
+			if(!text.includes(%q))bad.push('missing read-only sentence: '+text);
+			if(text!==%q)bad.push('unexpected fresh notice text: '+text);
+			if(low.includes('new local room'))bad.push('legacy new local room text present');
+			if(n.querySelector('button,input,select,textarea,a'))bad.push('interactive control inside fresh notice');
+			if(launch&&(!launch.hidden&&launch.offsetWidth>0))bad.push('launch bar visible in group view');
+			for(const cb of card.querySelectorAll('input[type="checkbox"]')){
+				if(!cb.hidden&&cb.offsetWidth>0)bad.push('visible checkbox control in group view');
+			}
+			const cardLow=(card.innerText||'').toLowerCase();
+			for(const phrase of ['without asking','unattended','yolo','widen','allow unsafe','read-write','allow write','allow edit']){
+				if(cardLow.includes(phrase))bad.push('widening text/control present: '+phrase);
+			}
+			for(const ctl of card.querySelectorAll('button,label,a,input,select')){
+				if(ctl.hidden||ctl.offsetWidth<=0)continue;
+				const label=((ctl.textContent||'')+' '+(ctl.getAttribute('aria-label')||'')+' '+(ctl.getAttribute('title')||'')).toLowerCase();
+				if(/without asking|unattended|yolo|widen|unsafe|permission|read-write|allow write|allow edit/.test(label)){
+					bad.push('widening control present: '+label.trim());
+				}
+			}
+			return bad.join('; ');
+		})()`, wantPrivateSentence, wantReadOnlySentence, wantFullNotice), &problem))
+		if problem != "" {
+			t.Fatalf("%s: %s", tag, problem)
+		}
+	}
 
 	useChat(t, ctx,
 		seeChat("Recent Ada hello"),
@@ -763,8 +809,8 @@ func TestDOMRoomFreshAgentsNotice(t *testing.T) {
 		selectOption("#today-chat-add-to", "biba"),
 		selectOption("#today-chat-add-cc", "cai"),
 		chromedp.WaitVisible("#today-chat-fresh-notice", chromedp.ByQuery),
-		chromedp.Poll(`(()=>{const n=document.querySelector('#today-chat-fresh-notice');const t=(n?.textContent||'').toLowerCase();return !!n&&n.offsetWidth>0&&t.includes('start fresh')&&t.includes('private')&&!t.includes('new local room')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 	)
+	assertFreshNoticeAndNoWidenControl("compose-initial")
 
 	for _, vp := range []struct {
 		name string
@@ -775,6 +821,7 @@ func TestDOMRoomFreshAgentsNotice(t *testing.T) {
 	} {
 		focusChatCardAtViewport(t, ctx, vp.w, vp.h)
 		assertChatCardChromeAndBounds(t, ctx, fmt.Sprintf("compose-%d", vp.w), true, false)
+		assertFreshNoticeAndNoWidenControl(fmt.Sprintf("compose-%d", vp.w))
 		var noticeProblem string
 		useChat(t, ctx, chromedp.Evaluate(`(()=>{
 			const list=document.querySelector('#today-chat-list'),form=document.querySelector('#today-chat-form'),n=document.querySelector('#today-chat-fresh-notice');
@@ -789,6 +836,31 @@ func TestDOMRoomFreshAgentsNotice(t *testing.T) {
 		}
 		maybeCaptureChatmailShot(t, ctx, vp.name)
 	}
+
+	// An open empty group conversation (before its first message) also shows the
+	// exact two-part fresh group notice with no control to widen authority.
+	srv.mu.Lock()
+	srv.rooms["room-empty"] = &mockRoomState{
+		ID:           "room-empty",
+		Topic:        "Ada and Biba",
+		Human:        "person",
+		Participants: []string{"ada", "biba"},
+		ChatTo:       []string{"ada", "biba"},
+		ChatCc:       []string{"cai"},
+		Status:       "open",
+	}
+	srv.roomOrder = []string{"room-empty"}
+	srv.mu.Unlock()
+	focusChatCardAtViewport(t, ctx, 1280, 844)
+	useChat(t, ctx,
+		chromedp.Reload(),
+		chromedp.WaitVisible("#today-chat-card", chromedp.ByQuery),
+		seeChat("Recent Ada hello"),
+		clickStill("#today-chat-agent"),
+		clickStill(".tc-room-row[data-room='room-empty']"),
+		chromedp.WaitVisible("#today-chat-fresh-notice", chromedp.ByQuery),
+	)
+	assertFreshNoticeAndNoWidenControl("empty-room")
 }
 
 // A-240: A room survives reload with its own roster, transcript, and isolated

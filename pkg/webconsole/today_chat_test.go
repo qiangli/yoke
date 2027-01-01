@@ -4,18 +4,25 @@
 package webconsole
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/agentlaunch"
+	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/dispatch"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/llmbudget"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/role"
@@ -347,5 +354,253 @@ func liveChatFixture(t *testing.T, name string) {
 	}
 	if err := room.Join(room.Card{ID: "fixture-session", Member: name, Mode: "interactive", PID: os.Getpid(), CtlSock: "fixture", Caps: []string{chat.SteerInboxPrefix + "chat-steer-fixture"}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A-247: A direct one-to-one chat keeps its existing launch authority across
+// the console's real direct handlers (assistant auto-launch, attended and
+// unattended owner member starts, and mounted 1:1 DM turns) using synthetic
+// stand-ins only and zero real vendor launches.
+func TestDirectTurnAuthorityUnchanged(t *testing.T) {
+	isolateNeedsStore(t)
+	h, _, owner, p := setupTeamTestEnv(t)
+	for _, key := range []string{"XDG_RUNTIME_DIR", "BASHY_ROOM_DIR", "BASHY_MB_DIR", "BASHY_MEET_DIR", "BASHY_AGENT_MEMORY_DIR"} {
+		t.Setenv(key, t.TempDir())
+	}
+	t.Setenv("BASHY_READONLY", "")
+	t.Setenv(meet.ReadOnlyTurnsEnv, "")
+	isolateAssistantMeter(t, os.Getenv("BASHY_HOME"))
+
+	oldRestore := restoreBriefAssistant
+	restoreBriefAssistant = func(context.Context, string) (bool, error) { return false, nil }
+	t.Cleanup(func() { restoreBriefAssistant = oldRestore })
+
+	// Configure the synthetic stand-in tool in the isolated catalog with both
+	// unattended and read-only flags so resolved argv proves neither read-only
+	// restriction nor unintended widening leaks into 1:1 launches.
+	cat := fleet.New()
+	existing, ok := cat.Tool("claude")
+	if !ok {
+		t.Fatal("missing synthetic claude tool in test catalog")
+	}
+	standInTool := fleet.Tool{
+		Name: "claude",
+		Kind: fleet.ToolKindCLI,
+		CLI: fleet.ToolCLI{
+			Binary: existing.CLI.Binary,
+			Launch: fleet.ToolLaunch{
+				Exec:      existing.CLI.Binary + " -p --model {model} --dangerously-skip-permissions {prompt}",
+				SteerExec: existing.CLI.Binary + " --model {model} --dangerously-skip-permissions",
+				Unsafe: fleet.ToolUnsafe{
+					Canonical:    "--dangerously-skip-permissions",
+					ReadOnlyArgs: []string{"--permission-mode", "plan", "--disallowedTools=Bash,Edit,Write,NotebookEdit"},
+				},
+			},
+		},
+	}
+	if err := cat.SaveTool(standInTool); err != nil {
+		t.Fatal(err)
+	}
+	roProbe, err := agentlaunch.Resolve("yara-tm", agentlaunch.Options{
+		ReadOnly:      true,
+		Containerized: func() bool { return false },
+	})
+	if err != nil || !slices.Contains(roProbe.Args, "--permission-mode") || !slices.Contains(roProbe.Args, "plan") || !slices.Contains(roProbe.Args, "--disallowedTools=Bash,Edit,Write,NotebookEdit") {
+		t.Fatalf("synthetic stand-in ReadOnly probe did not emit read-only args: args=%v err=%v", roProbe.Args, err)
+	}
+
+	for _, name := range []string{"yara-tm", "silas-tm"} {
+		if _, err := p.Bind(t.Context(), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := team.AssignAssistant(currentOSUser(), "yara-tm"); err != nil {
+		t.Fatal(err)
+	}
+
+	type recordedDirectLaunch struct {
+		member  string
+		yolo    bool
+		project string
+		args    []string
+	}
+	var launches []recordedDirectLaunch
+	backend := p.Backend.(teamFakeBackend)
+	baseStart := backend.start
+	backend.start = func(ctx context.Context, a dispatch.Agent) (agentpool.Session, error) {
+		yolo := agentpool.Yolo(ctx)
+		project := agentpool.TodayProject(ctx)
+		// Mirrors resources.poolBackend.Start -> `bashy chat -i --agent <id>`
+		// (--yolo when yolo else --no-yolo, never --read-only).
+		lnch, err := agentlaunch.Resolve(a.Name, agentlaunch.Options{
+			Steer:         true,
+			ReadOnly:      false,
+			Attended:      true,
+			AllowUnsafe:   yolo,
+			DenyUnsafe:    !yolo,
+			Containerized: func() bool { return false },
+		})
+		if err != nil {
+			return agentpool.Session{}, err
+		}
+		launches = append(launches, recordedDirectLaunch{
+			member:  a.Name,
+			yolo:    yolo,
+			project: project,
+			args:    slices.Clone(lnch.Args),
+		})
+		sess, err := baseStart(ctx, a)
+		if err != nil {
+			return sess, err
+		}
+		inbox := fmt.Sprintf("chat-steer-%s-%d", a.Name, len(launches))
+		err = room.Join(room.Card{
+			ID:      sess.ID,
+			Member:  a.Name,
+			Mode:    "interactive",
+			PID:     os.Getpid(),
+			CtlSock: "fixture",
+			Caps:    []string{chat.SteerInboxPrefix + inbox},
+		})
+		return sess, err
+	}
+	baseStop := backend.stop
+	backend.stop = func(ctx context.Context, s agentpool.Session) error {
+		room.Leave(s.ID)
+		return baseStop(ctx, s)
+	}
+	p.Backend = backend
+
+	assertNotReadOnlyArgs := func(label string, args []string) {
+		t.Helper()
+		for _, forbidden := range []string{"--permission-mode", "plan", "--disallowedTools=Bash,Edit,Write,NotebookEdit"} {
+			if slices.Contains(args, forbidden) {
+				t.Fatalf("%s unexpectedly received group read-only flag %q in args %v", label, forbidden, args)
+			}
+		}
+	}
+
+	// 1) Direct 1:1 assistant chat via POST /api/today/chat/messages auto-starts
+	// attended (Yolo=false, ReadOnly=false) and steers follow-ups into the same session.
+	for _, id := range []string{"asst-1", "asst-2"} {
+		w := teamReq(h, http.MethodPost, "/api/today/chat/messages", "localhost", "http://localhost",
+			`{"seat":"assistant","id":"`+id+`","text":"hello `+id+`"}`, owner, false)
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("assistant POST %s = %d %s", id, w.Code, w.Body.String())
+		}
+	}
+	if len(launches) != 1 {
+		t.Fatalf("expected 1 assistant launch, got %d: %+v", len(launches), launches)
+	}
+	if launches[0].member != "yara-tm" || launches[0].yolo {
+		t.Fatalf("assistant launch authority changed: %+v", launches[0])
+	}
+	assertNotReadOnlyArgs("assistant 1:1 launch", launches[0].args)
+	if slices.Contains(launches[0].args, "--dangerously-skip-permissions") {
+		t.Fatalf("assistant 1:1 launch unexpectedly kept unattended flag: %v", launches[0].args)
+	}
+	posts, _, _, err := bus.Unseen("chat-steer-yara-tm-1", 10)
+	if err != nil || len(posts) != 2 || !strings.Contains(posts[0].Body, "reply asst-1") || !strings.Contains(posts[1].Body, "reply asst-2") {
+		t.Fatalf("assistant steered posts = %+v, err=%v", posts, err)
+	}
+	if w := teamReq(h, http.MethodPost, "/api/team/stop", "localhost", "http://localhost", `{"name":"yara-tm"}`, owner, false); w.Code != http.StatusOK {
+		t.Fatalf("stop yara-tm = %d %s", w.Code, w.Body.String())
+	}
+
+	// 2) Direct 1:1 member start via POST /api/today/chat/session keeps attended
+	// authority by default (unattended=false -> Yolo=false, ReadOnly=false).
+	project, root := todayProjectFixture(t, h, owner)
+	if w := teamReq(h, http.MethodPost, "/api/today/chat/session", "localhost", "http://localhost",
+		`{"project":"`+project+`","name":"yara-tm","task":"inspect code"}`, owner, false); w.Code != http.StatusCreated {
+		t.Fatalf("attended member start = %d %s", w.Code, w.Body.String())
+	}
+	if w := teamReq(h, http.MethodPost, "/api/today/chat/messages", "localhost", "http://localhost",
+		`{"seat":"member:yara-tm","id":"mem-1","text":"please inspect"}`, owner, false); w.Code != http.StatusAccepted {
+		t.Fatalf("attended member message = %d %s", w.Code, w.Body.String())
+	}
+	if len(launches) != 2 || launches[1].member != "yara-tm" || launches[1].yolo || launches[1].project != root {
+		t.Fatalf("attended member launch authority changed: %+v (want root=%q)", launches, root)
+	}
+	assertNotReadOnlyArgs("attended member 1:1 launch", launches[1].args)
+	if slices.Contains(launches[1].args, "--dangerously-skip-permissions") {
+		t.Fatalf("attended member 1:1 launch unexpectedly kept unattended flag: %v", launches[1].args)
+	}
+	if posts, _, _, err = bus.Unseen("chat-steer-yara-tm-2", 10); err != nil || len(posts) != 1 || !strings.Contains(posts[0].Body, "reply mem-1") {
+		t.Fatalf("attended member steered posts = %+v, err=%v", posts, err)
+	}
+
+	// 3) Direct 1:1 member start with explicit owner unattended consent
+	// (unattended=true) keeps unattended write authority (Yolo=true, ReadOnly=false).
+	if w := teamReq(h, http.MethodPost, "/api/today/chat/session", "localhost", "http://localhost",
+		`{"project":"`+project+`","name":"silas-tm","task":"apply patch","unattended":true}`, owner, false); w.Code != http.StatusCreated {
+		t.Fatalf("unattended member start = %d %s", w.Code, w.Body.String())
+	}
+	if w := teamReq(h, http.MethodPost, "/api/today/chat/messages", "localhost", "http://localhost",
+		`{"seat":"member:silas-tm","id":"mem-2","text":"apply the patch"}`, owner, false); w.Code != http.StatusAccepted {
+		t.Fatalf("unattended member message = %d %s", w.Code, w.Body.String())
+	}
+	if len(launches) != 3 || launches[2].member != "silas-tm" || !launches[2].yolo || launches[2].project != root {
+		t.Fatalf("unattended member launch authority changed: %+v (want root=%q)", launches, root)
+	}
+	assertNotReadOnlyArgs("unattended member 1:1 launch", launches[2].args)
+	if !slices.Contains(launches[2].args, "--dangerously-skip-permissions") {
+		t.Fatalf("unattended member 1:1 launch lost --dangerously-skip-permissions: %v", launches[2].args)
+	}
+	if posts, _, _, err = bus.Unseen("chat-steer-silas-tm-3", 10); err != nil || len(posts) != 1 || !strings.Contains(posts[0].Body, "reply mem-2") {
+		t.Fatalf("unattended member steered posts = %+v, err=%v", posts, err)
+	}
+	for _, name := range []string{"yara-tm", "silas-tm"} {
+		if w := teamReq(h, http.MethodPost, "/api/team/stop", "localhost", "http://localhost", `{"name":"`+name+`"}`, owner, false); w.Code != http.StatusOK {
+			t.Fatalf("stop %s = %d %s", name, w.Code, w.Body.String())
+		}
+	}
+
+	// 4) Direct 1:1 DM route mounted at /meet/api/dms/{agent}/messages keeps its
+	// existing turn authority (ReadOnly=false, AllowUnsafe=true by default; and
+	// still honors BASHY_MEET_READONLY=1).
+	dmOpts := make(chan chat.Options, 2)
+	restoreDM := meet.RelayDMInvokeForTest(func(_ context.Context, opt chat.Options, _ chat.Runner) (chat.Result, error) {
+		dmOpts <- opt
+		return chat.Result{Output: "synthetic direct answer: " + opt.Instruction}, nil
+	})
+	t.Cleanup(restoreDM)
+
+	awaitDMTurn := func(tag, wantSnippet string) chat.Options {
+		t.Helper()
+		var got chat.Options
+		select {
+		case got = <-dmOpts:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: timed out waiting for synthetic 1:1 DM turn", tag)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			w := teamReq(h, http.MethodGet, "/meet/api/dms/silas-tm", "127.0.0.1:8080", "http://127.0.0.1:8080", "", owner, false)
+			if w.Code == http.StatusOK && strings.Contains(w.Body.String(), wantSnippet) {
+				return got
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%s: synthetic 1:1 DM reply %q never recorded", tag, wantSnippet)
+		return got
+	}
+
+	if w := teamReq(h, http.MethodPost, "/meet/api/dms/silas-tm/messages", "127.0.0.1:8080", "http://127.0.0.1:8080",
+		`{"text":"first direct dm"}`, owner, false); w.Code != http.StatusAccepted {
+		t.Fatalf("POST /meet/api/dms/silas-tm/messages = %d %s", w.Code, w.Body.String())
+	}
+	firstDM := awaitDMTurn("default 1:1 DM", "first direct dm")
+	if firstDM.ReadOnly || !firstDM.AllowUnsafe {
+		t.Fatalf("default 1:1 DM authority = (ReadOnly=%v, AllowUnsafe=%v), want (false, true)", firstDM.ReadOnly, firstDM.AllowUnsafe)
+	}
+
+	t.Setenv(meet.ReadOnlyTurnsEnv, "1")
+	if w := teamReq(h, http.MethodPost, "/meet/api/dms/silas-tm/messages", "127.0.0.1:8080", "http://127.0.0.1:8080",
+		`{"text":"readonly env direct dm"}`, owner, false); w.Code != http.StatusAccepted {
+		t.Fatalf("POST /meet/api/dms/silas-tm/messages (readonly env) = %d %s", w.Code, w.Body.String())
+	}
+	roDM := awaitDMTurn("BASHY_MEET_READONLY 1:1 DM", "readonly env direct dm")
+	if !roDM.ReadOnly || roDM.AllowUnsafe {
+		t.Fatalf("BASHY_MEET_READONLY=1 1:1 DM authority = (ReadOnly=%v, AllowUnsafe=%v), want (true, false)", roDM.ReadOnly, roDM.AllowUnsafe)
 	}
 }

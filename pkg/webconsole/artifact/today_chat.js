@@ -975,6 +975,7 @@
 
   // Local rooms (Chatmail first cut: local owner only, never hosted or phone).
   const DAY_MS = 24 * 60 * 60 * 1000;
+  const freshGroupNoticeText = 'Agents start fresh here and do not know your private 1:1 chats. Agents here read and answer. To have work done, write to one agent.';
   const roomStorageKey = () => 'today.room.' + account;
   let roomMode = ''; // '' | 'compose' | 'room'
   let composeTo = [], composeCc = [];
@@ -1417,7 +1418,7 @@
       input.placeholder = toNames.length ? 'Message ' + toNames.join(', ') : 'Choose a recipient in To';
       if (rendered !== 'compose') {
         const freshNotice = el('div', {class: 'tc-room-notice', id: 'today-chat-fresh-notice', role: 'note'},
-          'Agents start fresh here and do not know your private 1:1 chats.');
+          freshGroupNoticeText);
         list.replaceChildren(freshNotice);
         listAtBottom = true;
         rendered = 'compose';
@@ -1474,7 +1475,7 @@
           list.append(el('div', {class: 'tc-empty'}, 'No messages in the last 24 hours.'));
         } else {
           list.append(el('div', {class: 'tc-room-notice', id: 'today-chat-fresh-notice', role: 'note'},
-            'Agents start fresh here and do not know your private 1:1 chats.'));
+            freshGroupNoticeText));
         }
       }
       let lastDay = '';
