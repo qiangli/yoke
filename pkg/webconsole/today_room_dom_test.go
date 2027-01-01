@@ -1,0 +1,668 @@
+// Copyright (c) 2026 qiangli
+// See LICENSE for licensing information
+
+//go:build verifydom
+
+package webconsole
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/chromedp/chromedp"
+	"github.com/gorilla/websocket"
+)
+
+type mockRoomState struct {
+	ID           string   `json:"id"`
+	Topic        string   `json:"topic"`
+	Human        string   `json:"human"`
+	Participants []string `json:"participants"`
+	ChatTo       []string `json:"chat_to"`
+	ChatCc       []string `json:"chat_cc"`
+	Status       string   `json:"status"`
+}
+
+type mockRoomEvent struct {
+	Speaker string   `json:"speaker"`
+	Role    string   `json:"role,omitempty"`
+	Kind    string   `json:"kind"`
+	To      string   `json:"to,omitempty"`
+	AlsoTo  []string `json:"also_to,omitempty"`
+	Text    string   `json:"text"`
+	TS      string   `json:"ts,omitempty"`
+	Status  string   `json:"status,omitempty"`
+}
+
+type mockRoomCreateReq struct {
+	Topic  string   `json:"topic"`
+	ChatTo []string `json:"chat_to"`
+	ChatCc []string `json:"chat_cc"`
+}
+
+type mockRoomPostReq struct {
+	Text string `json:"text"`
+}
+
+type mockChatmailServer struct {
+	mu           sync.Mutex
+	phone        bool
+	members      []map[string]any
+	seats        []map[string]any
+	dmMessages   []map[string]any
+	dmPosts      []map[string]any
+	roomCreates  []mockRoomCreateReq
+	roomPosts    []struct{ RoomID, Text string }
+	rooms        map[string]*mockRoomState
+	roomOrder    []string
+	roomEvents   map[string][]mockRoomEvent
+	subs         map[string]map[*websocket.Conn]struct{}
+	roomListHits int
+	onPost       func(s *mockChatmailServer, room *mockRoomState, ev mockRoomEvent)
+}
+
+func newMockChatmailServer() *mockChatmailServer {
+	now := time.Now().UTC()
+	return &mockChatmailServer{
+		members: []map[string]any{
+			{"agent_key": "key-ada", "name": "ada", "nick": "Ada"},
+			{"agent_key": "key-biba", "name": "biba", "nick": "Biba"},
+			{"agent_key": "key-cai", "name": "cai", "nick": "Cai"},
+			{"agent_key": "key-dora", "name": "dora", "nick": "Dora"},
+		},
+		seats: []map[string]any{
+			{"id": "assistant", "agent_key": "key-ada", "name": "ada", "nick": "Ada", "live": true},
+			{"id": "manager:11", "agent_key": "key-biba", "name": "biba", "nick": "Biba", "live": true, "task": "Release"},
+		},
+		dmMessages: []map[string]any{
+			{"role": "assistant", "seat": "assistant", "agent_key": "key-ada", "text": "Recent Ada hello", "ts": now.Add(-2 * time.Hour).Format(time.RFC3339)},
+		},
+		rooms:      map[string]*mockRoomState{},
+		roomEvents: map[string][]mockRoomEvent{},
+		subs:       map[string]map[*websocket.Conn]struct{}{},
+	}
+}
+
+func (m *mockChatmailServer) pushEvent(roomID string, ev mockRoomEvent) {
+	m.mu.Lock()
+	m.roomEvents[roomID] = append(m.roomEvents[roomID], ev)
+	conns := make([]*websocket.Conn, 0, len(m.subs[roomID]))
+	for c := range m.subs[roomID] {
+		conns = append(conns, c)
+	}
+	m.mu.Unlock()
+	frame := map[string]any{"kind": "event", "data": ev}
+	for _, c := range conns {
+		_ = c.WriteJSON(frame)
+	}
+}
+
+var mockWSUpgrader = websocket.Upgrader{
+	CheckOrigin: func(r *http.Request) bool { return true },
+}
+
+func (m *mockChatmailServer) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		encode := func(v any) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(v)
+		}
+		switch {
+		case r.URL.Path == "/api/team":
+			m.mu.Lock()
+			members := m.members
+			m.mu.Unlock()
+			encode(map[string]any{"members": members})
+			return
+		case r.URL.Path == "/api/today/chat/messages":
+			if r.Method == http.MethodPost {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				m.mu.Lock()
+				m.dmPosts = append(m.dmPosts, body)
+				text, _ := body["text"].(string)
+				seat, _ := body["seat"].(string)
+				m.dmMessages = append(m.dmMessages, map[string]any{
+					"role": "owner", "seat": seat, "agent_key": "key-ada", "text": text,
+					"ts": time.Now().UTC().Format(time.RFC3339),
+				})
+				m.mu.Unlock()
+				encode(map[string]any{"ok": true, "id": "dm-1", "status": "sent"})
+				return
+			}
+			m.mu.Lock()
+			resp := map[string]any{
+				"phone":          m.phone,
+				"can_start":      !m.phone,
+				"assistant_name": "Ada",
+				"seats":          m.seats,
+				"messages":       m.dmMessages,
+			}
+			m.mu.Unlock()
+			encode(resp)
+			return
+		case r.URL.Path == "/meet/api/rooms" && r.Method == http.MethodGet:
+			m.mu.Lock()
+			m.roomListHits++
+			out := make([]*mockRoomState, 0, len(m.roomOrder))
+			for _, id := range m.roomOrder {
+				out = append(out, m.rooms[id])
+			}
+			m.mu.Unlock()
+			encode(out)
+			return
+		case r.URL.Path == "/meet/api/rooms" && r.Method == http.MethodPost:
+			var req mockRoomCreateReq
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, `{"error":"bad json"}`, http.StatusBadRequest)
+				return
+			}
+			m.mu.Lock()
+			m.roomCreates = append(m.roomCreates, req)
+			id := fmt.Sprintf("room-%d", len(m.roomCreates))
+			parts := append(append([]string{}, req.ChatTo...), req.ChatCc...)
+			st := &mockRoomState{
+				ID:           id,
+				Topic:        req.Topic,
+				Human:        "person",
+				Participants: parts,
+				ChatTo:       append([]string{}, req.ChatTo...),
+				ChatCc:       append([]string{}, req.ChatCc...),
+				Status:       "open",
+			}
+			m.rooms[id] = st
+			m.roomOrder = append(m.roomOrder, id)
+			m.mu.Unlock()
+			encode(st)
+			return
+		case strings.HasPrefix(r.URL.Path, "/meet/api/rooms/") && strings.HasSuffix(r.URL.Path, "/post") && r.Method == http.MethodPost:
+			roomID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/meet/api/rooms/"), "/post")
+			var req mockRoomPostReq
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, `{"error":"bad json"}`, http.StatusBadRequest)
+				return
+			}
+			m.mu.Lock()
+			st, ok := m.rooms[roomID]
+			if !ok {
+				m.mu.Unlock()
+				http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+				return
+			}
+			m.roomPosts = append(m.roomPosts, struct{ RoomID, Text string }{roomID, req.Text})
+			var to string
+			var alsoTo []string
+			if len(st.ChatTo) > 0 {
+				to = st.ChatTo[0]
+				if len(st.ChatTo) > 1 {
+					alsoTo = append([]string{}, st.ChatTo[1:]...)
+				}
+			}
+			ev := mockRoomEvent{
+				Speaker: st.Human,
+				Kind:    "human",
+				To:      to,
+				AlsoTo:  alsoTo,
+				Text:    req.Text,
+				TS:      time.Now().UTC().Format(time.RFC3339),
+			}
+			m.roomEvents[roomID] = append(m.roomEvents[roomID], ev)
+			onPost := m.onPost
+			roomCopy := *st
+			m.mu.Unlock()
+			encode(ev)
+			if onPost != nil {
+				go onPost(m, &roomCopy, ev)
+			}
+			return
+		case strings.HasPrefix(r.URL.Path, "/meet/api/rooms/") && r.Method == http.MethodGet:
+			roomID := strings.TrimPrefix(r.URL.Path, "/meet/api/rooms/")
+			m.mu.Lock()
+			st, ok := m.rooms[roomID]
+			m.mu.Unlock()
+			if !ok {
+				http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+				return
+			}
+			encode(map[string]any{"state": st})
+			return
+		case r.URL.Path == "/meet/observe":
+			roomID := r.URL.Query().Get("room")
+			m.mu.Lock()
+			st, ok := m.rooms[roomID]
+			history := append([]mockRoomEvent{}, m.roomEvents[roomID]...)
+			m.mu.Unlock()
+			if !ok {
+				http.Error(w, "no such room", http.StatusNotFound)
+				return
+			}
+			conn, err := mockWSUpgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			m.mu.Lock()
+			if m.subs[roomID] == nil {
+				m.subs[roomID] = map[*websocket.Conn]struct{}{}
+			}
+			m.subs[roomID][conn] = struct{}{}
+			m.mu.Unlock()
+			defer func() {
+				m.mu.Lock()
+				delete(m.subs[roomID], conn)
+				m.mu.Unlock()
+				_ = conn.Close()
+			}()
+			if conn.WriteJSON(map[string]any{"kind": "info", "data": st}) != nil {
+				return
+			}
+			for _, ev := range history {
+				if conn.WriteJSON(map[string]any{"kind": "event", "data": ev}) != nil {
+					return
+				}
+			}
+			if conn.WriteJSON(map[string]any{"kind": "history-end", "note": fmt.Sprintf("%d event(s) of history", len(history))}) != nil {
+				return
+			}
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		default:
+			next.ServeHTTP(w, r)
+		}
+	})
+}
+
+func startRoomDOM(t *testing.T, srv *mockChatmailServer) (string, context.Context) {
+	t.Helper()
+	base, ctx, errs := todayDOMEnv(t, "<p>Today feed</p>", srv.wrap)
+	t.Cleanup(func() { assertNoJSErrors(t, t.Name(), errs()) })
+	if err := chromedp.Run(ctx,
+		chromedp.EmulateViewport(1280, 844),
+		chromedp.Navigate(base+"/today/"),
+		chromedp.WaitVisible("#today-chat-card", chromedp.ByQuery),
+	); err != nil {
+		t.Fatal(err)
+	}
+	return base, ctx
+}
+
+func selectOption(sel, val string) chromedp.Action {
+	sb, _ := json.Marshal(sel)
+	vb, _ := json.Marshal(val)
+	return chromedp.Evaluate(`(()=>{const s=document.querySelector(`+string(sb)+`);if(!s)throw new Error('missing '+`+string(sb)+`);s.value=`+string(vb)+`;s.dispatchEvent(new Event('change',{bubbles:true}))})()`, nil)
+}
+
+// A-235: One name in To with no Cc is the existing 1:1 chat of that seat, not
+// a room: last 24 hours in front, a 25h-old line absent here and preserved in
+// Messages with the Messages link present, and no room created.
+func TestTodayChatSingleToReusesDirectChat(t *testing.T) {
+	srv := newMockChatmailServer()
+	now := time.Now().UTC()
+	srv.dmMessages = []map[string]any{
+		{"role": "assistant", "seat": "assistant", "agent_key": "key-ada", "text": "OLD_25H_DM_LINE", "ts": now.Add(-25 * time.Hour).Format(time.RFC3339)},
+		{"role": "assistant", "seat": "assistant", "agent_key": "key-ada", "text": "RECENT_2H_DM_LINE", "ts": now.Add(-2 * time.Hour).Format(time.RFC3339)},
+	}
+	_, ctx := startRoomDOM(t, srv)
+
+	useChat(t, ctx,
+		seeChat("RECENT_2H_DM_LINE"),
+		chromedp.Poll(`!document.body.innerText.includes('OLD_25H_DM_LINE')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`(()=>{const a=document.querySelector('#today-chat-history a.tc-messages-link');return !!a&&new URL(a.href).pathname==='/mb/'&&a.textContent.includes('Messages')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		typeChat("Direct ping"),
+		clickStill("#today-chat-send"),
+		chromedp.Poll(`document.querySelector('#today-chat-input')?.value===''`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		seeChat("Direct ping"),
+	)
+
+	// Opening + To / Cc with still only one To (Ada) and no Cc keeps direct chat and creates no room.
+	useChat(t, ctx,
+		clickStill("#today-chat-cc-toggle"),
+		chromedp.WaitVisible("#today-chat-recipients", chromedp.ByQuery),
+		seeChat("1:1 chat with Ada"),
+		typeChat("Still direct"),
+		clickStill("#today-chat-send"),
+		chromedp.Poll(`document.querySelector('#today-chat-input')?.value===''`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		seeChat("Still direct"),
+	)
+
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if len(srv.roomCreates) != 0 {
+		t.Fatalf("expected 0 room creations for single-To direct chat, got %d: %+v", len(srv.roomCreates), srv.roomCreates)
+	}
+	if len(srv.dmPosts) != 2 {
+		t.Fatalf("expected 2 direct chat posts, got %d: %+v", len(srv.dmPosts), srv.dmPosts)
+	}
+	// Nothing is deleted: the 25h-old line remains intact in the store.
+	preserved := false
+	for _, m := range srv.dmMessages {
+		if m["text"] == "OLD_25H_DM_LINE" {
+			preserved = true
+		}
+	}
+	if !preserved {
+		t.Fatalf("25h-old message was unexpectedly removed from message store")
+	}
+
+	// Paired phone preserves existing permissions: no local room composer or /meet/api/rooms fetches.
+	phoneSrv := newMockChatmailServer()
+	phoneSrv.phone = true
+	_, pctx := startRoomDOM(t, phoneSrv)
+	useChat(t, pctx,
+		seeChat("Recent Ada hello"),
+		chromedp.Poll(`(()=>{const b=document.querySelector('#today-chat-cc-toggle');return !b||b.hidden})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+	phoneSrv.mu.Lock()
+	hits := phoneSrv.roomListHits
+	phoneSrv.mu.Unlock()
+	if hits != 0 {
+		t.Fatalf("phone view must not fetch /meet/api/rooms, got %d hits", hits)
+	}
+}
+
+// A-236: Any reader beyond one name in To (a second name in To or any name in Cc)
+// opens one fresh local room whose roster is exactly the selected team members
+// plus the sender, nobody else.
+func TestRoomForAdditionalReaderHasExactRoster(t *testing.T) {
+	srv := newMockChatmailServer()
+	_, ctx := startRoomDOM(t, srv)
+
+	// 1) Second name in To + one name in Cc -> exact roster [ada, biba, cai] + sender, no dora.
+	useChat(t, ctx,
+		seeChat("Recent Ada hello"),
+		clickStill("#today-chat-cc-toggle"),
+		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
+		selectOption("#today-chat-add-to", "biba"),
+		selectOption("#today-chat-add-cc", "cai"),
+		chromedp.Poll(`(()=>{const t=document.querySelector('#today-chat-readers')?.textContent||'';return t.includes('You')&&t.includes('Ada')&&t.includes('Biba')&&t.includes('Cai')&&!t.includes('Dora')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		typeChat("Review the plan"),
+		clickStill("#today-chat-send"),
+		seeChat("Review the plan"),
+		chromedp.Poll(`(()=>{const r=document.querySelector('#today-chat-recipients')?.textContent||'';return r.includes('Ada')&&r.includes('Biba')&&r.includes('Cai')&&!r.includes('Dora')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	// 2) New room with one To (ada) + one Cc (cai) -> brand-new room, never reuses room-1.
+	useChat(t, ctx,
+		clickStill("#today-chat-new-room"),
+		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
+		selectOption("#today-chat-add-to", "ada"),
+		selectOption("#today-chat-add-cc", "cai"),
+		typeChat("FYI Cai, Ada please check"),
+		clickStill("#today-chat-send"),
+		seeChat("FYI Cai, Ada please check"),
+	)
+
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if len(srv.roomCreates) != 2 {
+		t.Fatalf("expected 2 room creations, got %d: %+v", len(srv.roomCreates), srv.roomCreates)
+	}
+	first := srv.roomCreates[0]
+	if strings.Join(first.ChatTo, ",") != "ada,biba" || strings.Join(first.ChatCc, ",") != "cai" {
+		t.Fatalf("first room roster mismatch: to=%v cc=%v", first.ChatTo, first.ChatCc)
+	}
+	second := srv.roomCreates[1]
+	if strings.Join(second.ChatTo, ",") != "ada" || strings.Join(second.ChatCc, ",") != "cai" {
+		t.Fatalf("second room roster mismatch: to=%v cc=%v", second.ChatTo, second.ChatCc)
+	}
+	if len(srv.roomPosts) != 2 || srv.roomPosts[0].RoomID == srv.roomPosts[1].RoomID {
+		t.Fatalf("new composition must create a fresh room, got posts %+v", srv.roomPosts)
+	}
+}
+
+// A-236: An agent in Cc is not asked and its answers are not taken. The To line
+// of a message in a room names only its addressees.
+func TestRoomCcNeverAnswers(t *testing.T) {
+	srv := newMockChatmailServer()
+	srv.onPost = func(s *mockChatmailServer, room *mockRoomState, ev mockRoomEvent) {
+		time.Sleep(40 * time.Millisecond)
+		// Deliver a legitimate To reply and a stray Cc-only event to prove Cc answers are never taken.
+		s.pushEvent(room.ID, mockRoomEvent{Speaker: "cai", Kind: "turn", Text: "STRAY_CC_ANSWER", TS: time.Now().UTC().Format(time.RFC3339)})
+		s.pushEvent(room.ID, mockRoomEvent{Speaker: "ada", Kind: "turn", Text: "Ada official answer", TS: time.Now().UTC().Format(time.RFC3339)})
+	}
+	_, ctx := startRoomDOM(t, srv)
+
+	useChat(t, ctx,
+		seeChat("Recent Ada hello"),
+		clickStill("#today-chat-cc-toggle"),
+		chromedp.WaitVisible("#today-chat-add-cc", chromedp.ByQuery),
+		selectOption("#today-chat-add-cc", "cai"),
+		chromedp.Poll(`document.querySelector('#today-chat-readers')?.textContent.includes('will not answer')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		typeChat("Only Ada should answer"),
+		clickStill("#today-chat-send"),
+		seeChat("Ada official answer"),
+		chromedp.Poll(`(()=>{const toLine=document.querySelector('.tc-to-line')?.textContent||'';return toLine==='To Ada'&&!document.querySelector('#today-chat-list').textContent.includes('STRAY_CC_ANSWER')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if len(srv.roomCreates) != 1 {
+		t.Fatalf("expected 1 room created, got %d", len(srv.roomCreates))
+	}
+	if strings.Join(srv.roomCreates[0].ChatTo, ",") != "ada" || strings.Join(srv.roomCreates[0].ChatCc, ",") != "cai" {
+		t.Fatalf("Cc member must not be in chat_to: %+v", srv.roomCreates[0])
+	}
+}
+
+// A-237: Posting in a room addresses the To line, ignores @mentions in body for
+// roster changes, and reuses the same room on follow-up messages.
+func TestDOMRoomPostAddressesTo(t *testing.T) {
+	srv := newMockChatmailServer()
+	srv.onPost = func(s *mockChatmailServer, room *mockRoomState, ev mockRoomEvent) {
+		time.Sleep(30 * time.Millisecond)
+		s.pushEvent(room.ID, mockRoomEvent{Speaker: "ada", Kind: "turn", Text: "Ada saw: " + ev.Text, TS: time.Now().UTC().Format(time.RFC3339)})
+		s.pushEvent(room.ID, mockRoomEvent{Speaker: "biba", Kind: "turn", Text: "Biba saw: " + ev.Text, TS: time.Now().UTC().Format(time.RFC3339)})
+	}
+	_, ctx := startRoomDOM(t, srv)
+
+	useChat(t, ctx,
+		seeChat("Recent Ada hello"),
+		clickStill("#today-chat-cc-toggle"),
+		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
+		selectOption("#today-chat-add-to", "biba"),
+		selectOption("#today-chat-add-cc", "cai"),
+		typeChat("Check @dora status"),
+		clickStill("#today-chat-send"),
+		seeChat("Ada saw: Check @dora status"),
+		seeChat("Biba saw: Check @dora status"),
+		chromedp.Poll(`document.querySelector('.tc-to-line')?.textContent==='To Ada, Biba'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		typeChat("Follow-up in same room"),
+		clickStill("#today-chat-send"),
+		seeChat("Ada saw: Follow-up in same room"),
+		seeChat("Biba saw: Follow-up in same room"),
+	)
+
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if len(srv.roomCreates) != 1 {
+		t.Fatalf("follow-up must reuse the same room (1 create), got %d", len(srv.roomCreates))
+	}
+	if len(srv.roomPosts) != 2 || srv.roomPosts[0].RoomID != srv.roomPosts[1].RoomID {
+		t.Fatalf("expected 2 posts to the same room, got %+v", srv.roomPosts)
+	}
+	if srv.roomPosts[0].Text != "Check @dora status" || srv.roomPosts[1].Text != "Follow-up in same room" {
+		t.Fatalf("unexpected post texts: %+v", srv.roomPosts)
+	}
+}
+
+// A-238: A new room starts with an empty transcript; switching to a room clears
+// private 1:1 display and isolates drafts, restoring them on return to 1:1.
+func TestRoomNeverShowsDirectChatLines(t *testing.T) {
+	srv := newMockChatmailServer()
+	now := time.Now().UTC()
+	srv.dmMessages = []map[string]any{
+		{"role": "assistant", "seat": "assistant", "agent_key": "key-ada", "text": "PRIVATE_DM_SECRET_LINE", "ts": now.Add(-10 * time.Minute).Format(time.RFC3339)},
+	}
+	_, ctx := startRoomDOM(t, srv)
+
+	// Start in 1:1 with secret message visible and a 1:1 draft typed.
+	useChat(t, ctx,
+		seeChat("PRIVATE_DM_SECRET_LINE"),
+		typeChat("PRIVATE_DM_DRAFT_TEXT"),
+		clickStill("#today-chat-cc-toggle"),
+		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
+		selectOption("#today-chat-add-to", "biba"),
+		// Immediately on switch to room composition: private lines gone, private draft isolated.
+		chromedp.Poll(`!document.body.innerText.includes('PRIVATE_DM_SECRET_LINE')&&document.querySelector('#today-chat-input').value===''`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		typeChat("Hello room"),
+		clickStill("#today-chat-send"),
+		seeChat("Hello room"),
+		chromedp.Poll(`!document.body.innerText.includes('PRIVATE_DM_SECRET_LINE')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		// Return to Ada's 1:1 chat: private lines and private draft are restored.
+		clickStill("#today-chat-agent"),
+		clickStill("#today-chat-people .tc-agent[data-agent='key-ada']"),
+		seeChat("PRIVATE_DM_SECRET_LINE"),
+		chromedp.Poll(`document.querySelector('#today-chat-input').value==='PRIVATE_DM_DRAFT_TEXT'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+}
+
+// A-239: Before the first send, the room page shows a plain visible notice that
+// its agents start fresh, without 1:1 memory.
+func TestDOMRoomFreshAgentsNotice(t *testing.T) {
+	srv := newMockChatmailServer()
+	_, ctx := startRoomDOM(t, srv)
+
+	useChat(t, ctx,
+		seeChat("Recent Ada hello"),
+		clickStill("#today-chat-cc-toggle"),
+		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
+		selectOption("#today-chat-add-to", "biba"),
+		selectOption("#today-chat-add-cc", "cai"),
+		chromedp.WaitVisible("#today-chat-fresh-notice", chromedp.ByQuery),
+		chromedp.Poll(`(()=>{const n=document.querySelector('#today-chat-fresh-notice');const t=(n?.textContent||'').toLowerCase();return !!n&&n.offsetWidth>0&&t.includes('start fresh')&&t.includes('private')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	if dir := os.Getenv("CHATMAIL_SHOTS_DIR"); dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, vp := range []struct {
+			name string
+			w, h int64
+		}{
+			{"fixture-compose-1280.png", 1280, 844},
+			{"fixture-compose-390.png", 390, 844},
+		} {
+			var png []byte
+			if err := chromedp.Run(ctx,
+				chromedp.EmulateViewport(vp.w, vp.h),
+				chromedp.Sleep(250*time.Millisecond),
+				chromedp.Evaluate(`document.querySelector('#today-chat-card')?.scrollIntoView({block:'start'})`, nil),
+				chromedp.Sleep(150*time.Millisecond),
+				chromedp.CaptureScreenshot(&png),
+			); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, vp.name), png, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// A-240: A room survives reload with its own roster, transcript, and isolated
+// writing draft, and reload never starts a new room or an agent turn.
+func TestDOMRoomPersistsAfterReload(t *testing.T) {
+	srv := newMockChatmailServer()
+	srv.onPost = func(s *mockChatmailServer, room *mockRoomState, ev mockRoomEvent) {
+		time.Sleep(30 * time.Millisecond)
+		s.pushEvent(room.ID, mockRoomEvent{Speaker: "ada", Kind: "turn", Text: "Ada persisted reply", TS: time.Now().UTC().Format(time.RFC3339)})
+	}
+	_, ctx := startRoomDOM(t, srv)
+
+	useChat(t, ctx,
+		seeChat("Recent Ada hello"),
+		clickStill("#today-chat-cc-toggle"),
+		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
+		selectOption("#today-chat-add-to", "biba"),
+		selectOption("#today-chat-add-cc", "cai"),
+		typeChat("Persisted question"),
+		clickStill("#today-chat-send"),
+		seeChat("Ada persisted reply"),
+		// Save an unsent room draft, verify isolation against Ada's 1:1 draft.
+		typeChat("Unsent room draft"),
+		clickStill("#today-chat-agent"),
+		clickStill("#today-chat-people .tc-agent[data-agent='key-ada']"),
+		chromedp.Poll(`document.querySelector('#today-chat-input').value===''`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		typeChat("Ada solo draft"),
+		clickStill("#today-chat-agent"),
+		clickStill(".tc-room-row"),
+		chromedp.Poll(`document.querySelector('#today-chat-input').value==='Unsent room draft'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		// Reload the tab: same room, same roster, same transcript, same draft.
+		chromedp.Reload(),
+		seeChat("Persisted question"),
+		seeChat("Ada persisted reply"),
+		chromedp.Poll(`(()=>{const r=document.querySelector('#today-chat-recipients')?.textContent||'';return r.includes('Ada')&&r.includes('Biba')&&r.includes('Cai')&&document.querySelector('#today-chat-input')?.value==='Unsent room draft'})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if len(srv.roomCreates) != 1 {
+		t.Fatalf("reload must not create a new room, got %d creates", len(srv.roomCreates))
+	}
+	if len(srv.roomPosts) != 1 {
+		t.Fatalf("reload must not start a new turn, got %d posts", len(srv.roomPosts))
+	}
+}
+
+// A-243: If a To agent stops mid-turn, other To agents still answer and the
+// page displays the room note naming who did not answer.
+func TestDOMRoomStoppedToStillGetsOtherReplies(t *testing.T) {
+	srv := newMockChatmailServer()
+	srv.onPost = func(s *mockChatmailServer, room *mockRoomState, ev mockRoomEvent) {
+		time.Sleep(30 * time.Millisecond)
+		s.pushEvent(room.ID, mockRoomEvent{Speaker: "ada", Kind: "turn", Text: "Ada completed her answer.", TS: time.Now().UTC().Format(time.RFC3339)})
+		s.pushEvent(room.ID, mockRoomEvent{Speaker: "meet", Kind: "note", Text: "Biba did not answer (stopped).", TS: time.Now().UTC().Format(time.RFC3339)})
+	}
+	_, ctx := startRoomDOM(t, srv)
+
+	useChat(t, ctx,
+		seeChat("Recent Ada hello"),
+		clickStill("#today-chat-cc-toggle"),
+		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
+		selectOption("#today-chat-add-to", "biba"),
+		selectOption("#today-chat-add-cc", "cai"),
+		typeChat("Need both inputs"),
+		clickStill("#today-chat-send"),
+		seeChat("Ada completed her answer."),
+		chromedp.Poll(`(()=>{const n=document.querySelector('.tc-room-note');return !!n&&n.textContent.includes('Biba')&&n.textContent.includes('did not answer')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	// Optional fixture screenshot capture when CHATMAIL_SHOTS_DIR is set.
+	if dir := os.Getenv("CHATMAIL_SHOTS_DIR"); dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, vp := range []struct {
+			name string
+			w, h int64
+		}{
+			{"fixture-room-1280.png", 1280, 844},
+			{"fixture-room-390.png", 390, 844},
+		} {
+			var png []byte
+			if err := chromedp.Run(ctx,
+				chromedp.EmulateViewport(vp.w, vp.h),
+				chromedp.Sleep(250*time.Millisecond),
+				chromedp.Evaluate(`document.querySelector('#today-chat-card')?.scrollIntoView({block:'start'})`, nil),
+				chromedp.Sleep(150*time.Millisecond),
+				chromedp.CaptureScreenshot(&png),
+			); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, vp.name), png, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
