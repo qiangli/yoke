@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   AtSign,
   Check,
@@ -36,6 +36,7 @@ interface ComposerProps {
   voice?: boolean
   steerTo?: string
   initialDraft?: string
+  initialText?: string
   state: State | null
   sending: boolean
   queued: string | null
@@ -52,6 +53,7 @@ export function Composer({
   voice = false,
   steerTo,
   initialDraft = "",
+  initialText = "",
   state,
   sending,
   queued,
@@ -70,12 +72,19 @@ export function Composer({
   //
   // So it lives beside the value. The box starts EMPTY; the suggestion shows as
   // ghost text and one keystroke takes it.
-  const [text, setText] = useState("")
-  const [suggestion, setSuggestion] = useState(initialDraft)
+  const [text, setText] = useState(initialText)
+  const [suggestion, setSuggestion] = useState(initialText ? "" : initialDraft)
   // The ghost is showing only while there is nothing typed. Once the box has
   // content the suggestion is spent — the operator has answered it.
   const ghost = !steerTo && !text && suggestion ? suggestion : ""
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    if (!initialText || !textareaRef.current) return
+    const el = textareaRef.current
+    el.focus({ preventScroll: true })
+    el.setSelectionRange(el.value.length, el.value.length)
+  }, [initialText])
 
   // accept turns the ghost into ordinary editable text with the cursor at the
   // end, and spends the suggestion so it cannot come back over what was typed.

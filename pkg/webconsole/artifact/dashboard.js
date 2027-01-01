@@ -346,7 +346,8 @@
     if (!held) {
       const meet = new URL("meet/", mount);
       meet.searchParams.set("dm", n.from);
-      meet.searchParams.set("draft", draft);
+      meet.searchParams.set("prefill", draft);
+      if (n.sprint) meet.searchParams.set("sprint", n.sprint);
       a.href = meet.href;
     } else a.href = today.href;
     a.addEventListener("click", (e) => {

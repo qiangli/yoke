@@ -74,6 +74,12 @@ export function useMeetRoom() {
   const [draft] = useState(
     () => new URLSearchParams(window.location.search).get("draft") ?? "",
   )
+  const [prefill] = useState(
+    () => new URLSearchParams(window.location.search).get("prefill") ?? "",
+  )
+  const [sprint] = useState(
+    () => new URLSearchParams(window.location.search).get("sprint") ?? "",
+  )
   const [rooms, setRooms] = useState<RoomSummary[]>([])
   const [dms, setDMs] = useState<DMSummary[]>([])
   const [agents, setAgents] = useState<AgentOption[]>([])
@@ -161,7 +167,7 @@ export function useMeetRoom() {
       // Fetch and observe the SAME projection. If the HTTP snapshot omitted
       // raw while the socket included it, their identical event keys made the
       // winner timing-dependent when the reader toggled the debug view.
-      getDM(selectedRef, debugRaw)
+      getDM(selectedRef, debugRaw, sprint)
         .then((nextDetail) => {
           if (!active) return
           setDetail(null)
@@ -453,6 +459,7 @@ export function useMeetRoom() {
     debugRaw,
     setDebugRaw,
     draft,
+    prefill,
   }
 }
 
@@ -462,6 +469,10 @@ function dmState(dm: DMSummary): State {
     board: false,
     room: dm.agent,
     name: dm.agent,
+    stopped: dm.stopped,
+    agent_label: dm.agent_label,
+    manager: dm.manager,
+    manager_label: dm.manager_label,
     topic: "Direct message",
     agenda: [],
     participants: [

@@ -6,6 +6,7 @@ package meet
 // owner; this file stores only the human-visible transcript Relay must replay.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,15 +25,21 @@ import (
 	"github.com/qiangli/yoke/pkg/agentmem"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/userprefs"
 )
 
 type relayDM struct {
-	Agent   string    `json:"agent"`
-	Human   string    `json:"human"`
-	Created time.Time `json:"created"`
-	Updated time.Time `json:"updated"`
+	Agent        string    `json:"agent"`
+	AgentLabel   string    `json:"agent_label,omitempty"`
+	Human        string    `json:"human"`
+	Created      time.Time `json:"created"`
+	Updated      time.Time `json:"updated"`
+	Stopped      bool      `json:"stopped,omitempty"`
+	Manager      string    `json:"manager,omitempty"`
+	ManagerLabel string    `json:"manager_label,omitempty"`
 
 	room   *State
 	memory *agentmem.Store
@@ -406,18 +414,88 @@ func handleRelayDMGet(w http.ResponseWriter, r *http.Request) {
 	agent := relayDMAddress(r.PathValue("agent"))
 	lock := relayDMLock(agent)
 	lock.Lock()
-	defer lock.Unlock()
 	st, err := ensureRelayDM(agent, actorOf(r))
+	var events []relayDMEvent
+	if err == nil {
+		events, err = relayDMRoomEvents(st.room, truthy(r.URL.Query().Get("raw")))
+	}
+	lock.Unlock()
 	if err != nil {
 		apiErr(w, err)
 		return
 	}
-	events, err := relayDMRoomEvents(st.room, truthy(r.URL.Query().Get("raw")))
-	if err != nil {
-		apiErr(w, err)
-		return
-	}
+	sprint, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("sprint")), 10, 64)
+	st.applyChainStatus(sprint)
 	writeJSON(w, http.StatusOK, relayDMDetail{State: st, Events: events})
+}
+
+// applyChainStatus reports whether the DM target is stopped and, using team's
+// reporting chain, offers the nearest running manager above it.
+func (d *relayDM) applyChainStatus(sprint int64) {
+	labels := fleet.Labels()
+	nick := func(name string) string { return cmp.Or(labels(name).Nick, name) }
+	d.AgentLabel = nick(d.Agent)
+	if d.Agent == "assistant" || d.Agent == "steward" {
+		if d.Agent == "assistant" {
+			holder, _ := team.CurrentAssistant()
+			d.Stopped = holder == ""
+		} else if team.RunningSteward() == "" {
+			d.Stopped = true
+			if holder, _ := team.CurrentAssistant(); holder != "" {
+				d.Manager, d.ManagerLabel = "assistant", "Assistant"
+			}
+		}
+		return
+	}
+	card, live := liveSeat(d.Agent)
+	if live && (card.Mode == "oneshot" || card.Turn.Active(time.Now())) {
+		live = false
+	}
+	bossCtx, rows, err := team.PeekBossContext(time.Now())
+	var m team.Member
+	found := false
+	for _, r := range rows {
+		if (strings.EqualFold(r.Name, d.Agent) || strings.EqualFold(r.Nick, d.Agent)) && (!found || !m.Working() && r.Working()) {
+			m, found = r, true
+		}
+	}
+	running := live
+	if found {
+		if m.OneShot || m.Activity == "stopped" {
+			running = false
+		} else if m.Working() {
+			running = true
+		}
+	}
+	if running {
+		return
+	}
+	d.Stopped = true
+	if err != nil {
+		return
+	}
+	if !found {
+		m = team.Member{Name: d.Agent}
+	}
+	if m.Sprint == 0 && sprint > 0 {
+		m.Sprint = sprint
+	}
+	seen := map[string]bool{strings.ToLower(d.Agent): true}
+	for range 6 {
+		boss := team.BossOf(m, bossCtx)
+		if !boss.IsAgent() || boss.Member == "" || seen[strings.ToLower(boss.Member)] {
+			return
+		}
+		if boss.Running {
+			d.Manager, d.ManagerLabel = boss.Member, nick(boss.Member)
+			return
+		}
+		seen[strings.ToLower(boss.Member)] = true
+		m = bossCtx.Members[boss.Member]
+		if m.Name == "" {
+			m = team.Member{Name: boss.Member, Seats: []string{boss.Role}}
+		}
+	}
 }
 
 func handleRelayDMMessage(ctx context.Context) http.HandlerFunc {

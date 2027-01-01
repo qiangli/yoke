@@ -251,6 +251,17 @@ export function App() {
 
           </header>
 
+          {meet.selectedKind === "dm" && meet.state?.stopped && (
+            <div className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/40 px-3 py-2 text-xs text-muted-foreground sm:px-5" id="dm-stopped-notice" role="status">
+              <span>{meet.state.agent_label || meet.state.name} is not running now.</span>
+              {meet.state.manager && (
+                <Button id="dm-manager-offer" onClick={() => void meet.createDM(meet.state!.manager!)} size="sm" type="button" variant="outline">
+                  Discuss with {meet.state.manager_label || meet.state.manager}
+                </Button>
+              )}
+            </div>
+          )}
+
           {meet.selectedKind === "dm" && meet.selectedRef === "steward" && !usingMock && <StewardPanel />}
 
           {showConsole ? (
@@ -269,6 +280,7 @@ export function App() {
           <Composer
             error={meet.error}
             initialDraft={meet.draft}
+            initialText={meet.prefill}
             onDismissQueued={meet.dismissQueued}
             onRecipientChange={meet.setRecipient}
             onSend={meet.send}

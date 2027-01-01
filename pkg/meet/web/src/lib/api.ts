@@ -66,8 +66,12 @@ export async function createDM(agent: string): Promise<DMSummary> {
   }))
 }
 
-export async function getDM(agent: string, debugRaw = false): Promise<DMDetail> {
-  const url = `api/dms/${encodeURIComponent(agent)}${debugRaw ? "?raw=1" : ""}`
+export async function getDM(agent: string, debugRaw = false, sprint = ""): Promise<DMDetail> {
+  const params = new URLSearchParams()
+  if (debugRaw) params.set("raw", "1")
+  if (sprint) params.set("sprint", sprint)
+  const q = params.toString()
+  const url = `api/dms/${encodeURIComponent(agent)}${q ? `?${q}` : ""}`
   return dmDetailSchema.parse(await request(url))
 }
 

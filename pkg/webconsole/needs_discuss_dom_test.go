@@ -3,8 +3,10 @@
 package webconsole
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +14,9 @@ import (
 
 	"github.com/chromedp/chromedp"
 	"github.com/qiangli/yoke/pkg/ask"
+	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/room"
 )
 
 // A request card takes a long reason, and opens the chat with the asker with a
@@ -164,4 +169,133 @@ func needsDiscuss(t *testing.T, width, height int64) {
 		t.Errorf("pending = %d (%v), writes = %d; want the request open and nothing sent", len(open), err, writes.Load())
 	}
 	assertNoJSErrors(t, "needs discuss", errs())
+}
+
+// On a prefixed page (/h/NAME/...) without local Today, Discuss opens Meet with
+// real editable text in the composer, names a stopped asker and offers its
+// chain manager, keeps the typed reason on Back, and sends or decides nothing.
+func TestNeedsDiscussPrefixed(t *testing.T) {
+	stubFilterBoard(t)
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	t.Setenv("BASHY_FLEET_DIR", "")
+	isolateNeedsStore(t)
+	t.Setenv("BASHY_AGENT", "worker-1")
+	cat := fleet.New()
+	for _, name := range []string{"worker-1", "mgr-741"} {
+		if err := cat.SaveAgent(fleet.Agent{Name: name, Nick: name, Tool: "claude", Model: "m1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := raiseNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "Ship the check-in hotfix?",
+		Options: []ask.ApprovalOption{{ID: "ship", Name: "Ship now"}, {ID: "hold"}}, Recommend: "ship", Sprint: "1"})
+	prevSeats := role.SprintSeats
+	t.Cleanup(func() { role.SprintSeats = prevSeats })
+	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
+		return []role.SprintSeat{{Number: 1, Open: true, Title: "Hotfix", Holder: "mgr-741", Liveness: role.LivenessLive}}, nil
+	}
+	workerCard := room.Card{ID: room.AgentClaimID("worker-1"), Member: "worker-1", Nick: "worker-1", PID: os.Getpid()}
+	mgrCard := room.Card{ID: room.AgentClaimID("mgr-741"), Member: "mgr-741", Nick: "mgr-741", PID: os.Getpid()}
+	if err := room.Join(workerCard); err != nil {
+		t.Fatal(err)
+	}
+	if err := room.Join(mgrCard); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { room.Leave(workerCard.ID); room.Leave(mgrCard.ID) })
+	const prefix = "/h/demo"
+	var writes atomic.Int32
+	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
+		front := cloudFront(prefix)
+		return front(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method == http.MethodPost && (strings.Contains(req.URL.Path, "/needs/") || strings.HasSuffix(req.URL.Path, "/messages")) {
+				writes.Add(1)
+			}
+			if req.URL.Path == "/api/sprint/stream" || (req.Method == http.MethodGet && req.URL.Path == "/api/sprint/needs") {
+				v := boardMapThrough(next, req)
+				v["can_answer"] = true
+				delete(v, "outposts")
+				if req.URL.Path == "/api/sprint/stream" {
+					writeStreamSnapshot(w, v)
+					<-req.Context().Done()
+					return
+				}
+				json.NewEncoder(w).Encode(v)
+				return
+			}
+			next.ServeHTTP(w, req)
+		}))
+	})
+
+	const card = `#bd-needs .bd-need`
+	const box = card + ` textarea`
+	const composer = `textarea[aria-label^="Message "]`
+	typed := "Need the rollout notes before shipping."
+	quoted := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+	poll := func(expr string) chromedp.Action {
+		return chromedp.Poll(expr, nil, chromedp.WithPollingTimeout(8*time.Second))
+	}
+	reference := `About your request "Ship the check-in hotfix?" (#` + r.ID[:8] + `): `
+	kept := poll(`document.querySelector('` + box + `')?.value === ` + quoted(typed))
+	written := poll(`document.querySelector('` + composer + `')?.value === ` + quoted(reference))
+
+	// Warm browser launch once before per-step timeouts.
+	if err := chromedp.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	step := func(name string, actions ...chromedp.Action) {
+		t.Helper()
+		sCtx, sCancel := context.WithTimeout(ctx, 15*time.Second)
+		defer sCancel()
+		if err := chromedp.Run(sCtx, actions...); err != nil {
+			var where string
+			_ = chromedp.Run(ctx, chromedp.Evaluate(`location.href + ' | ' + document.title + ' | ' + (document.querySelector('`+composer+`')?.value ?? '-') + ' | ' + (document.body?.innerText?.slice(0, 400) ?? '')`, &where))
+			t.Fatalf("%s: %v at %q errs:%v", name, err, where, errs())
+		}
+	}
+	step("load card",
+		chromedp.EmulateViewport(390, 844),
+		chromedp.Navigate(base+prefix+"/sprint/#needs"),
+		chromedp.WaitVisible(box, chromedp.ByQuery),
+		chromedp.SendKeys(box, typed, chromedp.ByQuery),
+		kept,
+	)
+	step("open meet",
+		clickStill(card+` a.discuss`),
+		chromedp.WaitVisible(composer, chromedp.ByQuery),
+		poll(`location.pathname.startsWith('`+prefix+`/meet/')`),
+		poll(`!document.querySelector('`+composer+`')?.disabled`),
+		written,
+		poll(`!document.querySelector('#composer-suggestion-hint')`),
+		chromedp.SendKeys(composer, "extra", chromedp.ByQuery),
+		poll(`document.querySelector('`+composer+`')?.value === ` + quoted(reference+"extra")),
+	)
+	step("back keeps reason",
+		chromedp.Evaluate(`history.back()`, nil),
+		chromedp.Sleep(time.Second),
+		kept,
+	)
+
+	// Stopped asker is named and its manager offered; Back keeps the reason.
+	room.Leave(workerCard.ID)
+	step("stopped asker offers manager",
+		clickStill(card+` a.discuss`),
+		chromedp.WaitVisible(composer, chromedp.ByQuery),
+		poll(`document.querySelector('#dm-stopped-notice')?.innerText.includes('worker-1 is not running now.')`),
+		poll(`document.querySelector('#dm-manager-offer')?.innerText.includes('Discuss with mgr-741')`),
+		clickStill(`#dm-manager-offer`),
+		poll(`new URLSearchParams(location.search).get('dm') === 'mgr-741'`),
+		poll(`!document.querySelector('#dm-stopped-notice')`),
+		written,
+	)
+	step("back keeps reason after manager",
+		chromedp.Evaluate(`history.back()`, nil),
+		chromedp.Sleep(time.Second),
+		kept,
+	)
+	if open, err := ask.PendingNeeds(); err != nil || len(open) != 1 || writes.Load() != 0 {
+		t.Errorf("pending = %d (%v), writes = %d; want the request open and nothing sent", len(open), err, writes.Load())
+	}
+	assertNoJSErrors(t, "needs discuss prefixed", errs())
 }

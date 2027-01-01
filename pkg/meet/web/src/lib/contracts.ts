@@ -189,6 +189,10 @@ export const stateSchema = z
     // becomes server-side, so the message list needs it to recognise the
     // resolved owner behind a seat address instead of printing the raw label.
     default_to: z.string().default(""),
+    stopped: z.boolean().optional(),
+    agent_label: z.string().optional(),
+    manager: z.string().optional(),
+    manager_label: z.string().optional(),
   })
   .passthrough()
 
@@ -207,9 +211,13 @@ export const roomDetailSchema = z.object({
 
 export const dmSummarySchema = z.object({
   agent: z.string(),
+  agent_label: z.string().optional(),
   human: z.string().default("you"),
   created: z.union([z.string(), z.number()]),
   updated: z.union([z.string(), z.number()]),
+  stopped: z.boolean().optional(),
+  manager: z.string().optional(),
+  manager_label: z.string().optional(),
 })
 
 export const dmEventSchema = z.object({
