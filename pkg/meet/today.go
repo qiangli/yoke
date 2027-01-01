@@ -380,11 +380,11 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, launch Ass
 	}
 	c := dest.card
 	r.Status = "inbox"
-	r.Detail = "No live session. Your message is kept. Start your assistant on your computer so it can read it."
+	r.Detail = todayKeptDetail(dest, false)
 	// An unverified seat with only a stop record keeps its mail in the
 	// durable inbox. A live terminal follows the same rule as chat steer.
 	if c.Turn.Blocks(time.Now()) || c.PID == 0 && c.Turn.Active(time.Now()) {
-		r.Detail = "Session stopped or limited. Your message is kept. Resume your assistant on your computer so it can read it."
+		r.Detail = todayKeptDetail(dest, true)
 	} else if chat.SteerableCard(c) {
 		line := "Owner mail for " + seat + ". This is not approval. " + todayMailCommands(id, false) + " Message: " + text
 		steer := todaySteer
@@ -420,6 +420,27 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, launch Ass
 		}
 	}
 	return r, AppendEvent(dm.room.ID, Event{Kind: "today-status", Speaker: "Brief", TS: nowFn(), Status: r.Status, Today: &r.TodayRef})
+}
+
+// todayKeptDetail says that the message is kept and who has to run to read
+// it: the one it was sent to, which is not always the assistant.
+func todayKeptDetail(dest TodaySeat, stopped bool) string {
+	who := dest.Name
+	switch {
+	case dest.ID == "assistant":
+		who = "your assistant"
+	case strings.HasPrefix(dest.ID, "manager:"):
+		who = fmt.Sprintf("the manager of sprint %d", dest.sprint)
+		if dest.Name != "" {
+			who += " (" + dest.Name + ")"
+		}
+	case strings.HasPrefix(dest.ID, "supervisor:") && who == "":
+		who = fmt.Sprintf("the supervisor of sprint %d", dest.sprint)
+	}
+	if stopped {
+		return "Session stopped or limited. Your message is kept. Resume " + who + " on your computer so it can read it."
+	}
+	return "No live session. Your message is kept. Start " + who + " on your computer so it can read it."
 }
 
 func todayMail(human string, p bus.ProvenCaller, id, text string) ([]relayDMEvent, error) {

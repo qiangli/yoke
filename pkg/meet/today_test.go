@@ -77,6 +77,27 @@ func TestTodaySteering(t *testing.T) {
 		t.Fatal(m, calls, err)
 	}
 }
+
+const (
+	keptStartAssistant  = "No live session. Your message is kept. Start your assistant on your computer so it can read it."
+	keptResumeAssistant = "Session stopped or limited. Your message is kept. Resume your assistant on your computer so it can read it."
+	keptStartManager    = "No live session. Your message is kept. Start the manager of sprint 9 (manager) on your computer so it can read it."
+	keptResumeManager   = "Session stopped or limited. Your message is kept. Resume the manager of sprint 9 (manager) on your computer so it can read it."
+)
+
+// The assistant is refused before a message is kept unless its session can
+// take mail, so its two sentences are checked where they are built.
+func checkKeptAssistant(t *testing.T) {
+	t.Helper()
+	dest := TodaySeat{ID: "assistant", Name: "helper"}
+	if got := todayKeptDetail(dest, false); got != keptStartAssistant {
+		t.Fatal(got)
+	}
+	if got := todayKeptDetail(dest, true); got != keptResumeAssistant {
+		t.Fatal(got)
+	}
+}
+
 func TestTodayInbox(t *testing.T) {
 	cards := todayFixture(t)
 	(*cards)[0].Turn = &room.TurnStop{State: "limit"}
@@ -84,11 +105,12 @@ func TestTodayInbox(t *testing.T) {
 		t.Fatal("steered stopped session")
 		return chat.SteerReceipt{}, nil
 	}
-	for _, id := range []string{"limited", "offline"} {
-		r, err := TodaySend(t.Context(), "owner", "manager:9", id, "hello")
+	checkKeptAssistant(t)
+	for _, x := range []struct{ id, detail string }{{"limited", keptResumeManager}, {"offline", keptStartManager}} {
+		r, err := TodaySend(t.Context(), "owner", "manager:9", x.id, "hello")
 		// The page shows this line, also on a phone away from the computer:
-		// it says what to do there, not which command to type.
-		if err != nil || r.Status != "inbox" || !strings.Contains(r.Detail, "on your computer") || strings.Contains(r.Detail, "bashy ") {
+		// it says what to do there and to whom, not which command to type.
+		if err != nil || r.Status != "inbox" || r.Detail != x.detail {
 			t.Fatal(r, err)
 		}
 		*cards = nil
@@ -165,9 +187,17 @@ func TestTodaySender(t *testing.T) {
 func TestTodayInboxResume(t *testing.T) {
 	cards := todayFixture(t)
 	t.Setenv("USER", "owner")
-	*cards = nil
-	if _, err := TodaySend(t.Context(), "owner", "manager:9", "queued", "finish work"); err != nil {
+	checkKeptAssistant(t)
+	*cards = []room.Card{{ID: "manager", HolderStart: "1", CtlSock: "sock", Turn: &room.TurnStop{State: "limit"}}}
+	if r, err := TodaySend(t.Context(), "owner", "manager:9", "stopped", "first"); err != nil || r.Detail != keptResumeManager {
+		t.Fatal(r, err)
+	}
+	if _, err := todayMail("owner", bus.ProvenCaller{Session: "manager", Start: "1"}, "stopped", "done"); err != nil {
 		t.Fatal(err)
+	}
+	*cards = nil
+	if r, err := TodaySend(t.Context(), "owner", "manager:9", "queued", "finish work"); err != nil || r.Detail != keptStartManager {
+		t.Fatal(r, err)
 	}
 	*cards = []room.Card{{ID: "manager", HolderStart: "1", CtlSock: "sock"}}
 	if got := resumeTodayMail("manager"); !strings.Contains(got, `"finish work"`) || !strings.Contains(got, "reply queued") {
