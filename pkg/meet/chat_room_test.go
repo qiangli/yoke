@@ -878,8 +878,6 @@ func (r timeoutTestRunner) Run(ctx context.Context, agent string, _ []string, _ 
 		return "", 124, ctx.Err()
 	case "fail":
 		return "", 1, errors.New("meet_test: cli failure detail")
-	case "perm":
-		return "", 1, chat.ErrPermissionRequired
 	default:
 		return "other reply [" + runnerAgent(agent) + "]", 0, nil
 	}
@@ -887,8 +885,7 @@ func (r timeoutTestRunner) Run(ctx context.Context, agent string, _ []string, _ 
 
 // A-260: Each group answer defaults to a 20m time limit. When it runs out, the
 // room records "NAME did not answer (took too long)" without a duplicate generic
-// stop note, keeps other replies visible, and stays distinct from ordinary stops
-// and permission stops.
+// stop note, keeps other replies visible, and stays distinct from ordinary stops.
 func TestGroupTurnTimeoutNote(t *testing.T) {
 	chatRoomEnv(t)
 	seatEverything(t)
@@ -937,18 +934,21 @@ func TestGroupTurnTimeoutNote(t *testing.T) {
 	}
 
 	// 2. Under the same short TurnTimeout, an ordinary CLI failure stays a generic
-	// stop note (not timeout) and a permission stop keeps its own note.
+	// stop note (not timeout) while the other addressee still answers.
 	apiRunner = func() chat.Runner {
-		return timeoutTestRunner{modes: map[string]string{"codex": "fail", "claude": "perm"}}
+		return timeoutTestRunner{modes: map[string]string{"codex": "fail", "claude": "ok"}}
 	}
 	resp, raw = doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "Second question"})
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("post stop/perm round: %d (%s)", resp.StatusCode, raw)
+		t.Fatalf("post stop round: %d (%s)", resp.StatusCode, raw)
 	}
 	awaitAnswers(t, &st)
 
 	if turns := turnsBy(t, st.ID, fixtureToA); len(turns) != 2 || turns[1].Status != statusError {
 		t.Fatalf("%s second turn = %+v, want statusError (distinct from timeout)", fixtureToA, turns)
+	}
+	if turns := turnsBy(t, st.ID, fixtureToB); len(turns) != 2 || turns[1].Status != statusOK {
+		t.Fatalf("%s second turn = %+v, want statusOK", fixtureToB, turns)
 	}
 	var allNotes []string
 	for _, e := range mustTranscript(t, st.ID) {
@@ -960,9 +960,8 @@ func TestGroupTurnTimeoutNote(t *testing.T) {
 		}
 	}
 	wantStop := fixtureToA + " did not answer this message: its turn stopped."
-	wantPerm := fixtureToB + " did not answer (needs your permission first)"
-	if len(allNotes) != 3 || allNotes[0] != wantTimeout || allNotes[1] != wantPerm || allNotes[2] != wantStop {
-		t.Fatalf("notes = %q, want [%q, %q, %q]", allNotes, wantTimeout, wantPerm, wantStop)
+	if len(allNotes) != 2 || allNotes[0] != wantTimeout || allNotes[1] != wantStop {
+		t.Fatalf("notes = %q, want [%q, %q]", allNotes, wantTimeout, wantStop)
 	}
 }
 

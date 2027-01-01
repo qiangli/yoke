@@ -268,8 +268,8 @@ printf '{"event":"result","result":{"status":"SUCCESS","response":"AGY read-only
 		t.Fatalf("agy turns = %+v, want 1 statusOK turn preserving valid answer", agyTurns)
 	}
 	for _, ev := range mustTranscript(t, room1.ID) {
-		if ev.Kind == "note" && strings.Contains(ev.Text, "needs your permission first") {
-			t.Errorf("blocked tool invocation falsely recorded permission note: %+v", ev)
+		if ev.Kind == "note" {
+			t.Errorf("blocked tool invocation recorded unexpected room note: %+v", ev)
 		}
 	}
 	for _, p := range []string{

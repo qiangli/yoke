@@ -116,9 +116,9 @@ type Options struct {
 	// so it outranks containment, the environment and a tool's own default
 	// (agentlaunch.Options.DenyUnsafe).
 	DenyUnsafe bool
-	// NoTrust keeps one-shot turns on the non-interactive pipe path, skipping
-	// PTY, vendor trust preseed, and automatic prompt approval (used by
-	// read-only group chat turns).
+	// NoTrust keeps one-shot turns on the non-interactive pipe path with no
+	// terminal, null stdin, and no vendor trust preseed (used by read-only
+	// group chat turns).
 	NoTrust bool
 	shaping bool
 	// AllowPremium is the explicit human override for urgent work that may cross
@@ -655,14 +655,15 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 			return "", 1, err
 		}
 	}
+	cmd := agentCommand(ctx, agent, args, cwd)
+	defer func() { observeBudgetProcess(ctx, cmd) }()
+
 	// Attach to a PTY once the command — and above all its environment — is
 	// fully built, so the PTY path cannot diverge from the pipe path in what the
 	// agent actually inherits. On Windows there is no PTY: fall through to the
 	// pipe rather than failing, since a run without trust-clearing and steering
 	// is degraded, not broken. NoTrust stays pipe-only.
 	if r.pty && !r.noTrust && agentpty.Supported() {
-		cmd := agentCommand(ctx, agent, args, cwd)
-		defer func() { observeBudgetProcess(ctx, cmd) }()
 		// Prevention before cure. A trust prompt that never appears cannot be
 		// mis-answered, cannot be raced, and costs nothing to avoid — so the
 		// tool's own config is seeded first, and agentpty's reactive gate clearing
@@ -675,17 +676,6 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 		}
 		return judgeToolFailure(launch, hasLaunch)(r.runPTY(ctx, cmd, profile))
 	}
-
-	var permWatch *permissionPromptWatcher
-	runCtx := ctx
-	if r.noTrust {
-		var cancelRun context.CancelFunc
-		runCtx, cancelRun = context.WithCancel(ctx)
-		defer cancelRun()
-		permWatch = newPermissionPromptWatcher(cancelRun)
-	}
-	cmd := agentCommand(runCtx, agent, args, cwd)
-	defer func() { observeBudgetProcess(ctx, cmd) }()
 
 	// Own process group, so cancelling this turn can reach the agent's CHILDREN.
 	// Set only on the pipe path: the PTY path needs Setsid (the subagent must be a
@@ -716,7 +706,7 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 	// and notes it. A one-shot rarely loops (the finding), but when it does this
 	// records it for observability + the training seed. Off with BASHY_NO_COACH.
 	var coach *Coach
-	if ReflexEnabled() && !r.noTrust {
+	if ReflexEnabled() {
 		coach = NewLineCoach(DefaultCoachPolicy(), NewCtlSteerer(""))
 		cmd.Stderr = io.MultiWriter(&stderr, coach)
 	}
@@ -736,17 +726,13 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 			return "", 127, err
 		}
 	}
-	cmd.Stdout = captureOutput(runCtx, cmd.Stdout)
-	cmd.Stderr = captureOutput(runCtx, cmd.Stderr)
-	if permWatch != nil {
-		cmd.Stdout = permWatch.wrapStream(cmd.Stdout, "stdout", 0)
-		cmd.Stderr = permWatch.wrapStream(cmd.Stderr, "stderr", 1)
-	}
+	cmd.Stdout = captureOutput(ctx, cmd.Stdout)
+	cmd.Stderr = captureOutput(ctx, cmd.Stderr)
 	var idleStarted chan struct{}
-	if g := delegation(runCtx); g != nil && g.idle > 0 {
+	if g := delegation(ctx); g != nil && g.idle > 0 {
 		idleStarted = make(chan struct{})
 		var stop func()
-		runCtx, cmd.Stdout, cmd.Stderr, stop = watchDelegateIdle(runCtx, cmd.Stdout, cmd.Stderr, g.idle, idleStarted)
+		ctx, cmd.Stdout, cmd.Stderr, stop = watchDelegateIdle(ctx, cmd.Stdout, cmd.Stderr, g.idle, idleStarted)
 		defer stop()
 	}
 	startErr := cmd.Start()
@@ -759,7 +745,7 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 	if startErr != nil {
 		return "", 127, startErr
 	}
-	if err := recordDispatch(runCtx, cmd); err != nil {
+	if err := recordDispatch(ctx, cmd); err != nil {
 		_ = killProcessTree(cmd)
 		_ = cmd.Wait()
 		if parentGuard != nil {
@@ -768,20 +754,17 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 		return "", 127, err
 	}
 	started := time.Now()
-	err := waitForProcessTree(runCtx, cmd, func() error { return killProcessTree(cmd) })
-	if g := delegation(runCtx); g != nil {
+	err := waitForProcessTree(ctx, cmd, func() error { return killProcessTree(cmd) })
+	if g := delegation(ctx); g != nil {
 		g.duration = max(time.Nanosecond, time.Since(started))
 	}
 	if parentGuard != nil {
 		parentGuard.Disarm()
 	}
 	NoteCoach(coach, nil)
-	if permWatch != nil && permWatch.Triggered() {
-		return "", 1, ErrPermissionRequired
-	}
 	out := stdout.String()
-	if runCtx.Err() != nil {
-		err = errors.Join(context.Cause(runCtx), err)
+	if ctx.Err() != nil {
+		err = errors.Join(context.Cause(ctx), err)
 		return appendStderr(out, stderr.String()), 124, err
 	}
 	if err == nil {

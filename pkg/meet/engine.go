@@ -137,9 +137,6 @@ func turnTimeout(st *State) time.Duration {
 // context.DeadlineExceeded, so the elapsed time is the reliable signal — with a
 // slack margin because the kill races the deadline.
 func isTimeout(err error, elapsed, budget time.Duration) bool {
-	if errors.Is(err, chat.ErrPermissionRequired) {
-		return false
-	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}

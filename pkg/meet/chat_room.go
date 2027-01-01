@@ -276,14 +276,6 @@ func chatFailedNote(failed []string) string {
 	return strings.Join(failed, ", ") + " did not answer this message: its turn stopped."
 }
 
-// chatPermissionNote is the room note recorded when a group participant stops
-// because the tool asked for workspace trust or another permission (A-256) —
-// without any sensitive details from the prompt or environment.
-func chatPermissionNote(names []string) string {
-	sort.Strings(names)
-	return strings.Join(names, ", ") + " did not answer (needs your permission first)"
-}
-
 // chatTimeoutNote is the room note recorded when a group participant runs out
 // of its per-turn time limit (A-260).
 func chatTimeoutNote(names []string) string {
