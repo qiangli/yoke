@@ -32,14 +32,16 @@ type TodayAnswerRequest struct {
 
 // TodayAnswerReply is the structured answer returned by today_answer.
 type TodayAnswerReply struct {
-	OK       bool              `json:"ok"`
-	Op       string            `json:"op"`
-	Code     string            `json:"code,omitempty"`
-	Error    string            `json:"error,omitempty"`
-	Need     *ask.NeedSnapshot `json:"need,omitempty"`
-	// Needs answers "list": the questions waiting on the person, newest first.
+	OK    bool              `json:"ok"`
+	Op    string            `json:"op"`
+	Code  string            `json:"code,omitempty"`
+	Error string            `json:"error,omitempty"`
+	Need  *ask.NeedSnapshot `json:"need,omitempty"`
+	// Needs and More answer "list": the newest question the person may answer,
+	// and how many others of theirs wait.
 	Needs    []ask.NeedSnapshot `json:"needs,omitempty"`
-	Decision *ask.Decision     `json:"decision,omitempty"`
+	More     int                `json:"more,omitempty"`
+	Decision *ask.Decision      `json:"decision,omitempty"`
 }
 
 func (q TodayAnswerRequest) Valid() bool {
@@ -115,7 +117,7 @@ func executeTodayAnswer(q TodayAnswerRequest, human string) TodayAnswerReply {
 	now := time.Now().UTC()
 	switch q.Op {
 	case "list":
-		return listTodayNeeds(now)
+		return listTodayNeeds(now, human)
 	case "inspect":
 		snap, err := ask.InspectNeed(q.RequestID, now)
 		if err != nil {
@@ -167,10 +169,11 @@ func executeTodayAnswer(q TodayAnswerRequest, human string) TodayAnswerReply {
 	}
 }
 
-// listTodayNeeds returns what the hosted chat may offer for an answer. A report
-// asks nothing, and a steward start question takes a second step on Allow that
-// only this computer's own page does.
-func listTodayNeeds(now time.Time) TodayAnswerReply {
+// listTodayNeeds returns what the hosted chat may offer human for an answer:
+// the newest such question and the number of the others. A report asks nothing,
+// a steward start question takes a second step on Allow that only this
+// computer's own page does, and another person's question is not theirs to see.
+func listTodayNeeds(now time.Time, human string) TodayAnswerReply {
 	pending, err := ask.PendingNeeds()
 	if err != nil {
 		return TodayAnswerReply{OK: false, Op: "list", Code: "unavailable", Error: "requests could not be read"}
@@ -178,15 +181,17 @@ func listTodayNeeds(now time.Time) TodayAnswerReply {
 	slices.SortStableFunc(pending, func(a, b ask.Request) int { return b.Created.Compare(a.Created) })
 	reply := TodayAnswerReply{OK: true, Op: "list"}
 	for _, r := range pending {
-		if r.IsReport() || r.Approval == nil || r.Approval.Need == nil || strings.HasPrefix(r.Approval.Need.Key, "steward-start:") {
+		if ask.CheckHumanDecider(r, human) != nil || r.IsReport() || strings.HasPrefix(r.Approval.Need.Key, "steward-start:") {
 			continue
 		}
 		snap, err := ask.InspectNeed(r.ID, now)
 		if err != nil || snap.Expired || snap.Decision != nil {
 			continue
 		}
-		if reply.Needs = append(reply.Needs, snap); len(reply.Needs) == 5 {
-			break
+		if len(reply.Needs) == 0 {
+			reply.Needs = []ask.NeedSnapshot{snap}
+		} else {
+			reply.More++
 		}
 	}
 	return reply

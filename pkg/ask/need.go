@@ -517,6 +517,16 @@ func CanDecideNeed(r Request, duty ...string) error {
 	return checkNeedDecider(r, &Decision{}, DecideOpts{Caller: c})
 }
 
+// CheckHumanDecider reports whether the authenticated person human may answer
+// r: the check Decide makes for Caller.Human, without recording anything. A
+// front end uses it to offer only what that person can answer.
+func CheckHumanDecider(r Request, human string) error {
+	if !r.IsNeed() || human == "" {
+		return ErrNotYours
+	}
+	return checkNeedDecider(r, &Decision{}, DecideOpts{Caller: Caller{Human: human}})
+}
+
 // Caller says who decides. Human is set by a front end that authenticated a
 // person (the board). With none of these set, the calling process decides: an
 // agent answers as that agent, anyone else has to be the person at a terminal

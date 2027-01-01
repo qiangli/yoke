@@ -415,7 +415,34 @@ func TestTodayAnswerList(t *testing.T) {
 	}
 	raise("Grant the steward seat?", "steward-start:test")
 	got := executeTodayAnswer(TodayAnswerRequest{Op: "list"}, human)
-	if !got.OK || len(got.Needs) != 1 || got.Needs[0].ID != open.ID || got.Needs[0].Digest != ask.NeedDigest(open) {
+	if !got.OK || got.More != 0 || len(got.Needs) != 1 || got.Needs[0].ID != open.ID || got.Needs[0].Digest != ask.NeedDigest(open) {
 		t.Fatalf("list = %+v", got)
+	}
+
+	// Only the newest is sent in full; the others are a number.
+	time.Sleep(2 * time.Millisecond)
+	newest := raise("Newest question", "list-newest")
+
+	// A question for another person is newer still, and is neither sent nor
+	// counted, by the same rule that refuses its answer.
+	time.Sleep(2 * time.Millisecond)
+	t.Setenv("BASHY_PRINCIPAL", "dhnt:person/somebody-else")
+	theirs := raise("Somebody else's question", "list-theirs")
+	t.Setenv("BASHY_PRINCIPAL", "")
+	if theirs.Approval.Need.Human == human {
+		t.Fatalf("fixture: the other request is the owner's own: %q", human)
+	}
+	got = executeTodayAnswer(TodayAnswerRequest{Op: "list"}, human)
+	if !got.OK || got.More != 1 || len(got.Needs) != 1 || got.Needs[0].ID != newest.ID {
+		t.Fatalf("list = %+v", got)
+	}
+	raw, _ := json.Marshal(got)
+	if strings.Contains(string(raw), theirs.ID) || strings.Contains(string(raw), "Somebody else") || strings.Contains(string(raw), "Open question") {
+		t.Fatalf("list carries more than the newest own question: %s", raw)
+	}
+	confirm := executeTodayAnswer(TodayAnswerRequest{Op: "confirm", RequestID: theirs.ID, Verdict: ask.VerdictAllow, OptionID: "yes",
+		Digest: ask.NeedDigest(theirs), ExpiresAt: time.Now().UTC().Add(time.Minute).Format(time.RFC3339)}, human)
+	if confirm.OK || confirm.Code != "forbidden" {
+		t.Fatalf("confirm of another person's question = %+v", confirm)
 	}
 }
