@@ -200,6 +200,24 @@ func TestChatTimeFullOnFocus(t *testing.T) {
 	)
 }
 
+// Two messages of one role can carry the very same time.
+func TestChatTimeSameTimeTwice(t *testing.T) {
+	f := &chatTimeFake{}
+	f.add(said("assistant", "Reply 4", "2027-03-10T06:00:00Z"), said("assistant", "Reply 5", "2027-03-10T06:00:00Z"))
+	ctx, _ := chatTimePage(t, f)
+	const open = `Array.from(document.querySelectorAll('.tc-time'), b => +b.hasAttribute('data-open')).join('')`
+	useChat(t, ctx, waitLines("D:Today|M:11:30 AM|M:11:30 AM"),
+		chromedp.Evaluate(`(b=>{b.focus();b.click()})(document.querySelectorAll('.tc-time')[1])`, nil),
+		chromedp.Poll(open+`==='01'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.ActionFunc(func(context.Context) error {
+			f.add(said("assistant", "Reply 6", "2027-03-10T06:00:00Z"))
+			return nil
+		}),
+		waitLines("D:Today|M:11:30 AM|M:11:30 AM|M:11:30 AM"),
+		chromedp.Poll(open+`==='010' && document.activeElement === document.querySelectorAll('.tc-time')[1]`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+}
+
 func TestChatTimeFullOnTapAtPhoneWidth(t *testing.T) {
 	f := &chatTimeFake{}
 	f.add(said("assistant", "Hi", "2027-03-09T05:00:00Z"), said("owner", "Ok", "2027-03-10T05:00:00Z"),

@@ -1432,8 +1432,8 @@
   // The full time is drawn by CSS from data-full, so it is never part of the
   // message's text. openTime keeps a tapped one open when the list is redrawn.
   let openTime = '';
-  function timeButton(m, date) {
-    const id = m.role + ' ' + m.ts, full = fullTime.format(date);
+  function timeButton(id, date) {
+    const full = fullTime.format(date);
     const b = el('button', {type:'button', class:'tc-time', 'data-time':id, 'data-full':full, 'aria-label':'Posted ' + full},
       el('time', {datetime:date.toISOString()}, clock.format(date)));
     if (id === openTime) b.dataset.open = '';
@@ -1492,6 +1492,7 @@
     const focused = list.contains(document.activeElement) && document.activeElement.dataset.time;
     list.replaceChildren();
     let last = '', lastDay = '';
+    const seen = new Map();
     for (const m of messages) {
       const own = m.role === 'owner';
       if (own) last = m.text;
@@ -1537,7 +1538,10 @@
       if (date) {
         if (date.toDateString() !== lastDay) list.append(el('div', {class:'tc-day'}, dayName(date)));
         lastDay = date.toDateString();
-        box.append(timeButton(m, date));
+        // Two messages can carry the same time: the count tells them apart.
+        const posted = m.role + ' ' + m.ts, nth = (seen.get(posted) || 0) + 1;
+        seen.set(posted, nth);
+        box.append(timeButton(posted + ' ' + nth, date));
       }
       list.append(box);
     }
