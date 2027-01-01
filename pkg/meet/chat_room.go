@@ -45,14 +45,13 @@ func createChatRoom(opts CreateOptions) (*State, error) {
 		}
 	}
 	now := nowFn()
-	cwd, _ := os.Getwd()
 	st := &State{
 		Room: assignRoom(), Topic: topic,
 		Participants: participants,
 		ChatTo:       append([]string(nil), to...),
 		ChatCc:       append([]string(nil), cc...),
 		Human:        human, Initiator: human,
-		Status: "open", Cwd: cwd, Out: OutStore,
+		Status: "open", Out: OutStore,
 		TurnTimeout: "20m", Created: now,
 	}
 	if err := st.Validate(); err != nil {
@@ -62,7 +61,13 @@ func createChatRoom(opts CreateOptions) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
+	workDir, err := prepareGroupWorkDir(id)
+	if err != nil {
+		_ = os.Remove(dir)
+		return nil, err
+	}
 	st.ID = id
+	st.Cwd = workDir
 	if err := st.save(); err != nil {
 		_ = os.Remove(dir)
 		return nil, err

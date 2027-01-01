@@ -4,8 +4,11 @@
 package meet
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -131,18 +134,100 @@ func stateRequiresGroupReadOnly(s *State) bool {
 	}
 }
 
-// verifyGroupReadOnlyLaunch enforces A-249 for group-scoped turns: the resolved
-// read-only launch must carry no unattended kill-switch, must not carry
-// Claude's acceptEdits mode, and must declare concrete read-only protection
-// (read_only_args, a read-only env gate, or a read-only sandbox/mode flag).
-// Tools lacking read-only protection are refused rather than run with wider
-// authority.
-func verifyGroupReadOnlyLaunch(name string, steer bool) error {
+// errGroupRequiresOneShot is returned if a steerable or warm session path is
+// invoked directly for a read-only group room (A-258).
+var errGroupRequiresOneShot = errors.New("meet: read-only group turns must run one-shot, not steered or warm")
+
+// bashyHomeDir resolves $BASHY_HOME (falling back to ~/.bashy).
+func bashyHomeDir() (string, error) {
+	if h := strings.TrimSpace(os.Getenv("BASHY_HOME")); h != "" {
+		return filepath.Clean(h), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return "", fmt.Errorf("meet: resolve BASHY_HOME: %w", err)
+	}
+	return filepath.Join(home, ".bashy"), nil
+}
+
+// groupWorkDir returns the conversation's private empty working directory
+// under BASHY_HOME: $BASHY_HOME/meet-work/<id>.
+func groupWorkDir(roomID string) (string, error) {
+	id := strings.TrimSpace(roomID)
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\") || filepath.Clean(id) != id {
+		return "", fmt.Errorf("meet: invalid conversation id for private work directory")
+	}
+	root, err := bashyHomeDir()
+	if err != nil {
+		return "", err
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", fmt.Errorf("meet: resolve BASHY_HOME: %w", err)
+	}
+	return filepath.Join(absRoot, "meet-work", id), nil
+}
+
+// prepareGroupWorkDir ensures the conversation's private mode-0700 working
+// directory exists under BASHY_HOME and verifies at launch that it is a real
+// directory (not a symlink), has mode 0700, and is empty. It refuses a
+// non-empty directory without deleting anything (A-258).
+func prepareGroupWorkDir(roomID string) (string, error) {
+	dir, err := groupWorkDir(roomID)
+	if err != nil {
+		return "", err
+	}
+	parent := filepath.Dir(dir)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return "", fmt.Errorf("meet: create private work root: %w", err)
+	}
+	pInfo, err := os.Lstat(parent)
+	if err != nil {
+		return "", fmt.Errorf("meet: stat private work root: %w", err)
+	}
+	if pInfo.Mode()&os.ModeSymlink != 0 || !pInfo.IsDir() {
+		return "", fmt.Errorf("meet: refusing group turn: private work root is not a real directory")
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", fmt.Errorf("meet: create private work directory: %w", err)
+	} else if err == nil && runtime.GOOS != "windows" {
+		if chmodErr := os.Chmod(dir, 0o700); chmodErr != nil {
+			return "", fmt.Errorf("meet: chmod private work directory: %w", chmodErr)
+		}
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", fmt.Errorf("meet: stat private work directory: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", fmt.Errorf("meet: refusing group turn: private work path is not a real directory")
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+		return "", fmt.Errorf("meet: refusing group turn: private work directory mode is %04o, want 0700", info.Mode().Perm())
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", fmt.Errorf("meet: read private work directory: %w", err)
+	}
+	if len(entries) > 0 {
+		return "", fmt.Errorf("meet: refusing group turn: private work directory is not empty (%d entries)", len(entries))
+	}
+	return dir, nil
+}
+
+// verifyGroupReadOnlyLaunch enforces A-249 and A-258 for group-scoped turns:
+// the resolved non-interactive one-shot read-only launch must carry no
+// unattended kill-switch, must not carry Claude's acceptEdits mode, and must
+// declare concrete read-only protection (read_only_args, a read-only env gate,
+// or a read-only sandbox/mode flag). Tools lacking read-only protection are
+// refused rather than run with wider authority.
+func verifyGroupReadOnlyLaunch(name string) error {
 	cat := meetCatalog()
 	l, err := agentlaunch.ResolveWithCatalog(name, agentlaunch.Options{
 		ReadOnly:    true,
 		AllowUnsafe: false,
-		Steer:       steer,
+		Steer:       false,
+		ACP:         false,
 	}, func() *fleet.Catalog { return cat })
 	if err != nil {
 		return fmt.Errorf("meet: refusing group turn for %s: %w", name, err)

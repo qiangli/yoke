@@ -2,7 +2,6 @@ package meet
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/chat"
@@ -69,6 +68,12 @@ func sessionTurn(ctx context.Context, st *State, name, role, instruction, questi
 	// `speaking` without a `spoke`. Once-only, so the explicit closes below win.
 	defer live.close(statusError)
 
+	steerReadOnly, steerAllowUnsafe, groupStrict := turnAuthorityFor(st)
+	if groupStrict {
+		ev := classifyTurn(st, name, question, "", 2, errGroupRequiresOneShot, time.Since(start), budget)
+		live.close(persistThenStatus(ev, persist))
+		return ev, errGroupRequiresOneShot
+	}
 	if ctx.Value(roomQuestion{}) == true {
 		answer, err := warmTurn(ctx, st, name, prompt, live, budget)
 		exit := 0
@@ -78,14 +83,6 @@ func sessionTurn(ctx context.Context, st *State, name, role, instruction, questi
 		ev := classifyTurn(st, name, question, answer, exit, err, time.Since(start), budget)
 		live.close(persistThenStatus(ev, persist))
 		return ev, err
-	}
-	steerReadOnly, steerAllowUnsafe, groupStrict := turnAuthorityFor(st)
-	if groupStrict {
-		if err := verifyGroupReadOnlyLaunch(name, true); err != nil {
-			ev := classifyTurn(st, name, question, "", 2, err, time.Since(start), budget)
-			live.close(persistThenStatus(ev, persist))
-			return ev, err
-		}
 	}
 	sess, err := startTurnSession(ctx, name, chat.SessionOptions{
 		Prompt:  prompt,
@@ -98,7 +95,6 @@ func sessionTurn(ctx context.Context, st *State, name, role, instruction, questi
 		// turnAuthority for what this grants and how to restore read-only.
 		ReadOnly:    steerReadOnly,
 		AllowUnsafe: steerAllowUnsafe,
-		NoTrust:     groupStrict,
 		Mode:        "meet",
 	})
 	if err != nil {
@@ -114,11 +110,7 @@ func sessionTurn(ctx context.Context, st *State, name, role, instruction, questi
 	live.setCtlSock(sess.CtlSock)
 
 	if err := sess.WaitIdle(ctx, turnQuiet); err != nil {
-		out, code := sess.Output(), 124
-		if errors.Is(err, chat.ErrPermissionRequired) {
-			out, code = "", 1
-		}
-		ev := classifyTurn(st, name, question, out, code, err, time.Since(start), budget)
+		ev := classifyTurn(st, name, question, sess.Output(), 124, err, time.Since(start), budget)
 		live.close(persistThenStatus(ev, persist))
 		return ev, err
 	}

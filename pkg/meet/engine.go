@@ -161,6 +161,7 @@ func invokeAgent(ctx context.Context, st *State, name, role, instruction, questi
 	events, _ := readTranscript(st.ID)
 	budget := turnTimeout(st)
 	start := time.Now()
+	turnReadOnly, turnAllowUnsafe, groupStrict := turnAuthorityFor(st)
 
 	// Tee this turn onto the live channel so an observer watches the argument
 	// being made rather than being told, minutes later, that it was made. It is
@@ -183,19 +184,24 @@ func invokeAgent(ctx context.Context, st *State, name, role, instruction, questi
 	// stdout is a terminal is right on a pipe and wrong on a pty — claude opened
 	// its REPL and sat there. A terminal changes what an agent can be ASKED; it
 	// must never change what the agent DOES.
+	//
+	// Read-only group turns (A-258) always take the non-interactive one-shot
+	// pipe path: never a warm session, steering, ACP, PTY, or control socket.
 	var sock string
 	usePTY := false
-	if p, ok := agentctl.ProfileFor(toolOf(name)); ok && p.NeedsTerminal() {
-		usePTY = true
-		sock = ctlSockPath(st, name)
-	}
+	if !groupStrict {
+		if p, ok := agentctl.ProfileFor(toolOf(name)); ok && p.NeedsTerminal() {
+			usePTY = true
+			sock = ctlSockPath(st, name)
+		}
 
-	// A STEERABLE meeting holds each speaker open instead, so `meet say` reaches a
-	// running agent rather than a socket its one-shot never listened on. Same
-	// classification below either way — a turn is a turn, however it was produced.
-	if (st.Steerable || ctx.Value(roomQuestion{}) == true) && runner == nil {
-		if ok, _ := chat.CanSteer(name); ok {
-			return sessionTurn(ctx, st, name, role, instruction, question, budget, start, persist)
+		// A STEERABLE meeting holds each speaker open instead, so `meet say` reaches a
+		// running agent rather than a socket its one-shot never listened on. Same
+		// classification below either way — a turn is a turn, however it was produced.
+		if (st.Steerable || ctx.Value(roomQuestion{}) == true) && runner == nil {
+			if ok, _ := chat.CanSteer(name); ok {
+				return sessionTurn(ctx, st, name, role, instruction, question, budget, start, persist)
+			}
 		}
 	}
 
@@ -207,22 +213,34 @@ func invokeAgent(ctx context.Context, st *State, name, role, instruction, questi
 	// make `meet say` address an agent that is long gone. close is once-only, so
 	// the explicit close still wins.
 	defer live.close(statusError)
-	turnReadOnly, turnAllowUnsafe, groupStrict := turnAuthorityFor(st)
-	if groupStrict && runner == nil {
-		if err := verifyGroupReadOnlyLaunch(name, false); err != nil {
+
+	cwd := st.Cwd
+	var files []string
+	if groupStrict {
+		workDir, err := prepareGroupWorkDir(st.ID)
+		if err != nil {
 			ev := classifyTurn(st, name, question, "", 2, err, time.Since(start), budget)
 			live.close(persistThenStatus(ev, persist))
 			return ev, err
 		}
-	}
-	// Legacy rooms may hold a relative --context path; resolve it against
-	// the room's cwd (where the room was opened), not the caller's cwd.
-	files := make([]string, len(st.Context))
-	for i, f := range st.Context {
-		if !filepath.IsAbs(f) && st.Cwd != "" {
-			f = filepath.Join(st.Cwd, f)
+		cwd = workDir
+		if runner == nil {
+			if err := verifyGroupReadOnlyLaunch(name); err != nil {
+				ev := classifyTurn(st, name, question, "", 2, err, time.Since(start), budget)
+				live.close(persistThenStatus(ev, persist))
+				return ev, err
+			}
 		}
-		files[i] = f
+	} else {
+		// Legacy rooms may hold a relative --context path; resolve it against
+		// the room's cwd (where the room was opened), not the caller's cwd.
+		files = make([]string, len(st.Context))
+		for i, f := range st.Context {
+			if !filepath.IsAbs(f) && st.Cwd != "" {
+				f = filepath.Join(st.Cwd, f)
+			}
+			files[i] = f
+		}
 	}
 	res, err := invokeTurnChat(ctx, chat.Options{
 		Agent: name,
@@ -236,7 +254,7 @@ func invokeAgent(ctx context.Context, st *State, name, role, instruction, questi
 		Instruction: instruction,
 		Context:     []string{transcriptContext(events)},
 		Files:       files, // every participant reviews the same source set
-		Cwd:         st.Cwd,
+		Cwd:         cwd,
 		Timeout:     budget,
 		Stream:      live,
 		// The tool's structured-event side-channel gets its OWN framed sink, kept
@@ -938,12 +956,20 @@ func converge(ctx context.Context, st *State, runner chat.Runner) (*Synthesis, e
 	}
 	events, _ := readTranscript(st.ID)
 	secretaryReadOnly, secretaryAllowUnsafe, groupStrict := turnAuthorityFor(st)
+	cwd := st.Cwd
+	if groupStrict {
+		var err error
+		cwd, err = prepareGroupWorkDir(st.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	res, err := invokeTurnChat(ctx, chat.Options{
 		// Full: the synthesis is parsed whole and filed as the record; a
 		// reduced elision marker would parse as an empty synthesis.
 		Full:  true,
 		Agent: st.Secretary, Role: string(RoleSecretary), Instruction: convergeInstruction(st.decisionMode()),
-		Context: []string{transcriptContext(events)}, Cwd: st.Cwd, Timeout: turnTimeout(st), KillOnParentExit: true,
+		Context: []string{transcriptContext(events)}, Cwd: cwd, Timeout: turnTimeout(st), KillOnParentExit: true,
 		// The secretary writes the minutes, and under a manager seat it also
 		// files what the room decided. Same authority as every other seat — see
 		// turnAuthority.
