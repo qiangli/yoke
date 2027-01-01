@@ -573,10 +573,24 @@ func TestRoomForAdditionalReaderHasExactRoster(t *testing.T) {
 		selectOption("#today-chat-add-cc", "cai"),
 		chromedp.Poll(`(()=>{
 			if(document.querySelector('#today-chat-readers'))return false;
-			const toText=document.querySelector('[data-rcpt="to"]')?.textContent||'';
-			const ccText=document.querySelector('[data-rcpt="cc"]')?.textContent||'';
-			return toText.includes('Ada')&&toText.includes('Biba')&&!toText.includes('Dora')&&
-				ccText.includes('Cai (reads only)')&&!ccText.includes('Dora');
+			const chipLabel=c=>{const n=c.cloneNode(true);n.querySelectorAll('button').forEach(b=>b.remove());return n.textContent.trim();};
+			const toChips=[...document.querySelectorAll('[data-rcpt="to"] .tc-chip')];
+			const ccChips=[...document.querySelectorAll('[data-rcpt="cc"] .tc-chip')];
+			const allChips=[...document.querySelectorAll('#today-chat-card .tc-chip')];
+			const addTo=document.querySelector('#today-chat-add-to');
+			const addCc=document.querySelector('#today-chat-add-cc');
+			const hasUnselected=(sel,val,label)=>!!sel&&sel.value===''&&[...sel.options].some(o=>!o.selected&&!o.disabled&&o.value===val&&o.textContent.trim()===label);
+			return allChips.length===3&&
+				toChips.length===2&&
+				ccChips.length===1&&
+				toChips.map(c=>c.dataset.member).join(',')==='ada,biba'&&
+				toChips.map(chipLabel).join(',')==='Ada,Biba'&&
+				ccChips.map(c=>c.dataset.member).join(',')==='cai'&&
+				ccChips.every(c=>c.classList.contains('tc-chip-cc'))&&
+				ccChips.map(chipLabel).join(',')==='Cai (reads only)'&&
+				!allChips.some(c=>(c.dataset.member||'').toLowerCase()==='dora'||c.textContent.includes('Dora'))&&
+				hasUnselected(addTo,'dora','Dora')&&
+				hasUnselected(addCc,'dora','Dora');
 		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		typeChat("Review the plan"),
 		clickStill("#today-chat-send"),
