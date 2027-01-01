@@ -409,8 +409,13 @@ func assertChatCardChromeAndBounds(t *testing.T, ctx context.Context, label stri
 			bad.push('Readers line still present');
 		if(document.querySelector('#today-chat-cc-toggle')||document.querySelector('#today-chat-new-room'))
 			bad.push('legacy + To / Cc or New room button present');
-		if(!newBtn||newBtn.hidden||newBtn.textContent.trim()!=='New message')
-			bad.push('New message button missing or wrong label');
+		if(!newBtn||newBtn.hidden||newBtn.textContent.trim()!==''||!newBtn.querySelector('svg')||newBtn.getAttribute('aria-label')!=='New message'||newBtn.title!=='Write to several agents')
+			bad.push('New message button missing icon, accessible name, or title');
+		if(window.innerWidth<=640){
+			const nbr=newBtn.getBoundingClientRect();
+			if(nbr.width<44-0.5||nbr.height<44-0.5)
+				bad.push('New message button <44x44 on phone: '+nbr.width+'x'+nbr.height);
+		}
 		if(document.querySelector('#today-chat-history a[href="/mb/"]')||document.querySelector('#today-chat-history a.tc-messages-link'))
 			bad.push('/mb/ or anchor Messages link present');
 		if((hist?.textContent||'').includes('Local room'))
@@ -520,11 +525,12 @@ func TestTodayChatSingleToReusesDirectChat(t *testing.T) {
 		seeChat("OLD_25H_DM_LINE"),
 		clickStill("#today-chat-new-message"),
 		chromedp.WaitVisible("#today-chat-recipients", chromedp.ByQuery),
-		chromedp.Poll(`!document.body.innerText.includes('OLD_25H_DM_LINE')&&!document.querySelector('#today-chat-readers')&&document.querySelector('#today-chat-title')?.textContent==='Ada'&&document.querySelector('[data-rcpt="to"]')?.textContent.includes('Ada')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`!document.body.innerText.includes('OLD_25H_DM_LINE')&&!document.body.innerText.includes('RECENT_2H_DM_LINE')&&!document.querySelector('#today-chat-readers')&&document.querySelector('#today-chat-title')?.textContent==='Conversation'&&document.querySelector('[data-rcpt="to"]')?.textContent.includes('Ada')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		typeChat("Still direct"),
 		clickStill("#today-chat-send"),
-		chromedp.Poll(`document.querySelector('#today-chat-input')?.value===''`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`document.querySelector('#today-chat-input')?.value===''&&document.querySelector('#today-chat-title')?.textContent==='Ada'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		seeChat("Still direct"),
+		seeChat("RECENT_2H_DM_LINE"),
 	)
 
 	// Narrow phone width keeps space between direct-chat title and state too.
@@ -1353,5 +1359,220 @@ func TestGroupParticipantTerminal(t *testing.T) {
 	)
 	if relayHits.Load() != 0 {
 		t.Fatalf("relay view reached /meet/: %d request(s)", relayHits.Load())
+	}
+}
+
+// A-254: Original direct dropdown keeps its appearance and behavior with
+// Conversations appended at the end only; beside it a plus inline-SVG button
+// named New message (titled Write to several agents, >=44x44 on phone) opens a
+// clean draft preselecting current To with no 1:1 lines or private unsent words
+// even before adding a second name, leaks no history when removing a second
+// name, restores all unsent words on Cancel via the existing control, and still
+// uses the direct conversation when sending to a single To without Cc.
+func TestNewMessageKeepsDirectDraft(t *testing.T) {
+	srv := newMockChatmailServer()
+	now := time.Now().UTC()
+	srv.dmMessages = []map[string]any{
+		{"role": "assistant", "seat": "assistant", "agent_key": "key-ada", "text": "OLD_25H_PRIVATE_LINE", "ts": now.Add(-25 * time.Hour).Format(time.RFC3339)},
+		{"role": "assistant", "seat": "assistant", "agent_key": "key-ada", "text": "PRIVATE_1ON1_HISTORY_LINE", "ts": now.Add(-15 * time.Minute).Format(time.RFC3339)},
+	}
+	srv.rooms["room-existing"] = &mockRoomState{
+		ID:           "room-existing",
+		Topic:        "Ada and Biba",
+		Human:        "person",
+		Participants: []string{"ada", "biba"},
+		ChatTo:       []string{"ada", "biba"},
+		Status:       "open",
+	}
+	srv.roomOrder = []string{"room-existing"}
+	_, ctx := startRoomDOM(t, srv)
+
+	// 1) Check plus button attributes/SVG/size at 1280 and 390, and verify the
+	// original direct dropdown order has Conversations appended at the end only.
+	checkPlusButton := func(width int64) {
+		t.Helper()
+		focusChatCardAtViewport(t, ctx, width, 844)
+		minSide := 38
+		if width <= 640 {
+			minSide = 44
+		}
+		var problem string
+		useChat(t, ctx, chromedp.Evaluate(fmt.Sprintf(`(()=>{
+			const bad=[];
+			const agentBtn=document.querySelector('#today-chat-agent');
+			const btn=document.querySelector('#today-chat-new-message');
+			if(!agentBtn||!btn||btn.hidden)return 'missing agent or new-message button';
+			if(btn.getAttribute('aria-label')!=='New message')bad.push('aria-label='+btn.getAttribute('aria-label'));
+			if(btn.title!=='Write to several agents')bad.push('title='+btn.title);
+			if(btn.textContent!=='')bad.push('unexpected textContent='+JSON.stringify(btn.textContent));
+			const svgs=btn.querySelectorAll('svg');
+			if(svgs.length!==1||svgs[0].namespaceURI!=='http://www.w3.org/2000/svg'||svgs[0].getAttribute('viewBox')!=='0 0 24 24'||svgs[0].getAttribute('aria-hidden')!=='true')
+				bad.push('invalid inline plus svg');
+			const ar=agentBtn.getBoundingClientRect(),br=btn.getBoundingClientRect();
+			if(br.left<ar.right-1)bad.push('plus button not beside dropdown: '+JSON.stringify([ar.right,br.left]));
+			if(br.width<%d-0.5||br.height<%d-0.5)bad.push('plus button size '+br.width+'x'+br.height+' < %dx%d');
+			return bad.join('; ');
+		})()`, minSide, minSide, minSide, minSide), &problem))
+		if problem != "" {
+			t.Fatalf("plus-%d: %s", width, problem)
+		}
+	}
+	checkPlusButton(1280)
+	checkPlusButton(390)
+	focusChatCardAtViewport(t, ctx, 1280, 844)
+
+	var dropdownProblem string
+	useChat(t, ctx,
+		seeChat("PRIVATE_1ON1_HISTORY_LINE"),
+		clickStill("#today-chat-agent"),
+		chromedp.WaitVisible("#today-chat-people", chromedp.ByQuery),
+		chromedp.Evaluate(`(()=>{
+			const pop=document.querySelector('#today-chat-people');
+			if(!pop||pop.hidden)return 'dropdown not open';
+			const kids=[...pop.children];
+			const agentIdx=kids.map((el,i)=>el.classList.contains('tc-agent')?i:-1).filter(i=>i>=0);
+			const linkIdx=kids.findIndex(el=>el.classList.contains('tc-team-link'));
+			const countIdx=kids.findIndex(el=>el.classList.contains('tc-count'));
+			const headIdx=kids.findIndex(el=>el.classList.contains('tc-room-heading'));
+			const roomIdx=kids.map((el,i)=>el.classList.contains('tc-room-row')?i:-1).filter(i=>i>=0);
+			if(agentIdx.length!==4)return 'expected 4 agent rows, got '+agentIdx.length;
+			if(linkIdx!==1)return 'expected Change your assistant right after assistant row, got '+linkIdx;
+			if(countIdx<=agentIdx.at(-1))return 'expected .tc-count after all agent rows: count='+countIdx+' lastAgent='+agentIdx.at(-1);
+			if(headIdx!==countIdx+1)return 'Conversations heading must come at end after .tc-count: head='+headIdx+' count='+countIdx;
+			if(kids[headIdx].textContent!=='Conversations')return 'unexpected heading: '+kids[headIdx].textContent;
+			if(roomIdx.length!==1||roomIdx[0]!==kids.length-1)return 'room rows must be at very end: '+JSON.stringify(roomIdx)+' len='+kids.length;
+			if(pop.innerText.includes('Invite'))return 'Invite button must not appear in direct dropdown';
+			return '';
+		})()`, &dropdownProblem),
+	)
+	if dropdownProblem != "" {
+		t.Fatalf("direct dropdown structure: %s", dropdownProblem)
+	}
+
+	// Close dropdown, reveal 25h-old direct message too, and type private unsent words.
+	useChat(t, ctx,
+		clickStill("#today-chat-agent"),
+		clickStill("#today-chat-history .tc-messages-link"),
+		seeChat("OLD_25H_PRIVATE_LINE"),
+		seeChat("PRIVATE_1ON1_HISTORY_LINE"),
+		typeChat("Unsent private words for Ada"),
+		chromedp.Poll(`document.querySelector('#today-chat-input')?.value==='Unsent private words for Ada'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	// 2) Press plus from direct: preselects Ada in To in a clean new draft with
+	// NO 1:1 lines and NO private unsent words even before adding a second name.
+	useChat(t, ctx,
+		clickStill("#today-chat-new-message"),
+		chromedp.WaitVisible("#today-chat-recipients", chromedp.ByQuery),
+		chromedp.Poll(`(()=>{
+			const t=document.body.innerText;
+			const toChips=[...document.querySelectorAll('[data-rcpt="to"] .tc-chip')];
+			const ccChips=[...document.querySelectorAll('[data-rcpt="cc"] .tc-chip')];
+			const hist=document.querySelector('#today-chat-history');
+			const inp=document.querySelector('#today-chat-input');
+			const btn=document.querySelector('#today-chat-new-message');
+			const notice=document.querySelector('#today-chat-fresh-notice');
+			return btn?.getAttribute('aria-expanded')==='true'&&
+				toChips.length===1&&toChips[0].dataset.member==='ada'&&
+				ccChips.length===0&&
+				inp?.value===''&&
+				(!hist||hist.hidden)&&
+				!!notice&&!notice.hidden&&
+				!t.includes('PRIVATE_1ON1_HISTORY_LINE')&&
+				!t.includes('OLD_25H_PRIVATE_LINE')&&
+				!t.includes('Unsent private words for Ada');
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+	maybeCaptureChatmailShot(t, ctx, "plus-clean-draft-1280.png")
+	checkPlusButton(390)
+	assertChatCardChromeAndBounds(t, ctx, "plus-compose-390", true, false)
+	maybeCaptureChatmailShot(t, ctx, "plus-clean-draft-390.png")
+	focusChatCardAtViewport(t, ctx, 1280, 844)
+
+	// 3) Add a second name and remove it (and add/remove Cc): NO 1:1 history or
+	// private unsent words leak when returning to a single To in compose.
+	useChat(t, ctx,
+		typeChat("Abandoned multi-agent draft"),
+		selectOption("#today-chat-add-to", "biba"),
+		chromedp.Poll(`document.querySelectorAll('[data-rcpt="to"] .tc-chip').length===2`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickStill(`[data-rcpt="to"] .tc-chip[data-member="biba"] button`),
+		chromedp.Poll(`(()=>{
+			const t=document.body.innerText;
+			const toChips=[...document.querySelectorAll('[data-rcpt="to"] .tc-chip')];
+			const hist=document.querySelector('#today-chat-history');
+			const inp=document.querySelector('#today-chat-input');
+			return toChips.length===1&&toChips[0].dataset.member==='ada'&&
+				inp?.value==='Abandoned multi-agent draft'&&
+				(!hist||hist.hidden)&&
+				!t.includes('PRIVATE_1ON1_HISTORY_LINE')&&
+				!t.includes('OLD_25H_PRIVATE_LINE')&&
+				!t.includes('Unsent private words for Ada');
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		selectOption("#today-chat-add-cc", "cai"),
+		chromedp.Poll(`document.querySelectorAll('[data-rcpt="cc"] .tc-chip').length===1`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickStill(`[data-rcpt="cc"] .tc-chip[data-member="cai"] button`),
+		chromedp.Poll(`(()=>{
+			const t=document.body.innerText;
+			return document.querySelectorAll('[data-rcpt="cc"] .tc-chip').length===0&&
+				!t.includes('PRIVATE_1ON1_HISTORY_LINE')&&
+				!t.includes('OLD_25H_PRIVATE_LINE')&&
+				!t.includes('Unsent private words for Ada');
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	// 4) Cancel via existing control (#today-chat-new-message toggle): returns to
+	// Ada's direct chat with all unsent private words intact, and re-opening plus
+	// starts clean again (no abandoned compose words, no private words).
+	useChat(t, ctx,
+		clickStill("#today-chat-new-message"),
+		seeChat("PRIVATE_1ON1_HISTORY_LINE"),
+		chromedp.Poll(`(()=>{
+			const rec=document.querySelector('#today-chat-recipients');
+			const btn=document.querySelector('#today-chat-new-message');
+			const inp=document.querySelector('#today-chat-input');
+			return (!rec||rec.hidden)&&
+				btn?.getAttribute('aria-expanded')==='false'&&
+				document.querySelector('#today-chat-title')?.textContent==='Ada'&&
+				inp?.value==='Unsent private words for Ada'&&
+				!document.body.innerText.includes('OLD_25H_PRIVATE_LINE');
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickStill("#today-chat-new-message"),
+		chromedp.WaitVisible("#today-chat-recipients", chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#today-chat-input')?.value===''&&!document.body.innerText.includes('PRIVATE_1ON1_HISTORY_LINE')&&!document.body.innerText.includes('Abandoned multi-agent draft')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		// Cancel via choosing Ada in the direct dropdown also restores Ada's unsent words.
+		clickStill("#today-chat-agent"),
+		clickStill("#today-chat-people .tc-agent[data-agent='key-ada']"),
+		seeChat("PRIVATE_1ON1_HISTORY_LINE"),
+		chromedp.Poll(`document.querySelector('#today-chat-input')?.value==='Unsent private words for Ada'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	// 5) Sending to just one To without Cc still uses the direct conversation
+	// (0 rooms created). First send Ada's direct draft, then send from single-To compose.
+	useChat(t, ctx,
+		clickStill("#today-chat-send"),
+		seeChat("Unsent private words for Ada"),
+		chromedp.Poll(`document.querySelector('#today-chat-input')?.value===''`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickStill("#today-chat-new-message"),
+		chromedp.WaitVisible("#today-chat-recipients", chromedp.ByQuery),
+		chromedp.Poll(`document.querySelectorAll('[data-rcpt="to"] .tc-chip').length===1&&!document.body.innerText.includes('PRIVATE_1ON1_HISTORY_LINE')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		typeChat("Single To from clean draft"),
+		clickStill("#today-chat-send"),
+		chromedp.Poll(`(()=>{
+			const rec=document.querySelector('#today-chat-recipients');
+			return (!rec||rec.hidden)&&
+				document.querySelector('#today-chat-title')?.textContent==='Ada'&&
+				document.querySelector('#today-chat-input')?.value==='';
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		seeChat("Single To from clean draft"),
+		seeChat("PRIVATE_1ON1_HISTORY_LINE"),
+	)
+
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if len(srv.roomCreates) != 0 {
+		t.Fatalf("expected 0 room creations for single-To send, got %d: %+v", len(srv.roomCreates), srv.roomCreates)
+	}
+	if len(srv.dmPosts) != 2 || srv.dmPosts[1]["text"] != "Single To from clean draft" {
+		t.Fatalf("expected single-To compose send to post directly, got %+v", srv.dmPosts)
 	}
 }
