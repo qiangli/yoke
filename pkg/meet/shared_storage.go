@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -28,6 +29,46 @@ var SharedStorageAddresses = contacts.IncomingCircleStorageAddresses
 // visitStoreFiles visits one circle store's new files. Tests replace it to
 // time the pass without a network.
 var visitStoreFiles = feed.VisitStoreFilesWithin
+
+var readStoreFile = feed.ReadStoreFile
+
+const maxStoreAudience = 32 * 1024
+
+// storeAudience returns who the hub says may read a post it wrote into a
+// store. The hub writes a post to several named seats, or to the whole room,
+// as a room message, and keeps the exact readers beside it. A nil list and no
+// error means there is none.
+func storeAudience(ctx context.Context, store, room, id string) ([]string, error) {
+	file := room + "/.recipients/" + id + ".json"
+	data, err := readStoreFile(ctx, store, "rooms", file, maxStoreAudience)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("meet-storage-audience: could not read who may read post %s in room %s: %w; retry with bashy inbox", id, room, err)
+	}
+	seats := []string{}
+	if err := json.Unmarshal(data, &seats); err != nil {
+		return nil, fmt.Errorf("meet-storage-audience: invalid readers of post %s in room %s: %w; inspect rooms/%s in the store", id, room, err, file)
+	}
+	return seats, nil
+}
+
+// readsHere reports whether one of readers is a seat of this machine (a seat
+// at one of hosts) or the person whose account this is.
+func readsHere(readers, hosts []string, profileID string) bool {
+	for _, seat := range readers {
+		if profileID != "" && strings.EqualFold(seat, contactHumanSeat(profileID)) {
+			return true
+		}
+		if _, host, ok := bus.SplitSeatAddress(seat); ok && slices.ContainsFunc(hosts, func(mine string) bool {
+			return mine != "" && strings.EqualFold(host, mine)
+		}) {
+			return true
+		}
+	}
+	return false
+}
 
 // StoreFetchWindow is how long a store refreshed from its remote is read
 // from this host's copy instead of being fetched again. New posts arrive
@@ -424,6 +465,20 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 				}
 				if profileErr != nil && strings.HasPrefix(ev.RoomID, outpostChatPrefix) {
 					return profileErr
+				}
+				// A post for named readers is filed by them only. The
+				// sender counts as one.
+				if minimalEnvelope && ev.To == "" {
+					readers, err := storeAudience(ctx, store, ev.RoomID, ev.ID)
+					if err != nil {
+						return err
+					}
+					if readers != nil && !readsHere(append(readers, ev.From), []string{host, ownerHost}, profile.ID) {
+						if profileErr != nil && slices.ContainsFunc(readers, func(seat string) bool { return strings.HasPrefix(seat, contactHumanSeat("")) }) {
+							return profileErr // it may be for this account's person
+						}
+						return nil
+					}
 				}
 				ev.storage = store
 				ev.Session = ""
