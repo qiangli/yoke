@@ -8,16 +8,21 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 )
 
 // Capture follows one launch. Each client owns its offset and polls at its
 // own pace. No producer-side queue is needed, even for a stalled viewer.
 type Capture struct {
-	path    string
-	file    *os.File
-	offset  int64
-	limit   int64
-	started bool
+	path              string
+	file              *os.File
+	offset            int64
+	limit             int64
+	started           bool
+	inPlace           bool
+	previous, scratch []byte
 }
 
 // A physical terminal answers queries in a replay. Keep its original
@@ -33,7 +38,7 @@ func OpenCapture(path string, limit int64) (*Capture, error) {
 	if limit <= 0 || limit > ViewerCaptureLimit {
 		return nil, errors.New("invalid capture limit")
 	}
-	c := &Capture{path: path, limit: limit}
+	c := &Capture{path: path, limit: limit, inPlace: runtime.GOOS == "windows" && strings.HasPrefix(filepath.Base(path), "task-live-")}
 	_, err := c.refresh()
 	if errors.Is(err, ErrCaptureChanged) {
 		_, err = c.refresh()
@@ -100,6 +105,25 @@ func (c *Capture) ReadUpdate(resized bool) (data []byte, reset, partial bool, er
 	if err != nil {
 		return nil, false, false, err
 	}
+	// A Windows capture can change in place even at the same length.
+	// Compare the bounded snapshots, including the bytes before the offset.
+	// Reuse both buffers. Do not keep or return a borrowed screen buffer.
+	if c.inPlace && end <= ViewerCaptureLimit {
+		if cap(c.scratch) < int(end) {
+			c.scratch = make([]byte, end, min(ViewerCaptureLimit, end+32768))
+		}
+		n, e := c.file.ReadAt(c.scratch[:end], 0)
+		if e != nil && e != io.EOF {
+			return nil, false, false, e
+		}
+		end = int64(n)
+		if !bytes.HasPrefix(c.scratch[:n], c.previous) {
+			c.started = false
+		}
+		c.previous, c.scratch = c.scratch[:n], c.previous
+	} else {
+		c.previous = nil
+	}
 	if resized {
 		c.started = true
 		c.offset = end
@@ -115,7 +139,13 @@ func (c *Capture) ReadUpdate(resized bool) (data []byte, reset, partial bool, er
 		return nil, reset, partial, nil
 	}
 	data = make([]byte, end-c.offset)
-	n, e := c.file.ReadAt(data, c.offset)
+	var n int
+	var e error
+	if c.inPlace && end <= ViewerCaptureLimit {
+		n = copy(data, c.previous[c.offset:])
+	} else {
+		n, e = c.file.ReadAt(data, c.offset)
+	}
 	if e != nil && e != io.EOF {
 		return nil, false, false, e
 	}

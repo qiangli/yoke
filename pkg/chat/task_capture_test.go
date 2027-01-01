@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +72,10 @@ func TestTaskCaptureAfterKill(t *testing.T) {
 }
 
 func TestTaskCaptureRotation(t *testing.T) {
+	t.Run("native", func(t *testing.T) { testRotation(t, false) })
+	t.Run("open-file", func(t *testing.T) { testRotation(t, true) })
+}
+func testRotation(t *testing.T, forceInPlace bool) {
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
 	c, err := newTaskCapture()
 	if err != nil {
@@ -82,14 +87,18 @@ func TestTaskCaptureRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer v.Close()
-	for _, text := range []string{strings.Repeat("a", 32<<10), "visible after rotation", " and still live"} {
+	if forceInPlace {
+		c.inPlace = true
+		v.inPlace = true
+	}
+	for _, text := range []string{strings.Repeat("a", 32<<10), strings.Repeat("b", 32<<10), "visible after rotation", " and still live"} {
 		c.Write([]byte(text))
 		data, _, _, err := v.ReadUpdate(false)
 		if err != nil || !strings.HasSuffix(string(data), text) {
 			t.Fatal("lost output", err)
 		}
 		st, err := os.Stat(c.path)
-		if err != nil || st.Size() > 32<<10 || st.Mode().Perm()&0077 != 0 {
+		if err != nil || st.Size() > 32<<10 || runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0 {
 			t.Fatal(st, err)
 		}
 	}
