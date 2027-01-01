@@ -133,17 +133,24 @@
   #today-chat-card #today-chat-new-message{border:1px solid var(--border);border-radius:10px;padding:6px 10px;font-size:13px;font-weight:600;white-space:nowrap;min-height:38px;align-self:center}
   #today-chat-card #today-chat-new-message[aria-expanded=true]{border-color:var(--primary);background:var(--muted)}
   #today-chat-recipients{display:flex;flex-direction:column;flex:none;gap:6px;padding:6px 16px;border-bottom:1px solid var(--border);font-size:13px;background:color-mix(in srgb,var(--muted) 45%,transparent)}
-  #today-chat-card .tc-rcpt-toggle{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:26px;padding:3px 4px;border-radius:6px;text-align:left;font-size:13px}
-  .tc-rcpt-summary{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .tc-rcpt-toggle::after{content:'';flex:none;width:6px;height:6px;margin:-2px 2px 0 auto;border:solid var(--muted-foreground);border-width:0 1.75px 1.75px 0;transform:rotate(45deg)}
+  .tc-rcpt-bar{display:flex;align-items:center;gap:6px;min-width:0}
+  .tc-rcpt-bar.tc-rcpt-open{align-items:flex-start}
+  .tc-rcpt-rows{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+  #today-chat-card .tc-rcpt-toggle{flex:none;display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:26px;min-height:26px;padding:3px 6px;border-radius:6px;font-size:13px}
+  #today-chat-card .tc-rcpt-toggle:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+  .tc-rcpt-summary{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.4}
+  .tc-rcpt-toggle::after{content:'';flex:none;width:6px;height:6px;margin-top:-2px;border:solid var(--muted-foreground);border-width:0 1.75px 1.75px 0;transform:rotate(45deg)}
   .tc-rcpt-toggle[aria-expanded=true]::after{margin-top:3px;transform:rotate(-135deg)}
   .tc-rcpt-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
   .tc-rcpt-label{font-weight:600;color:var(--muted-foreground);min-width:22px}
   .tc-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);background:var(--card);font-size:13px;max-width:100%}
   .tc-chip.tc-chip-cc{opacity:.85;border-style:dashed}
   #today-chat-card .tc-chip button{padding:0 3px;border-radius:50%;font-size:13px;line-height:1.2}
+  #today-chat-card button.tc-chip-name{display:inline-block;padding:1px 3px;border-radius:5px;font-size:inherit;line-height:1.3}
+  #today-chat-card button.tc-chip-name:hover{background:var(--muted);text-decoration:underline;text-underline-offset:2px}
+  #today-chat-card button.tc-chip-name:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
   #today-chat-card .tc-chip button.tc-chip-name{padding:0 2px;border-radius:6px}
-  #today-chat-card .tc-chip button.tc-chip-name:hover{background:transparent;text-decoration:underline;text-underline-offset:2px}
+  #today-chat-card .tc-chip button.tc-chip-name:hover{background:transparent}
   #today-chat-card .tc-rcpt-select{border:1px solid var(--border);border-radius:8px;padding:3px 6px;font-size:13px;background:var(--card);max-width:100%;min-width:0}
   #today-chat-history{display:flex;flex-wrap:wrap;flex:none;align-items:center;justify-content:space-between;gap:6px;padding:5px 16px;font-size:12px;color:var(--muted-foreground);border-bottom:1px solid color-mix(in srgb,var(--border) 50%,transparent)}
   #today-chat-history a{margin-left:auto;color:var(--primary);text-decoration:none;font-weight:500}
@@ -1312,26 +1319,50 @@
   // agent's existing direct chat with Terminal selected through the same
   // openWaitingTerminal a wait uses. The Terminal tab's own rules decide:
   // no screen gives the existing explanation, a seat without watch opens
-  // nothing. The roster keeps its own toggle and each name appears once.
-  function participantChip(name, cc) {
+  // nothing. Both the collapsed line and the expanded chips use small
+  // name buttons beside a separate expansion arrow, with no duplicate names.
+  function participantButton(name) {
     const nick = teamDisplayName(name);
     const open = el('button', {
       type: 'button',
       class: 'tc-chip-name',
+      'data-member': name,
       'aria-label': 'Open ' + nick + "'s chat with Terminal"
     }, nick);
     open.onclick = () => openWaitingTerminal(findAgentByMember(name));
+    return open;
+  }
+
+  function participantChip(name, cc) {
     const chip = el('span', {
       class: 'tc-chip ' + (cc ? 'tc-chip-cc' : 'tc-chip-to'),
       'data-member': name
-    }, open);
+    }, participantButton(name));
     if (cc) chip.append(' (reads only)');
     return chip;
+  }
+
+  function participantSummary(chatTo, chatCc) {
+    const span = el('span', {class: 'tc-rcpt-summary'});
+    chatTo.forEach((n, i) => {
+      if (i > 0) span.append(', ');
+      span.append(participantButton(n));
+    });
+    if (chatCc.length) {
+      if (chatTo.length) span.append(' · Cc ');
+      else span.append('Cc ');
+      chatCc.forEach((n, i) => {
+        if (i > 0) span.append(', ');
+        span.append(participantButton(n));
+      });
+    }
+    return span;
   }
 
   function renderRecipientsBar() {
     if (!canUseLocalRooms() || !roomMode) {
       recipients.hidden = true;
+      recipients.replaceChildren();
       recipientsSig = '';
       return;
     }
@@ -1393,29 +1424,37 @@
       if (recipientsSig === sig) return;
       recipientsSig = sig;
       recipients.replaceChildren();
+      const toggleLabel = roomRecipientsOpen ? 'Hide recipients' : 'Show recipients';
       const toggleBtn = el('button', {
         type: 'button',
         id: 'today-chat-recipients-toggle',
         class: 'tc-rcpt-toggle',
-        'aria-expanded': String(roomRecipientsOpen)
-      }, el('span', {class: 'tc-rcpt-summary'}, summary));
+        'aria-expanded': String(roomRecipientsOpen),
+        'aria-label': toggleLabel,
+        title: toggleLabel
+      });
       toggleBtn.onclick = () => {
         const keepBottom = listAtBottom;
         roomRecipientsOpen = !roomRecipientsOpen;
         renderRecipientsBar();
         if (keepBottom) scrollListToBottom();
       };
-      recipients.append(toggleBtn);
+      const bar = el('div', {class: 'tc-rcpt-bar' + (roomRecipientsOpen ? ' tc-rcpt-open' : '')});
       if (roomRecipientsOpen) {
-        const toRow = el('div', {class: 'tc-rcpt-row', 'data-rcpt': 'to'}, el('span', {class: 'tc-rcpt-label'}, 'To'),
-          ...chatTo.map(n => participantChip(n, false)));
-        recipients.append(toRow);
+        const hiddenSummary = el('span', {class: 'tc-rcpt-summary'}, summary);
+        hiddenSummary.hidden = true;
+        const rows = el('div', {class: 'tc-rcpt-rows'});
+        rows.append(el('div', {class: 'tc-rcpt-row', 'data-rcpt': 'to'}, el('span', {class: 'tc-rcpt-label'}, 'To'),
+          ...chatTo.map(n => participantChip(n, false))));
         if (chatCc.length) {
-          const ccRow = el('div', {class: 'tc-rcpt-row', 'data-rcpt': 'cc'}, el('span', {class: 'tc-rcpt-label'}, 'Cc'),
-            ...chatCc.map(n => participantChip(n, true)));
-          recipients.append(ccRow);
+          rows.append(el('div', {class: 'tc-rcpt-row', 'data-rcpt': 'cc'}, el('span', {class: 'tc-rcpt-label'}, 'Cc'),
+            ...chatCc.map(n => participantChip(n, true))));
         }
+        bar.append(hiddenSummary, rows, toggleBtn);
+      } else {
+        bar.append(participantSummary(chatTo, chatCc), toggleBtn);
       }
+      recipients.append(bar);
     }
   }
 
