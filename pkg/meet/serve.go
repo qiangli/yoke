@@ -643,9 +643,36 @@ func handleRoomCreate(w http.ResponseWriter, r *http.Request) {
 		Participants []string `json:"participants"`
 		Owner        string   `json:"owner"`
 		Human        string   `json:"human"`
+		ChatTo       []string `json:"chat_to"`
+		ChatCc       []string `json:"chat_cc"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		apiErr(w, err)
+		return
+	}
+	// A chat room is opened by its mail lines alone (today-chat first cut):
+	// there is no facilitator to pick and no participants list — the caller's
+	// verified identity is the human, and the roster is exactly To plus Cc.
+	if len(body.ChatTo) > 0 || len(body.ChatCc) > 0 {
+		if len(body.Participants) > 0 || strings.TrimSpace(body.Owner) != "" || strings.TrimSpace(body.Human) != "" {
+			apiErr(w, errors.New("meet: a chat room is opened by its To and Cc lines alone; drop participants/owner/human"))
+			return
+		}
+		human := actorOf(r)
+		if strings.TrimSpace(human) == "" {
+			writeErr(w, http.StatusForbidden, errors.New(
+				"meet: this request is vouched for but carries no account name, so there is nobody to open the room as"))
+			return
+		}
+		st, err := Create(CreateOptions{
+			Topic: body.Topic, ChatTo: body.ChatTo, ChatCc: body.ChatCc,
+			Human: human, Initiator: human,
+		})
+		if err != nil {
+			apiErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
 		return
 	}
 	owner := canonAgent(body.Owner)
@@ -701,17 +728,25 @@ func handlePost(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, err)
 		return
 	}
-	body.To, body.Text = postRecipient(body.To, body.Text)
+	st, err := roomOf(r.PathValue("ref"))
+	if err != nil {
+		apiErr(w, err)
+		return
+	}
+	if st.chat() {
+		// A chat room's addressee line is the room's own To roster (A-236,
+		// A-237): a typed `to` — including `all` — and an @Name in the text
+		// are text, never a way to add, remove or redirect an addressee; a
+		// Cc name is a reader and stays one.
+		body.To = ""
+	} else {
+		body.To, body.Text = postRecipient(body.To, body.Text)
+	}
 	author := strings.TrimSpace(body.Author)
 	if id, ok := coopauth.IdentityOf(r); ok {
 		author = strings.TrimSpace(id.User)
 		if strings.TrimSpace(body.To) == "" {
-			state, err := roomOf(r.PathValue("ref"))
-			if err != nil {
-				apiErr(w, err)
-				return
-			}
-			event, err := PostRoomRelay(state.ID, author, body.Text, RoomRelayOrigin{
+			event, err := PostRoomRelay(st.ID, author, body.Text, RoomRelayOrigin{
 				Source: RoomRelayWeb, RequestID: r.Header.Get("Idempotency-Key"),
 			})
 			switch {
@@ -726,11 +761,6 @@ func handlePost(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-	}
-	st, err := roomOf(r.PathValue("ref"))
-	if err != nil {
-		apiErr(w, err)
-		return
 	}
 	ev, err := postAs(st, author, body.To, body.Text, nil)
 	if err != nil {
@@ -988,6 +1018,28 @@ func handleAsync(srvCtx context.Context, verb string) http.HandlerFunc {
 				return
 			case "converge":
 				apiErr(w, wrongModeError{st.boardRefusal("run a synthesis pass")})
+				return
+			}
+		}
+
+		// A chat room's floor is driven only by its sender's posts: the To
+		// line answers, a Cc name never does. A round, poll, ask or a
+		// one-agent address would ask seats nobody mailed (A-236/A-237), so
+		// it is refused here — before startJob, for the same reason a
+		// board's is.
+		if st.chat() {
+			switch verb {
+			case "round":
+				apiErr(w, chatRoomFloorRefusal(st, "run a round"))
+				return
+			case "poll":
+				apiErr(w, chatRoomFloorRefusal(st, "run a poll"))
+				return
+			case "ask":
+				apiErr(w, chatRoomFloorRefusal(st, "put a question to the room"))
+				return
+			case "address":
+				apiErr(w, chatRoomFloorRefusal(st, "address one agent"))
 				return
 			}
 		}

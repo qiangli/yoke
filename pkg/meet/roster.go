@@ -490,6 +490,9 @@ func invitationFor(st *State, agent string) Invitation {
 // (the REPL) mutates the same State it is about to run a round with, rather than
 // a second copy of it that its own next save would clobber.
 func inviteTo(st *State, actor, agent string) error {
+	if st.chat() {
+		return chatRosterFixed(st)
+	}
 	agent = bus.NormalizeSeatAddress(agent)
 	if name, ok := bus.LocalSeatAddress(agent); ok {
 		agent = name
@@ -558,6 +561,9 @@ func Kick(ref, actor, agent string) error {
 // there means the caller is looking at a roster that does not exist, and saying
 // so is cheaper than letting them believe they trimmed the table.
 func kickFrom(st *State, actor, agent string) error {
+	if st.chat() {
+		return chatRosterFixed(st)
+	}
 	if err := requireOrganizer(st, actor); err != nil {
 		return err
 	}

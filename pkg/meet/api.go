@@ -86,7 +86,11 @@ type RoomSummary struct {
 	// Board mirrors State.Board so a channel list can tell a board from a
 	// meeting without loading every room — a browser uses it to not offer
 	// chair-driven actions the server would refuse with ErrWrongMode.
-	Board   bool      `json:"board,omitempty"`
+	Board bool `json:"board,omitempty"`
+	// ChatTo / ChatCc mirror a local chat room's mail lines (today-chat first
+	// cut) so a client can match the room to the composition it continues.
+	ChatTo  []string  `json:"chat_to,omitempty"`
+	ChatCc  []string  `json:"chat_cc,omitempty"`
 	Topic   string    `json:"topic"`
 	Status  string    `json:"status"`
 	Members []string  `json:"members"`
@@ -179,6 +183,12 @@ type CreateOptions struct {
 	// thread and the room are correlated — a room is the correlation id mb never
 	// had. It requires Board; a meeting that spawns turns has no board to seed.
 	FromMB []int64
+	// ChatTo / ChatCc open a LOCAL CHAT ROOM (today-chat first cut): the To
+	// names answer the sender's posts, the Cc names only read. At least one
+	// To is required, and one To with no Cc is refused as the direct chat it
+	// is. The same open composition reuses its room.
+	ChatTo []string
+	ChatCc []string
 }
 
 // Rooms lists the active meetings a channel sidebar can attach to.
@@ -222,6 +232,7 @@ func Rooms() ([]RoomSummary, error) {
 		out = append(out, RoomSummary{
 			ID: s.ID, Room: s.Room, Name: s.Name, Permanent: s.Permanent,
 			Board: s.Board, Topic: s.Topic, Status: s.Status,
+			ChatTo: s.ChatTo, ChatCc: s.ChatCc,
 			Members: members, Updated: lastActivity(s), dmRole: s.DMRole,
 		})
 	}
@@ -281,6 +292,12 @@ func Create(opts CreateOptions) (*State, error) {
 	}
 	if len(opts.FromMB) > 0 && !opts.Board {
 		return nil, fmt.Errorf("meet: --from-mb seeds a board; pass --board")
+	}
+	if len(opts.ChatTo) > 0 || len(opts.ChatCc) > 0 {
+		if opts.Board || len(opts.FromMB) > 0 {
+			return nil, fmt.Errorf("meet: a chat room is opened by its To and Cc lines alone; drop --board/--from-mb")
+		}
+		return createChatRoom(opts)
 	}
 	sf := sessionFlags{
 		topic: opts.Topic, participants: opts.Participants,
@@ -612,38 +629,50 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 	target := strings.TrimSpace(strings.TrimPrefix(to, "@"))
 	var toParty *bus.Party
 	warning := ""
-	switch {
-	case isAllSeats(target):
-		// An EXPLICIT broadcast. It must not fall through to DefaultTo below:
-		// in a sprint's room that would silently redirect "everyone" to the
-		// conductor's seat, and every other participant would then see nothing
-		// at all — directed mail is filtered out of the room-history bucket, so
-		// a message meant for the whole room would reach exactly one reader
-		// while its author was told it went to all of them.
-		target = AllSeats
-	default:
-		if target == "" {
-			target = strings.TrimSpace(st.DefaultTo)
-			// The seat's own reply is not mail to the seat. When the speaker IS
-			// the default addressee's holder (the sprint manager answering in its
-			// sprint room), an unaddressed post is its answer to the room — it
-			// used to come back to the manager as unread mail from itself.
-			if holder, _ := bus.RoleHolderFor(target); strings.EqualFold(canonAgent(strings.TrimSpace(holder)), canonAgent(who)) {
-				target = ""
-			}
+	var alsoTo []string
+	if st.chat() {
+		// A chat room's addressee line is FIXED to its To roster (A-236,
+		// A-237): a person's post addresses the room's To names — first
+		// primary, the rest in also_to — whatever `to` the caller typed, and
+		// an agent's post addresses nobody, so no reply can wake a peer.
+		target = ""
+		if st.humanAttendee(who) {
+			target, alsoTo = st.chatAddressLine()
 		}
-		if target != "" {
-			// The explicit AND the default addressee resolve here, once, before
-			// anything is appended: a stored DefaultTo handle is as reusable as a
-			// typed one, so it never reaches the log unresolved.
-			tgt, err := resolveSeatTarget(target, st)
-			if err != nil {
-				return Event{}, err
+	} else {
+		switch {
+		case isAllSeats(target):
+			// An EXPLICIT broadcast. It must not fall through to DefaultTo below:
+			// in a sprint's room that would silently redirect "everyone" to the
+			// conductor's seat, and every other participant would then see nothing
+			// at all — directed mail is filtered out of the room-history bucket, so
+			// a message meant for the whole room would reach exactly one reader
+			// while its author was told it went to all of them.
+			target = AllSeats
+		default:
+			if target == "" {
+				target = strings.TrimSpace(st.DefaultTo)
+				// The seat's own reply is not mail to the seat. When the speaker IS
+				// the default addressee's holder (the sprint manager answering in its
+				// sprint room), an unaddressed post is its answer to the room — it
+				// used to come back to the manager as unread mail from itself.
+				if holder, _ := bus.RoleHolderFor(target); strings.EqualFold(canonAgent(strings.TrimSpace(holder)), canonAgent(who)) {
+					target = ""
+				}
 			}
-			if strings.TrimSpace(to) != "" && !tgt.Role && !participantSeat(st, tgt.Seat) {
-				return Event{}, roomRecipientNotSeated(st, tgt.Seat)
+			if target != "" {
+				// The explicit AND the default addressee resolve here, once, before
+				// anything is appended: a stored DefaultTo handle is as reusable as a
+				// typed one, so it never reaches the log unresolved.
+				tgt, err := resolveSeatTarget(target, st)
+				if err != nil {
+					return Event{}, err
+				}
+				if strings.TrimSpace(to) != "" && !tgt.Role && !participantSeat(st, tgt.Seat) {
+					return Event{}, roomRecipientNotSeated(st, tgt.Seat)
+				}
+				target, toParty, warning = tgt.Seat, tgt.Party, tgt.Warning
 			}
-			target, toParty, warning = tgt.Seat, tgt.Party, tgt.Warning
 		}
 	}
 	role, kind := string(RoleHuman), "human"
@@ -652,7 +681,7 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 	}
 	ev := Event{
 		Round: st.Round, Speaker: who, Role: role,
-		Kind: kind, To: target, Text: text, TS: nowFn(),
+		Kind: kind, To: target, AlsoTo: alsoTo, Text: text, TS: nowFn(),
 		ToParty: toParty, Warning: warning, OAuthClient: client, Channel: channel,
 	}
 	if client == nil {
@@ -708,6 +737,12 @@ func addressJob(ctx context.Context, ref, agent, text string, j *liveJob) (Event
 	st, err := roomOf(ref)
 	if err != nil {
 		return Event{}, err
+	}
+	if st.chat() {
+		// The room's To line is the only addressee (A-236, A-237): an
+		// @address would ask one agent the sender never mailed — a Cc name
+		// included.
+		return Event{}, chatRoomFloorRefusal(st, "address one agent")
 	}
 	name := strings.TrimSpace(strings.TrimPrefix(agent, "@"))
 	if name == "" {
@@ -781,7 +816,11 @@ func answerAddress(ctx context.Context, st *State, target, text string, runner f
 	// the same name would answer from a process with none of that seat's
 	// context and leave the real one to answer again (live_seat.go). The mail
 	// stays UNREAD on purpose: markAnswered is for a turn that ran here.
-	if card, live := liveSeat(target); live {
+	//
+	// A chat room is the exception (A-239): its agents answer as separate
+	// local turns built from the room's transcript alone — never steered into
+	// a live 1:1 session, never carrying that session's memory.
+	if card, live := liveSeat(target); live && !st.chat() {
 		d := deliverToLiveSeat(card, target, roomSteerText(st, target, text))
 		note, nerr := record(st, "note", otelServiceName, "", d.note())
 		if nerr != nil {
@@ -892,6 +931,9 @@ func Round(ctx context.Context, ref string) ([]Event, error) {
 	if st.board() {
 		return nil, st.boardRefusal("run a round")
 	}
+	if st.chat() {
+		return nil, chatRoomFloorRefusal(st, "run a round")
+	}
 	return runRound(ctx, st, currentAgenda(st), apiRunner())
 }
 
@@ -912,6 +954,9 @@ func Poll(ctx context.Context, ref, q string, choices []string) (*PollResult, er
 	if st.board() {
 		return nil, st.boardRefusal("run a poll")
 	}
+	if st.chat() {
+		return nil, chatRoomFloorRefusal(st, "run a poll")
+	}
 	return runPoll(ctx, st, q, choices, nil, apiRunner())
 }
 
@@ -924,6 +969,9 @@ func Ask(ctx context.Context, ref, q string) ([]Event, error) {
 	}
 	if st.board() {
 		return nil, st.boardRefusal("put a question to the room")
+	}
+	if st.chat() {
+		return nil, chatRoomFloorRefusal(st, "put a question to the room")
 	}
 	return runAsk(ctx, st, q, true, nil, apiRunner())
 }

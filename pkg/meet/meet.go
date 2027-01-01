@@ -412,11 +412,16 @@ func newOpenCmd() *cobra.Command {
 	var rounds int
 	var dry, nonInteractive, yes bool
 	var fromMB string
+	var chatTo, chatCc []string
+	var jsonOut bool
 	cmd := &cobra.Command{
-		Use:   "open [<room>|<id>] [--topic TEXT --participant AGENT ...]",
-		Short: "open a meeting (enters the REPL unless --non-interactive)",
+		Use:   "open [<room>|<id>] [--topic TEXT --participant AGENT ... | --chat-to NAME ... [--chat-cc NAME ...]]",
+		Short: "open a meeting (enters the REPL unless --non-interactive), or a local chat room with --chat-to (no REPL)",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(chatTo) > 0 || len(chatCc) > 0 {
+				return openChatRoom(cmd, args, sf.topic, chatTo, chatCc, jsonOut)
+			}
 			if len(args) == 1 {
 				if strings.TrimSpace(sf.topic) != "" || len(sf.participants) > 0 || sf.circle != "" {
 					return fmt.Errorf("meet: reopen by room reference or create a new room with bashy meet open --topic TOPIC")
@@ -531,7 +536,49 @@ func newOpenCmd() *cobra.Command {
 	f.StringVar(&fromMB, "from-mb", "",
 		"seed the board from these message-board posts (comma-separated seqs, e.g. 3,7,12), "+
 			"attributed to their original authors, and post a pointer back to mb. Requires --board")
+	f.StringArrayVar(&chatTo, "chat-to", nil,
+		"open a LOCAL CHAT ROOM instead of a meeting: this addressee answers your posts (repeatable). "+
+			"One To and no Cc is a direct chat — use bashy meet dm NAME. A chat room never enters the REPL")
+	f.StringArrayVar(&chatCc, "chat-cc", nil,
+		"local chat room: a reader that is never asked (repeatable, requires --chat-to)")
+	f.BoolVar(&jsonOut, "json", false,
+		"emit the created session (and, for a chat room, the posted event) as JSON")
 	return cmd
+}
+
+// openChatRoom is `meet open --chat-to NAME ... [--chat-cc NAME ...]`: the
+// local chat room of today-chat's first cut. It never enters the REPL — a
+// chat room is driven by `meet tell` and the page, never by a facilitator.
+func openChatRoom(cmd *cobra.Command, args []string, topic string, to, cc []string, jsonOut bool) error {
+	if len(args) > 0 {
+		return fmt.Errorf("meet: a chat room opens from its --chat-to/--chat-cc lines, not by room reference")
+	}
+	for _, flag := range []string{"participant", "owner", "secretary", "board", "shared", "circle", "agenda", "context", "min-band", "steerable"} {
+		if cmd.Flags().Changed(flag) {
+			return fmt.Errorf("meet: --%s names a meeting control; a chat room is opened by --chat-to/--chat-cc alone", flag)
+		}
+	}
+	if err := guardDepth(); err != nil {
+		return err
+	}
+	st, err := Create(CreateOptions{Topic: topic, ChatTo: to, ChatCc: cc})
+	if err != nil {
+		return err
+	}
+	w := cmd.OutOrStdout()
+	if jsonOut {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(st)
+	}
+	fmt.Fprintf(w, "opened chat room %s in room %d\n", st.ID, st.Room)
+	ccLine := ""
+	if len(st.ChatCc) > 0 {
+		ccLine = " · cc: " + strings.Join(st.ChatCc, ", ")
+	}
+	fmt.Fprintf(w, "  to: %s%s\n", strings.Join(st.ChatTo, ", "), ccLine)
+	fmt.Fprintf(w, "  send with bashy meet tell %s -- \"...\" · read with bashy meet show %s --json\n", st.ID, st.ID)
+	return nil
 }
 
 // changedUnattendedOpenFlags names explicit lifecycle controls that have no
@@ -984,6 +1031,7 @@ func repl(cmd *cobra.Command, st *State) error {
 
 func newTellCmd() *cobra.Command {
 	var as, to string
+	var jsonOut bool
 	cmd := &cobra.Command{
 		Use:   "tell <room>|<id> <text...>",
 		Short: "append a human contribution to a session",
@@ -1016,8 +1064,23 @@ func newTellCmd() *cobra.Command {
 				}
 				return err
 			}
+			// A chat room delivers before the CLI exits: the command line
+			// has no resident serve process, so tell itself plays the role
+			// the page's server plays, and the To line's answers are
+			// recorded before the process that asked for them is gone.
+			if ev.Kind == "human" {
+				if st, rerr := roomOf(args[0]); rerr == nil && st.chat() {
+					if wait := answerPost(st, ev); wait != nil {
+						wait()
+					}
+				}
+			}
 			if ev.Warning != "" {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", ev.Warning)
+			}
+			if jsonOut {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				return enc.Encode(ev)
 			}
 			writeTellReceipts(cmd.ErrOrStderr(), args[0], ev)
 			return nil
@@ -1026,7 +1089,8 @@ func newTellCmd() *cobra.Command {
 	cmd.Flags().StringVar(&as, "as", "", "participant name to post as (required on a board)")
 	cmd.Flags().StringVar(&to, "to", "",
 		"participant name to address, or `all` to address every participant "+
-			"(omit to post room history that is addressed to nobody)")
+			"(omit to post room history that is addressed to nobody; in a chat room the To line is the room's own and this flag is ignored)")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the posted event as JSON")
 	return cmd
 }
 

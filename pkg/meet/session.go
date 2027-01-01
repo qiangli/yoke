@@ -310,6 +310,16 @@ type State struct {
 	// seat this host routes or schedules for a turn.
 	Observers []string `json:"observers,omitempty"`
 
+	// ChatTo / ChatCc mark a LOCAL CHAT ROOM (today-chat first cut, see
+	// chat_room.go): the To names answer the sender's posts, the Cc names
+	// only read. Both hold canonical team names, are disjoint, are deduped,
+	// and are FIXED at creation — the roster is exactly their union. One To
+	// with no Cc never reaches this field: that is a direct chat and keeps
+	// the DM path (A-235). Empty on every pre-existing room shape, so
+	// chat() is false for all of them.
+	ChatTo []string `json:"chat_to,omitempty"`
+	ChatCc []string `json:"chat_cc,omitempty"`
+
 	// Shared marks a board whose transcript rides the repo's cloudbox session
 	// (Sprint 217): every post is relayed to the feed, and a host that reads
 	// the feed keeps a MIRROR of the room under the same id — so people and
@@ -429,6 +439,21 @@ func (s *State) chaired() bool { return s.chair() != "" }
 // because it is the same kind of thing — a fact read off the header, not a mode
 // that can contradict the roster.
 func (s *State) board() bool { return s.Board }
+
+// chat reports whether this room is a local chat room: a To/Cc roster in
+// which only the To line answers the sender's posts (today-chat first cut).
+// False for every pre-existing room shape.
+func (s *State) chat() bool { return len(s.ChatTo) > 0 }
+
+// chatAddressLine is the addressee line a chat room fixes onto a person's
+// message: the first To name primary, the rest in also_to. An agent's post
+// addresses nobody (A-237).
+func (s *State) chatAddressLine() (string, []string) {
+	if len(s.ChatTo) == 0 {
+		return "", nil
+	}
+	return s.ChatTo[0], append([]string(nil), s.ChatTo[1:]...)
+}
 
 // roomRef is how a human addresses this room on the CLI: the short room number
 // when it holds one, else the full id. Used in refusals that tell the reader the
@@ -592,6 +617,45 @@ func (s *State) Validate() error {
 	if s.Board && s.chaired() {
 		return fmt.Errorf("meet: a board has no facilitator-driven floor — participants read and post on their own turns, "+
 			"so there is nobody for %s to call on. Drop --owner, or drop --board", s.chair())
+	}
+
+	// A chat room is its mail lines, all the way down (today-chat first cut).
+	// Nobody directs the floor, nobody keeps minutes, and the roster is
+	// exactly To plus Cc — fixed, so a room can never decay into something
+	// its sender did not choose.
+	if s.chat() {
+		if s.chaired() {
+			return fmt.Errorf("meet: a chat room has no facilitator — %s cannot direct a To/Cc roster; drop --owner", s.Chair)
+		}
+		if s.recorded() || s.SecretaryPending {
+			return fmt.Errorf("meet: a chat room is a conversation, not a meeting — it keeps no minutes")
+		}
+		if s.Board {
+			return fmt.Errorf("meet: a chat room is not a board — its To line is asked by the sender's posts")
+		}
+		ccKeys := map[string]bool{}
+		for _, name := range s.ChatCc {
+			if strings.TrimSpace(name) == "" {
+				return fmt.Errorf("meet: a chat room cannot carry an empty Cc name")
+			}
+			ccKeys[seatIdentityKey(name)] = true
+		}
+		toKeys := map[string]bool{}
+		for _, name := range s.ChatTo {
+			if strings.TrimSpace(name) == "" {
+				return fmt.Errorf("meet: a chat room cannot carry an empty To name")
+			}
+			key := seatIdentityKey(name)
+			if ccKeys[key] {
+				return fmt.Errorf("meet: %s is in both To and Cc — a Cc name only reads; put it in one line", name)
+			}
+			toKeys[key] = true
+		}
+		for _, p := range s.Participants {
+			if !toKeys[seatIdentityKey(p)] && !ccKeys[seatIdentityKey(p)] {
+				return fmt.Errorf("meet: %s is seated in a chat room but is in neither its To nor its Cc line", p)
+			}
+		}
 	}
 
 	// The initiator must be someone at the table, so `close` knows who to ask.

@@ -461,6 +461,12 @@ func resolveRoomMention(st *State, typed string) (string, bool) {
 // with no second copy of the body in the transcript. It returns the typed
 // names that are not seats of this room.
 func annotateTurnMentions(st *State, ev Event) (Event, []string) {
+	if st.chat() {
+		// A chat room's addressees are its To line and nobody else (A-237):
+		// an agent's @Name stays text — never directed mail — so no reply
+		// can hand its question to another agent and start a cascade.
+		return ev, nil
+	}
 	if ev.Status != statusOK && ev.Status != statusShort {
 		return ev, nil
 	}

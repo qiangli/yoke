@@ -76,6 +76,12 @@ func postRoomRelay(ref, member, text string, origin RoomRelayOrigin, client *Roo
 		event.Role = string(RoleParticipant)
 		event.Kind = "message"
 	}
+	if st.chat() && event.Kind == "human" {
+		// A chat room's post carries its FIXED To line (A-236/A-237), so a
+		// relayed page post is answered by the room's addressees exactly
+		// like a direct one.
+		event.To, event.AlsoTo = st.chatAddressLine()
+	}
 	accepted := func(err error) (Event, error) {
 		if err == nil && (origin.Source == RoomRelayWeb || origin.Source == RoomRelayVendor) {
 			answerPost(st, event)

@@ -33,21 +33,40 @@ func queueAnswer(id string) (wait, finish func()) {
 		}
 }
 
-func answerPost(st *State, ev Event) {
+// answerPost starts the room's answers to a post and returns a function that
+// blocks until they are recorded. The HTTP surface ignores it — its delivery
+// lives in the serve process — while the CLI waits, because a command that
+// exits has no process left to deliver with.
+func answerPost(st *State, ev Event) func() {
 	if st.Status != "open" || len(st.Participants) == 0 {
-		return
+		return nil
 	}
 	targets := st.Participants
-	if ev.To != "" && !isAllSeats(ev.To) {
+	isChat := st.chat()
+	if isChat {
+		// A-237: in a chat room only a PERSON's message may start an agent
+		// turn, and only the distinct names of its To line answer. A Cc name
+		// is a reader, an agent's reply starts nothing, and a To line that
+		// repeats a name answers once.
+		if ev.Kind != "human" || !st.humanAttendee(ev.Speaker) {
+			return nil
+		}
+		targets = chatTurnTargets(st, ev)
+		if len(targets) == 0 {
+			return nil
+		}
+	} else if ev.To != "" && !isAllSeats(ev.To) {
 		target, ok := resolveParticipantSeat(st, ev.To)
 		if !ok {
-			return // human recipient or a late-bound mailbox
+			return nil // human recipient or a late-bound mailbox
 		}
 		targets = []string{target}
 	}
 	wait, finish := queueAnswer(st.ID)
 	runner := apiRunner
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		defer finish()
 		wait()
 		lease, err := acquireRunLease(st.ID)
@@ -60,6 +79,8 @@ func answerPost(st *State, ev Event) {
 		if err != nil || current.Status != "open" {
 			return
 		}
+		var mu sync.Mutex
+		var failed []string
 		var replies sync.WaitGroup
 		for _, name := range targets {
 			if _, ok := resolveParticipantSeat(current, name); !ok {
@@ -69,14 +90,31 @@ func answerPost(st *State, ev Event) {
 				// Only the one-shot path requests a runner. Give it the
 				// same visible acknowledgement as a live delivery, even
 				// when the observer misses the transient speaking frame.
-				_, _ = answerAddress(context.Background(), current, name, ev.Text, func() chat.Runner {
+				answer, aerr := answerAddress(context.Background(), current, name, ev.Text, func() chat.Runner {
 					if len(targets) > 1 {
 						_, _ = record(current, "note", otelServiceName, "", "starting a turn for "+name)
 					}
 					return runner()
 				})
+				// A-243: an addressee whose turn stopped is named in ONE
+				// room note after the others finish, without the failure's
+				// private details.
+				if isChat && (aerr != nil || answer.Status == statusError || answer.Status == statusTimeout) {
+					mu.Lock()
+					failed = append(failed, name)
+					mu.Unlock()
+				}
 			})
 		}
 		replies.Wait()
+		if isChat {
+			mu.Lock()
+			names := append([]string(nil), failed...)
+			mu.Unlock()
+			if len(names) > 0 {
+				_, _ = record(current, "note", otelServiceName, "", chatFailedNote(names))
+			}
+		}
 	}()
+	return func() { <-done }
 }
