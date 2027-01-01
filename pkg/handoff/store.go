@@ -27,6 +27,9 @@ func DefaultDir() string {
 	if v := os.Getenv("BASHY_HANDOFF_DIR"); v != "" {
 		return v
 	}
+	if d := strings.TrimSpace(os.Getenv("BASHY_HOME")); d != "" {
+		return filepath.Join(d, "handoff")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return filepath.Join(os.TempDir(), "bashy-handoff")

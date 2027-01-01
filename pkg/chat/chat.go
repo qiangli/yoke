@@ -1256,6 +1256,9 @@ func shimDir() string {
 	if d := os.Getenv("BASHY_SHIM_DIR"); d != "" {
 		return d
 	}
+	if d := strings.TrimSpace(os.Getenv("BASHY_HOME")); d != "" {
+		return filepath.Join(d, "shims")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""

@@ -453,6 +453,9 @@ func BoardDir() string {
 	if d := strings.TrimSpace(os.Getenv("BASHY_MB_DIR")); d != "" {
 		return d
 	}
+	if d := strings.TrimSpace(os.Getenv("BASHY_HOME")); d != "" {
+		return filepath.Join(d, "mb")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
