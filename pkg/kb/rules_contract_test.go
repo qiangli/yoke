@@ -414,3 +414,100 @@ func TestRulesR06RuleReadersKeepWorkingAndNothingDeleted(t *testing.T) {
 		t.Fatalf("newly written approval rule leaked into kb list:\n%s", listOut)
 	}
 }
+
+func TestReviewDoctorKeepsRuleLinkTargets(t *testing.T) {
+	rule := &kb.Page{Slug: "approval-rule-fixture", Type: kb.TypeRule, Status: kb.StatusValidated, Title: "Synthetic rule"}
+	page := &kb.Page{Slug: "lesson-fixture", Type: kb.TypeLesson, Status: kb.StatusValidated, Title: "Synthetic lesson", Body: "See [[kb:approval-rule-fixture]]."}
+	rep := kb.Doctor([]*kb.Page{rule, page}, nil, nil, false)
+	if len(rep.Dangling) != 0 {
+		t.Fatalf("existing rule is reported dangling: %+v", rep.Dangling)
+	}
+}
+
+func TestRulesR03DoctorKeepsRuleLinkTargetsFromKBAndTodo(t *testing.T) {
+	root := isolate(t)
+	repoRoot := filepath.Join(root, "repo")
+	repoKB := filepath.Join(repoRoot, kb.RepoSub)
+	repoTodo := filepath.Join(repoRoot, "docs", "todo")
+	if err := os.MkdirAll(filepath.Join(repoRoot, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(repoTodo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	store := kb.OpenRepo(repoKB)
+	ruleSlug := "approval-rule-link-target"
+	if err := store.Write(&kb.Page{
+		Slug:        ruleSlug,
+		Type:        kb.TypeRule,
+		RuleKey:     strings.Repeat("e", 64),
+		RuleVerdict: "allow",
+		Title:       "Allow release check",
+		Status:      kb.StatusCandidate,
+		Body:        "yes: approved\n\nSee [[rule-only-missing-target]].\n",
+	}, "approval-rule"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Write(&kb.Page{
+		Slug:        "release-lesson",
+		Type:        kb.TypeLesson,
+		Title:       "Release lesson",
+		Description: "WHEN checking release rules",
+		Status:      kb.StatusValidated,
+		Body:        "Policy lives at [[kb:" + ruleSlug + "]] and [[" + ruleSlug + "]].\n",
+	}, "add"); err != nil {
+		t.Fatal(err)
+	}
+	todoFile := filepath.Join(repoTodo, "abcd1234-review-rule.md")
+	todoContent := "---\nid: abcd1234\ntitle: Review approval rule\nstatus: open\n---\n\nApplies to [[kb:" + ruleSlug + "]].\n"
+	if err := os.WriteFile(todoFile, []byte(todoContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Direct kb.Doctor check with both kb and todo links to the rule.
+	pages, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	todoNodes, err := kb.TodoNodesFromDir(repoTodo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directRep := kb.Doctor(pages, store, todoNodes, true)
+	if !directRep.Clean() {
+		t.Fatalf("kb.Doctor reported issues for valid rule targets: %+v", directRep)
+	}
+
+	// CLI `kb doctor --json` and `kb doctor` (text) check.
+	docJSON := mustRun(t, repoKB, "doctor", "--json")
+	var cliRep kb.DoctorReport
+	if err := json.Unmarshal([]byte(docJSON), &cliRep); err != nil {
+		t.Fatalf("parse doctor --json: %v\n%s", err, docJSON)
+	}
+	if !cliRep.Clean() {
+		t.Fatalf("kb doctor --json reported issues for valid rule targets: %+v", cliRep)
+	}
+	docText := mustRun(t, repoKB, "doctor")
+	if !strings.Contains(docText, "no issues found") {
+		t.Fatalf("kb doctor text = %q, want no issues found", docText)
+	}
+	if strings.Contains(docText, ruleSlug) || strings.Contains(docJSON, ruleSlug) {
+		t.Fatalf("kb doctor leaked rule page into report output: text=%q json=%q", docText, docJSON)
+	}
+
+	// A genuine dangling link from a todo still gets flagged.
+	brokenTodo := filepath.Join(repoTodo, "ef567890-broken-link.md")
+	brokenContent := "---\nid: ef567890\ntitle: Broken link todo\nstatus: open\n---\n\nSee [[kb:does-not-exist-rule]].\n"
+	if err := os.WriteFile(brokenTodo, []byte(brokenContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	docJSON2 := mustRun(t, repoKB, "doctor", "--json")
+	var cliRep2 kb.DoctorReport
+	if err := json.Unmarshal([]byte(docJSON2), &cliRep2); err != nil {
+		t.Fatalf("parse doctor --json 2: %v\n%s", err, docJSON2)
+	}
+	if len(cliRep2.Dangling) != 1 || cliRep2.Dangling[0].From != "todo:ef567890" || cliRep2.Dangling[0].Target != "kb:does-not-exist-rule" {
+		t.Fatalf("expected only broken todo link dangling, got %+v", cliRep2.Dangling)
+	}
+}

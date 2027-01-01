@@ -85,7 +85,7 @@ func (r DoctorReport) Clean() bool {
 // form to "page" in memory, so the only way to see a legacy record is the
 // bytes — which doctor only READS).
 func Doctor(pages []*Page, store *Store, todoNodes []LinkNode, todoKnown bool) DoctorReport {
-	pages = ExcludeApprovalRules(pages)
+	knowledgePages := ExcludeApprovalRules(pages)
 	r := DoctorReport{
 		Dangling:           []DanglingLink{},
 		UnknownKind:        []DanglingLink{},
@@ -97,16 +97,19 @@ func Doctor(pages []*Page, store *Store, todoNodes []LinkNode, todoKnown bool) D
 		MissingDescription: []string{},
 		OpenRelations:      []OpenRelation{},
 	}
-	kbNodes := KBNodes(pages)
-	allNodes := append(append([]LinkNode{}, kbNodes...), todoNodes...)
+	// Approval rules stay in the link-resolution target set so kb pages and
+	// todos linking to an existing rule get no dangling-link warning, while
+	// rule pages' own report lines stay out.
+	resolveNodes := append(append([]LinkNode{}, KBNodes(pages)...), todoNodes...)
+	checkedNodes := append(append([]LinkNode{}, KBNodes(knowledgePages)...), todoNodes...)
 
-	// Dangling and unknown-kind links across every record (kb and todo).
-	for _, n := range allNodes {
+	// Dangling and unknown-kind links across non-rule kb pages and todos.
+	for _, n := range checkedNodes {
 		for _, l := range ParseLinks(n.Body) {
 			switch {
 			case l.Kind == LinkUnknown:
 				r.UnknownKind = append(r.UnknownKind, DanglingLink{From: n.Ref(), Target: l.Target, Raw: l.Raw})
-			case danglingLink(l, allNodes, todoKnown):
+			case danglingLink(l, resolveNodes, todoKnown):
 				r.Dangling = append(r.Dangling, DanglingLink{From: n.Ref(), Target: l.Ref(), Raw: l.Raw})
 			}
 		}
@@ -114,13 +117,13 @@ func Doctor(pages []*Page, store *Store, todoNodes []LinkNode, todoKnown bool) D
 
 	// Orphans, missing form, missing description — kb pages only. Superseded
 	// pages are reachable through their successor and are never orphans.
-	for _, p := range pages {
+	for _, p := range knowledgePages {
 		if p.Status == StatusSuperseded {
 			continue
 		}
 		node := KBNode(p)
 		outbound := len(ParseLinks(p.Body)) > 0
-		inbound := len(Backlinks(node, allNodes)) > 0
+		inbound := len(Backlinks(node, checkedNodes)) > 0
 		if !outbound && !inbound && p.Status != StatusValidated {
 			r.Orphans = append(r.Orphans, p.Slug)
 		}
@@ -140,7 +143,7 @@ func Doctor(pages []*Page, store *Store, todoNodes []LinkNode, todoKnown bool) D
 	// MaxSeq+1. Reported, never renumbered: a renumber would silently move
 	// what `kb:<seq>` opens.
 	bySeq := map[int][]string{}
-	for _, p := range pages {
+	for _, p := range knowledgePages {
 		if p.Seq != 0 {
 			bySeq[p.Seq] = append(bySeq[p.Seq], p.Slug)
 		}
@@ -154,7 +157,7 @@ func Doctor(pages []*Page, store *Store, todoNodes []LinkNode, todoKnown bool) D
 	sort.Slice(r.DuplicateSeq, func(i, j int) bool { return r.DuplicateSeq[i].Seq < r.DuplicateSeq[j].Seq })
 
 	// Near-duplicate pairs — reuse NearDuplicate, the one reconciler.
-	r.NearDuplicates = nearDuplicatePairs(pages)
+	r.NearDuplicates = nearDuplicatePairs(knowledgePages)
 
 	return r
 }

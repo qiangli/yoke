@@ -1158,7 +1158,6 @@ so a reported page is left byte-identical on disk. Scope it with --ring.`,
 			if err != nil {
 				return err
 			}
-			pages = ExcludeApprovalRules(pages)
 			var todoNodes []LinkNode
 			todoKnown := false
 			if td := siblingTodoDir(store.Dir()); td != "" {
