@@ -41,10 +41,22 @@ type relayDM struct {
 	Manager      string    `json:"manager,omitempty"`
 	ManagerLabel string    `json:"manager_label,omitempty"`
 
-	room   *State
-	memory *agentmem.Store
-	target string
-	today  *TodayRef
+	room        *State
+	memory      *agentmem.Store
+	target      string
+	today       *TodayRef
+	fromRequest bool
+	ownerReq    bool
+}
+
+func (d relayDM) startPrefs() string {
+	if d.fromRequest {
+		if !d.ownerReq {
+			return ""
+		}
+		return userprefs.StartText()
+	}
+	return userprefs.StartTextFor(d.Human)
 }
 
 func (d relayDM) turnKey() string {
@@ -69,7 +81,7 @@ func (d *relayDM) prepareTurn(ctx context.Context) (string, error) {
 		return "", err
 	}
 	brief, err := agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
-	if prefs := userprefs.StartTextFor(d.Human); prefs != "" {
+	if prefs := d.startPrefs(); prefs != "" {
 		return brief + prefs + "\n" + role.DeliveryBrief, err
 	}
 	return brief + role.DeliveryBrief, err
@@ -112,7 +124,7 @@ func (d relayDM) promptAt(request string, text string) func() (string, error) {
 			return "", errors.New("question missing from conversation")
 		}
 		brief, err := agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
-		prefs := userprefs.StartTextFor(d.Human)
+		prefs := d.startPrefs()
 		if prefs != "" {
 			prefs += "\n"
 		}
@@ -432,6 +444,17 @@ func handleRelayDMGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, relayDMDetail{State: st, Events: events})
 }
 
+func ensureRelayDMForRequest(r *http.Request, agent string) (relayDM, error) {
+	caller := strings.TrimSpace(actorOf(r))
+	st, err := ensureRelayDM(agent, caller)
+	if err != nil {
+		return relayDM{}, err
+	}
+	st.fromRequest = true
+	st.ownerReq = isOwnerRequest(r, caller)
+	return st, nil
+}
+
 // isOwnerRequest reports whether the request is from the computer's owner.
 // When the request carries a vouched identity, only a verified RelOwner
 // relationship counts; for local/paired requests without one, the non-empty
@@ -528,7 +551,7 @@ func handleRelayDMMessage(ctx context.Context) http.HandlerFunc {
 		}
 		lock := relayDMLock(agent)
 		lock.Lock()
-		st, err := ensureRelayDM(agent, actorOf(r))
+		st, err := ensureRelayDMForRequest(r, agent)
 		if err != nil {
 			lock.Unlock()
 			apiErr(w, err)
@@ -701,7 +724,7 @@ func handleRelayDMWork(ctx context.Context) http.HandlerFunc {
 
 		lock := relayDMLock(agent)
 		lock.Lock()
-		st, err := ensureRelayDM(agent, actorOf(r))
+		st, err := ensureRelayDMForRequest(r, agent)
 		var brief string
 		if err == nil {
 			brief, err = st.prepareTurn(ctx)
@@ -717,7 +740,7 @@ func handleRelayDMWork(ctx context.Context) http.HandlerFunc {
 			ReadOnly:      false,
 			Attended:      false,
 			AllowUnsafe:   true,
-			SkipUserPrefs: !userprefs.IsOwnerCaller(st.Human),
+			SkipUserPrefs: !st.ownerReq,
 			Mode:          "meet-work",
 		})
 		if err != nil {
