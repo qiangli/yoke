@@ -427,7 +427,7 @@ require (
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
 	github.com/pkg/sftp v1.13.13
-	github.com/qiangli/bash v0.0.0-20261229085739-ea63272d798b
+	github.com/qiangli/bash v0.0.0-20270101062358-924a1bfb08d2
 	github.com/qiangli/bonsai v0.0.0-20261123172747-32d78887eb27
 	github.com/qiangli/coreutils v0.0.0-20261227184248-bf5bb226857d
 	github.com/qiangli/gfy v0.0.0-20261121101804-aab4f6fad5be
