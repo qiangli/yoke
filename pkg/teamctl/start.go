@@ -159,17 +159,11 @@ func welcome(a teamrun.Agent) string {
 }
 
 func resumeBrief(a teamrun.Agent, text string) string {
-	// Rank records shutdown order. A different member may hold that role now.
-	var holder string
-	switch {
-	case a.Rank == teamrun.Assistant:
-		holder, _ = team.CurrentAssistant()
-	case a.Rank == teamrun.Steward || a.Kind == "steward":
-		holder = team.RunningSteward()
+	// A saved rank records shutdown order. A role may have been transferred
+	// either to or from this member while the session was stopped.
+	switch a.Kind {
+	case "", "interactive", "foreman", "steward":
 	default:
-		return text
-	}
-	if holder == "" {
 		return text
 	}
 	name, instance := a.Name, a.MailInstance
@@ -179,11 +173,14 @@ func resumeBrief(a teamrun.Agent, text string) string {
 			instance = cmp.Or(c.Instance, instance)
 		}
 	}
-	current := fleet.SameMember(name, holder)
-	if id, ok := bus.ExplicitInstanceID(holder); ok {
-		current = instance == id
+	holds := func(holder string) bool {
+		if id, ok := bus.ExplicitInstanceID(holder); ok {
+			return instance == id
+		}
+		return holder != "" && fleet.SameMember(name, holder)
 	}
-	if current {
+	assistant, _ := team.CurrentAssistant()
+	if holds(assistant) || holds(team.RunningSteward()) {
 		return "Verify your current role before acting. If still assistant or steward, follow these rules.\n" + role.DeliveryBrief + text
 	}
 	return text

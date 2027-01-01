@@ -41,6 +41,8 @@ func TestResumeBriefOnlyForOwnerFacingRoles(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(assistant, next == "fern")
+		check(teamrun.Agent{Name: next, Kind: "interactive", Rank: teamrun.Worker}, true)
+		check(teamrun.Agent{Name: "delegate", Kind: "interactive", Rank: teamrun.Worker}, false)
 		check(teamrun.Agent{Name: next, Kind: "oneshot", Rank: teamrun.Worker}, false)
 	}
 	// The live card's member supersedes a display name that happens to
@@ -63,6 +65,9 @@ func TestResumeBriefOnlyForOwnerFacingRoles(t *testing.T) {
 	check(assistant, false)
 	assistant.MailInstance = instance
 	check(assistant, true)
+	check(teamrun.Agent{Name: assistant.Name, Kind: "interactive", Rank: teamrun.Worker, MailInstance: instance}, true)
+	check(teamrun.Agent{Name: assistant.Name, Kind: "interactive", Rank: teamrun.Worker, MailInstance: "a9c731bc-ea24-4762-bf6b-58bafc8589a4"}, false)
 	steward = "basil"
 	check(stewardAgent, false)
+	check(teamrun.Agent{Name: steward, Kind: "interactive", Rank: teamrun.Worker}, true)
 }
