@@ -19,7 +19,9 @@ import (
 
 // TestNodeBuildHostileViteContainerE2E exercises a real Linux container build
 // with isolated podman storage, verifying:
-//  1. A tiny made-up Vite-style app builds dist/index.html inside node:22-slim.
+//  1. A tiny made-up Vite-style app builds dist/index.html inside node:22-slim
+//     and proves a synthetic host-only environment marker is absent inside the
+//     running container build.
 //  2. A hostile vite.config trying to read a file outside /work fails.
 //  3. A hostile vite.config trying to open a network connection fails.
 //  4. A hostile vite.config looping forever hits the timeout and leaves zero
@@ -58,25 +60,79 @@ func TestNodeBuildHostileViteContainerE2E(t *testing.T) {
 	cacheRoot := filepath.Join(root, "cache")
 	runner := DefaultRunner()
 
-	// 1. Clean tiny app builds dist/index.html.
+	image, _, err := ResolveImage("")
+	if err != nil {
+		t.Fatalf("resolve image: %v", err)
+	}
+	probe, err := runner.Probe(context.Background(), image)
+	if err != nil {
+		t.Fatalf("probe container engine: %v", err)
+	}
+	if !probe.EngineReady {
+		t.Fatalf("container engine not ready: %s", probe.Reason)
+	}
+	if !probe.ImageCached {
+		if err := PrepareEngine(context.Background(), "", image, probe, os.Stdout); err != nil {
+			t.Fatalf("prepare image %s: %v", image, err)
+		}
+	}
+
+	// 1. Clean tiny app builds dist/index.html and proves a synthetic host-only
+	// environment variable is absent inside the container build (S-94).
 	if !t.Run("clean build", func(t *testing.T) {
+		const (
+			hostMarkerName = "BASHY_S94_HOST_ENV_MARKER"
+			hostMarkerVal  = "synthetic-host-only-marker-s94"
+		)
+		t.Setenv(hostMarkerName, hostMarkerVal)
+		if got := os.Getenv(hostMarkerName); got != hostMarkerVal {
+			t.Fatalf("host env marker not set: got %q", got)
+		}
+		t.Logf("host env marker set: %s=%s", hostMarkerName, hostMarkerVal)
+
 		src := t.TempDir()
 		out := filepath.Join(t.TempDir(), "dist")
 		writeFiles(t, src, map[string]string{
 			"package.json":      pkgJSON,
 			"package-lock.json": emptyLock,
 			"index.html":        "<!doctype html><html><body>hi</body></html>",
-			"vite.config.mjs":   `import fs from 'node:fs'; fs.mkdirSync('dist', {recursive: true}); fs.writeFileSync('dist/index.html', '<!doctype html><h1>built</h1>');`,
+			"vite.config.mjs": `
+import fs from 'node:fs';
+const markerKey = 'BASHY_S94_HOST_ENV_MARKER';
+const markerVal = 'synthetic-host-only-marker-s94';
+const hasKey = Object.prototype.hasOwnProperty.call(process.env, markerKey);
+const leaked = Object.entries(process.env).filter(([k, v]) => k === markerKey || String(v).includes(markerVal));
+if (hasKey || leaked.length > 0) {
+  console.error('S94_ENV_MARKER_LEAKED:', JSON.stringify({hasKey, leaked}));
+  process.exit(99);
+}
+const keys = Object.keys(process.env).sort();
+console.log('S94_ENV_CHECK: ' + markerKey + '=absent container_env_keys=' + keys.join(','));
+fs.mkdirSync('dist', {recursive: true});
+fs.writeFileSync('dist/index.html', '<!doctype html><h1>built</h1><!-- ' + markerKey + '=absent -->');
+`,
 		})
-		if _, err := Build(context.Background(), Spec{
+		res, err := Build(context.Background(), Spec{
 			SrcDir: src, CacheRoot: cacheRoot, OutDir: out, AllowInstall: true, Runner: runner,
 			Timeout: 120 * time.Second, MaxRSSBytes: 512 << 20, MaxProcs: 128,
-		}); err != nil {
+		})
+		if err != nil {
 			t.Fatalf("clean build failed: %v", err)
 		}
+		t.Logf("clean build output:\n%s", strings.TrimSpace(res.BuildOutput))
+		wantCheck := "S94_ENV_CHECK: " + hostMarkerName + "=absent"
+		if !strings.Contains(res.BuildOutput, wantCheck) {
+			t.Fatalf("build output missing %q:\n%s", wantCheck, res.BuildOutput)
+		}
+		if strings.Contains(res.BuildOutput, hostMarkerVal) {
+			t.Fatalf("host env marker value leaked into build output:\n%s", res.BuildOutput)
+		}
 		b, err := os.ReadFile(filepath.Join(out, "index.html"))
-		if err != nil || !strings.Contains(string(b), "built") {
+		if err != nil || !strings.Contains(string(b), "built") || !strings.Contains(string(b), hostMarkerName+"=absent") {
 			t.Fatalf("dist/index.html = %q err=%v", string(b), err)
+		}
+		if strings.Contains(string(b), hostMarkerVal) {
+			t.Fatalf("host env marker value leaked into dist/index.html: %q", string(b))
 		}
 	}) {
 		t.Fatal("aborting hostile subtests because clean build failed to populate cache/image")
