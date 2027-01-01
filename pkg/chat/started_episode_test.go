@@ -132,3 +132,75 @@ func TestResumedSessionKeepsItsOwnEpisode(t *testing.T) {
 		}
 	})
 }
+
+// neverResumed are the starts under a name that nothing opens again: each is
+// a session of its own, whatever name it has.
+func neverResumed(ctx context.Context, l Launch) map[string]func() []string {
+	named := withLaunch(ctx, l)
+	return map[string]func() []string{
+		"one-shot": func() []string { return agentChildEnv(named) },
+		"team session": func() []string {
+			return ownSeatEnv(agentChildEnv(named), l, SessionOptions{Mode: "session", RoomID: "room-1"})
+		},
+	}
+}
+
+// TestSessionsOfOneNameAreSeparateHolders: two one-shots of one agent, started
+// at once by the same session or by two, are two holders to the claim
+// comparison. With the episode of their name they were one: each could
+// refresh or release the other's claim and take what overlaps it.
+func TestSessionsOfOneNameAreSeparateHolders(t *testing.T) {
+	pinChildEnvIsolation(t)
+	child := Launch{Nick: "child", Tool: "claude", ToolName: "claude"}
+	for name, start := range neverResumed(context.Background(), child) {
+		for _, second := range []string{"first-manager", "second-manager"} {
+			t.Run(name+", second one started by "+second, func(t *testing.T) {
+				asStarterIn(t, "first-manager", "ep-first-manager")
+				envA := start()
+				asStarterIn(t, second, "ep-"+second)
+				envB := start()
+				a, b := becomeStarted(t, envA), becomeStarted(t, envB)
+				if a.Name != "child" || b.Name != "child" {
+					t.Fatalf("names %q and %q, want both child", a.Name, b.Name)
+				}
+				if a.Episode == "" || a.Episode == b.Episode {
+					t.Errorf("two sessions of one name share the episode %q", a.Episode)
+				}
+				if coord.SameHolder(a, b) {
+					t.Errorf("two sessions of one name are one holder: %+v and %+v", a, b)
+				}
+			})
+		}
+	}
+}
+
+// TestSessionStartedUnderItsStartersNameIsNotItsStarter: an agent that was
+// itself started under its name starts a session under that same name. The
+// started session has an episode of its own and its starter's as the parent,
+// never the starter's as both.
+func TestSessionStartedUnderItsStartersNameIsNotItsStarter(t *testing.T) {
+	pinChildEnvIsolation(t)
+	child := Launch{Nick: "child", Tool: "claude", ToolName: "claude"}
+	named := withLaunch(context.Background(), child)
+	standing := func() []string { return ownSeatEnv(agentChildEnv(named), child, SessionOptions{Mode: "steward"}) }
+	starts := neverResumed(context.Background(), child)
+	starts["standing session"] = standing
+	for name, start := range starts {
+		t.Run(name, func(t *testing.T) {
+			// The starter: the standing session of that name, as chat starts it.
+			asStarterIn(t, "someone", "ep-someone")
+			own := envValue(standing(), coord.EpisodeEnv)
+			starter := asStarterIn(t, "child", own)
+			env := start()
+			if got := envValue(env, coord.EpisodeEnv); got == "" || got == own {
+				t.Errorf("%s=%q, the starter has %q", coord.EpisodeEnv, got, own)
+			}
+			if got := envValue(env, coord.ParentEpisodeEnv); got != own {
+				t.Errorf("%s=%q, want the starter's %q", coord.ParentEpisodeEnv, got, own)
+			}
+			if started := becomeStarted(t, env); coord.SameHolder(starter, started) {
+				t.Errorf("the started session %+v is its starter %+v", started, starter)
+			}
+		})
+	}
+}

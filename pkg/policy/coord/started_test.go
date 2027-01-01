@@ -60,3 +60,34 @@ func TestStartedEnvGivesAnEpisodeOfItsOwn(t *testing.T) {
 		t.Fatalf("harness session: %v", harness)
 	}
 }
+
+// TestStartedEnvNeverGivesTheStartersEpisode: the rule holds inside
+// StartedEnv, whatever identity the caller passes. A session that starts the
+// identity it has itself gets a fresh episode, not its own back.
+func TestStartedEnvNeverGivesTheStartersEpisode(t *testing.T) {
+	for _, h := range harnessSessionEnv {
+		t.Setenv(h.env, "")
+	}
+	for _, own := range []string{"agent:n", "instance:one"} {
+		kept := startedValue(StartedEnv(nil, own), EpisodeEnv)
+		if kept == "" {
+			t.Fatalf("%s: no episode", own)
+		}
+		starter := []string{EpisodeEnv + "=" + kept}
+		a, b := StartedEnv(starter, own), StartedEnv(starter, own)
+		ea, eb := startedValue(a, EpisodeEnv), startedValue(b, EpisodeEnv)
+		if ea == "" || ea == kept || eb == kept {
+			t.Errorf("%s started by itself: episode %q and %q, the starter has %q", own, ea, eb, kept)
+		}
+		if ea == eb {
+			t.Errorf("%s started by itself twice: one episode %q", own, ea)
+		}
+		if got := startedValue(a, ParentEpisodeEnv); got != kept {
+			t.Errorf("%s: parent %q, want the starter's %q", own, got, kept)
+		}
+		// Started by anyone else it keeps the episode of its identity.
+		if got := startedValue(StartedEnv([]string{EpisodeEnv + "=ep-another"}, own), EpisodeEnv); got != kept {
+			t.Errorf("%s started by another: episode %q, was %q", own, got, kept)
+		}
+	}
+}

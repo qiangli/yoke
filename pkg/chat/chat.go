@@ -903,6 +903,8 @@ func sprintOwnerSeatEnv(env, parent []string, l Launch) []string {
 // agent that launched it has a name, a conversation and a claim of its own; with
 // those in its shell, the new one's mail, claims and commits went out as the
 // launcher's.
+// Under its name it is also the session that is restored: it has the episode
+// of that name (restoredEpisodeEnv).
 func ownSeatEnv(env []string, l Launch, opt SessionOptions) []string {
 	if mode := strings.TrimSpace(opt.Mode); opt.RoomID != "" || mode != "foreman" && mode != "steward" {
 		return env
@@ -925,6 +927,7 @@ func ownSeatEnv(env []string, l Launch, opt SessionOptions) []string {
 	})
 	if named {
 		env = append(env, "BASHY_AGENT="+l.Nick)
+		env = restoredEpisodeEnv(env, l.Nick)
 	}
 	return env
 }
@@ -964,22 +967,48 @@ func withChildEnvKV(env []string, name, value string) []string {
 // starts it.
 func nativeChildEnv(instance string, notice io.Writer) []string {
 	env := secrets.WorkerEnv(instance, toolPathEnv(agentlaunch.WithoutStarterName(os.Environ())), os.Environ(), nil, nil, notice)
-	return startedEpisodeEnv(env, instance, Launch{})
+	return startedEpisodeEnv(env, instance)
 }
 
 // startedEpisodeEnv gives a started session an episode of its own, never its
-// starter's (coord.StartedEnv). The episode follows the session's instance,
-// else its own agent name, so a resumed session keeps it; a session with
-// neither gets a fresh one.
-func startedEpisodeEnv(env []string, instance string, l Launch) []string {
+// starter's (coord.StartedEnv). A session with an instance is opened again
+// under it and keeps the episode of that instance. Every other start gets a
+// fresh episode, also under a name: a one-shot or a team session is never
+// resumed, and two of one name are two sessions. The standing session, which
+// is restored under its name, takes the episode of that name in ownSeatEnv.
+func startedEpisodeEnv(env []string, instance string) []string {
 	own := ""
-	switch {
-	case strings.TrimSpace(instance) != "":
-		own = "instance:" + strings.TrimSpace(instance)
-	case toAgentLaunch(l).Named():
-		own = "agent:" + l.Nick
+	if id := strings.TrimSpace(instance); id != "" {
+		own = "instance:" + id
 	}
 	return coord.StartedEnv(env, own)
+}
+
+// restoredEpisodeEnv gives the standing session of a name the episode of that
+// name: it is restored under the name, by whoever starts it again, and keeps
+// what it held. env is what the start built, a fresh episode with the
+// starter's as its parent; the episode is decided again from the starter's,
+// so a session that restores its own name still gets a fresh one.
+func restoredEpisodeEnv(env []string, name string) []string {
+	starter := envLast(env, coord.ParentEpisodeEnv)
+	env = slices.DeleteFunc(slices.Clone(env), func(pair string) bool {
+		k, _, _ := strings.Cut(pair, "=")
+		return k == coord.EpisodeEnv || k == coord.ParentEpisodeEnv
+	})
+	if starter != "" {
+		env = append(env, coord.EpisodeEnv+"="+starter)
+	}
+	return coord.StartedEnv(env, "agent:"+name)
+}
+
+// envLast is the value a child process sees for name in env.
+func envLast(env []string, name string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		if v, ok := strings.CutPrefix(env[i], name+"="); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 // agentChildEnv builds the environment for a spawned agent process.
@@ -988,8 +1017,7 @@ func agentChildEnv(ctx context.Context) []string {
 }
 
 func agentChildEnvFor(ctx context.Context, instance string, notice io.Writer) []string {
-	started, _ := LaunchFrom(ctx)
-	return startedEpisodeEnv(agentChildNamesEnv(ctx, instance, notice), instance, started)
+	return startedEpisodeEnv(agentChildNamesEnv(ctx, instance, notice), instance)
 }
 
 func agentChildNamesEnv(ctx context.Context, instance string, notice io.Writer) []string {

@@ -63,12 +63,17 @@ func ChildEnv(environ []string, key string) []string {
 // its parent. The started session never has its starter's episode: a holder
 // comparison that accepts an equal episode would take it for its starter.
 //
-// own names what the started session is by itself: its instance, or its own
-// agent name. The episode is a function of own alone, not of the starter, so a
-// session that is resumed or restored, by whoever starts it again, keeps the
-// episode it had. With no own the session is nobody in particular: it gets a
-// fresh episode when the starter has one, so two such sessions never share
-// one, and none when the starter has none (Self then mints one).
+// own names a session that is opened again, and only such a session: its
+// instance, or the name a standing session is restored under. The episode is
+// then a function of own alone, not of the starter, so the session keeps the
+// episode it had, whoever starts it again. A start that is never resumed
+// passes no own, also when it has a name: sessions of one name with one
+// episode would be one holder. With no own the session gets a fresh episode
+// when the starter has one, so two such sessions never share one, and none
+// when the starter has none (Self then mints one).
+//
+// An episode that would equal the starter's, a session starting the identity
+// it has itself, is replaced by a fresh one here, whatever the caller passed.
 func StartedEnv(environ []string, own string) []string {
 	get := func(k string) string {
 		for i := len(environ) - 1; i >= 0; i-- {
@@ -91,6 +96,9 @@ func StartedEnv(environ []string, own string) []string {
 		sum := sha256.Sum256([]byte("started\x00" + own))
 		child = "ep-" + hex.EncodeToString(sum[:8])
 	case parent != "":
+		child = mintEpisode()
+	}
+	if child != "" && child == parent {
 		child = mintEpisode()
 	}
 	out := make([]string, 0, len(environ)+2)
