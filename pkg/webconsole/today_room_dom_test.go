@@ -303,31 +303,86 @@ func selectOption(sel, val string) chromedp.Action {
 }
 
 // A-235: One name in To with no Cc is the existing 1:1 chat of that seat, not
-// a room: last 24 hours in front, a 25h-old line absent here and preserved in
-// Messages with the Messages link present, and no room created.
+// a room: last 24 hours in front, a 25h-old line absent normally, visible in
+// place after clicking Earlier messages, hidden again on return, compose, and
+// switch to a room, while keeping 2h-old lines, missing timestamps, and private
+// drafts; room Earlier messages shows only that room's own earlier lines.
 func TestTodayChatSingleToReusesDirectChat(t *testing.T) {
 	srv := newMockChatmailServer()
 	now := time.Now().UTC()
 	srv.dmMessages = []map[string]any{
 		{"role": "assistant", "seat": "assistant", "agent_key": "key-ada", "text": "OLD_25H_DM_LINE", "ts": now.Add(-25 * time.Hour).Format(time.RFC3339)},
+		{"role": "assistant", "seat": "assistant", "agent_key": "key-ada", "text": "MISSING_TS_DM_LINE"},
 		{"role": "assistant", "seat": "assistant", "agent_key": "key-ada", "text": "RECENT_2H_DM_LINE", "ts": now.Add(-2 * time.Hour).Format(time.RFC3339)},
+	}
+	srv.rooms["room-existing"] = &mockRoomState{
+		ID:           "room-existing",
+		Topic:        "Ada and Biba",
+		Human:        "person",
+		Participants: []string{"ada", "biba"},
+		ChatTo:       []string{"ada", "biba"},
+		Status:       "open",
+	}
+	srv.roomOrder = []string{"room-existing"}
+	srv.roomEvents["room-existing"] = []mockRoomEvent{
+		{Speaker: "ada", Kind: "turn", Text: "ROOM_OLD_25H_LINE", TS: now.Add(-25 * time.Hour).Format(time.RFC3339)},
+		{Speaker: "biba", Kind: "turn", Text: "ROOM_RECENT_2H_LINE", TS: now.Add(-2 * time.Hour).Format(time.RFC3339)},
 	}
 	_, ctx := startRoomDOM(t, srv)
 
+	// Default 24h view hides 25h line, keeps 2h and missing-timestamp lines, and offers in-place Earlier messages toggle (not /mb/ or Messages).
 	useChat(t, ctx,
 		seeChat("RECENT_2H_DM_LINE"),
+		seeChat("MISSING_TS_DM_LINE"),
 		chromedp.Poll(`!document.body.innerText.includes('OLD_25H_DM_LINE')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
-		chromedp.Poll(`(()=>{const a=document.querySelector('#today-chat-history a.tc-messages-link');return !!a&&new URL(a.href).pathname==='/mb/'&&a.textContent.includes('Messages')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`(()=>{const b=document.querySelector('#today-chat-history button.tc-messages-link');return !!b&&b.textContent==='Earlier messages'&&!document.querySelector('#today-chat-history a[href="/mb/"]')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		typeChat("Direct ping"),
+		clickStill("#today-chat-history .tc-messages-link"),
+		seeChat("OLD_25H_DM_LINE"),
+		seeChat("RECENT_2H_DM_LINE"),
+		seeChat("MISSING_TS_DM_LINE"),
+		chromedp.Poll(`(()=>{const b=document.querySelector('#today-chat-history button.tc-messages-link');return !!b&&b.textContent==='Back to last 24 hours'&&document.querySelector('#today-chat-input')?.value==='Direct ping'&&location.pathname==='/today/'&&!location.search&&!location.hash})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		// Return to last 24h hides the 25h line again and preserves the private draft.
+		clickStill("#today-chat-history .tc-messages-link"),
+		chromedp.Poll(`!document.body.innerText.includes('OLD_25H_DM_LINE')&&document.querySelector('#today-chat-input')?.value==='Direct ping'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		seeChat("RECENT_2H_DM_LINE"),
+		seeChat("MISSING_TS_DM_LINE"),
+	)
+
+	// Opening Earlier messages then switching to a room hides the direct 25h line,
+	// room Earlier messages shows only that room's earlier lines (never direct chat),
+	// and returning to direct chat keeps direct older view cleared.
+	useChat(t, ctx,
+		clickStill("#today-chat-history .tc-messages-link"),
+		seeChat("OLD_25H_DM_LINE"),
+		clickStill("#today-chat-agent"),
+		clickStill(".tc-room-row"),
+		seeChat("ROOM_RECENT_2H_LINE"),
+		chromedp.Poll(`(()=>{const b=document.querySelector('#today-chat-history button.tc-messages-link');const t=document.body.innerText;return !!b&&b.textContent==='Earlier messages'&&!document.querySelector('#today-chat-history a[href="/mb/"]')&&!t.includes('OLD_25H_DM_LINE')&&!t.includes('ROOM_OLD_25H_LINE')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickStill("#today-chat-history .tc-messages-link"),
+		seeChat("ROOM_OLD_25H_LINE"),
+		chromedp.Poll(`!document.body.innerText.includes('OLD_25H_DM_LINE')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickStill("#today-chat-history .tc-messages-link"),
+		chromedp.Poll(`!document.body.innerText.includes('ROOM_OLD_25H_LINE')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	useChat(t, ctx,
+		clickStill("#today-chat-agent"),
+		clickStill("#today-chat-people .tc-agent[data-agent='key-ada']"),
+		seeChat("RECENT_2H_DM_LINE"),
+		chromedp.Poll(`!document.body.innerText.includes('OLD_25H_DM_LINE')&&!document.body.innerText.includes('ROOM_OLD_25H_LINE')&&document.querySelector('#today-chat-input')?.value==='Direct ping'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		clickStill("#today-chat-send"),
 		chromedp.Poll(`document.querySelector('#today-chat-input')?.value===''`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		seeChat("Direct ping"),
 	)
 
-	// Opening + To / Cc with still only one To (Ada) and no Cc keeps direct chat and creates no room.
+	// Opening + To / Cc clears older view on compose, and with one To (Ada) and no Cc keeps direct chat and creates no room.
 	useChat(t, ctx,
+		clickStill("#today-chat-history .tc-messages-link"),
+		seeChat("OLD_25H_DM_LINE"),
 		clickStill("#today-chat-cc-toggle"),
 		chromedp.WaitVisible("#today-chat-recipients", chromedp.ByQuery),
+		chromedp.Poll(`!document.body.innerText.includes('OLD_25H_DM_LINE')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		seeChat("1:1 chat with Ada"),
 		typeChat("Still direct"),
 		clickStill("#today-chat-send"),

@@ -144,6 +144,8 @@
   #today-chat-history{display:flex;flex-wrap:wrap;flex:none;align-items:center;justify-content:space-between;gap:6px;padding:6px 16px;font-size:12px;color:var(--muted-foreground);border-bottom:1px solid color-mix(in srgb,var(--border) 50%,transparent)}
   #today-chat-history a{color:var(--primary);text-decoration:none;font-weight:500}
   #today-chat-history a:hover{text-decoration:underline}
+  #today-chat-card #today-chat-history button.tc-messages-link{padding:2px 6px;border-radius:6px;color:var(--primary);font-weight:500}
+  #today-chat-card #today-chat-history button.tc-messages-link:hover{text-decoration:underline}
   .tc-room-notice{flex:none;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--muted);color:var(--foreground);font-size:13px;line-height:1.45}
   .tc-room-note{flex:none;align-self:center;max-width:92%;padding:6px 12px;border-radius:10px;border:1px solid var(--border);background:var(--card);color:var(--muted-foreground);font-size:13px;text-align:center;overflow-wrap:anywhere}
   .tc-speaker{font-size:12px;font-weight:600;color:var(--muted-foreground);margin-bottom:3px}
@@ -1117,19 +1119,48 @@
   }
   window.addEventListener('pagehide', closeRoomSocket);
 
-  function renderHistoryBar(olderCount) {
+  let olderHistoryKey = '';
+  let lastHistoryMode = '';
+  function historyScopeKey() {
+    if (roomMode === 'room' && activeRoom?.id) return roomDraftKey(activeRoom.id);
+    if (isGroupCompose()) return '';
+    return key();
+  }
+  function renderHistoryBar(olderCount, showingOlder = false) {
     if (account) {
       historyBar.hidden = true;
+      delete historyBar.dataset.state;
       return;
     }
     historyBar.hidden = false;
-    const link = el('a', {href: '/mb/', class: 'tc-messages-link'}, olderCount > 0 ? 'Older messages in Messages' : 'Messages');
-    if (roomMode === 'room' || isGroupCompose()) {
-      historyBar.replaceChildren(el('span', {}, 'Local room'), link);
+    const inRoom = roomMode === 'room' && !!activeRoom?.id;
+    const inGroupCompose = isGroupCompose();
+    if (inGroupCompose) {
+      olderHistoryKey = '';
+      lastHistoryMode = roomMode;
+    }
+    const barState = (inGroupCompose ? 'compose' : inRoom ? 'room:' : 'dm:') + (showingOlder ? 'all' : 'day:' + olderCount);
+    if (historyBar.dataset.state === barState) return;
+    historyBar.dataset.state = barState;
+    const toggle = el('button', {
+      type: 'button',
+      class: 'tc-messages-link',
+      'aria-pressed': String(showingOlder)
+    }, showingOlder ? 'Back to last 24 hours' : 'Earlier messages');
+    toggle.onclick = () => {
+      const scope = historyScopeKey();
+      if (!scope) return;
+      olderHistoryKey = showingOlder ? '' : scope;
+      draw();
+    };
+    if (showingOlder) {
+      historyBar.replaceChildren(el('span', {}, 'Showing earlier messages'), toggle);
+    } else if (inRoom || inGroupCompose) {
+      historyBar.replaceChildren(el('span', {}, 'Local room'), toggle);
     } else if (olderCount > 0) {
-      historyBar.replaceChildren(el('span', {}, 'Showing last 24 hours'), link);
+      historyBar.replaceChildren(el('span', {}, 'Showing last 24 hours'), toggle);
     } else {
-      historyBar.replaceChildren(el('span', {}, 'Last 24 hours'), link);
+      historyBar.replaceChildren(el('span', {}, 'Last 24 hours'), toggle);
     }
   }
 
@@ -1328,9 +1359,9 @@
     availability.hidden = true;
     showBadge(null);
     renderRecipientsBar();
-    renderHistoryBar(0);
 
     if (roomMode === 'compose') {
+      renderHistoryBar(0, false);
       const toNames = composeTo.map(teamDisplayName);
       agent.replaceChildren(el('span', {class: 'tc-dot live', title: 'new room', 'aria-label': 'new room'}),
         el('span', {class: 'tc-label'}, el('strong', {id: 'today-chat-title'}, roomTopic(composeTo)), ' ',
@@ -1358,21 +1389,41 @@
       send.disabled = closed;
       input.placeholder = chatTo.length ? 'Message ' + chatTo.map(teamDisplayName).join(', ') : 'Message room';
 
-      const visibleEvents = roomEvents.filter(ev => {
+      const roomKey = roomDraftKey(activeRoom.id);
+      if (olderHistoryKey && olderHistoryKey !== roomKey) olderHistoryKey = '';
+      lastHistoryMode = 'room';
+      const allVisibleEvents = roomEvents.filter(ev => {
         if (!ev) return false;
         if (ev.kind === 'turn' || ev.kind === 'agent-mail') {
           if (isCcOnly(activeRoom, ev.speaker)) return false;
         }
         return true;
       });
-      const hash = JSON.stringify(['room', activeRoom.id, activeRoom.status, chatTo, activeRoom.chat_cc || [], visibleEvents]);
+      const cutoff = Date.now() - DAY_MS;
+      let olderCount = 0;
+      const recentEvents = allVisibleEvents.filter(ev => {
+        const d = postedAt(ev);
+        if (d && d.getTime() < cutoff) {
+          olderCount++;
+          return false;
+        }
+        return true;
+      });
+      const showingOlder = olderHistoryKey === roomKey;
+      const visibleEvents = showingOlder ? allVisibleEvents : recentEvents;
+      renderHistoryBar(olderCount, showingOlder);
+      const hash = JSON.stringify(['room', activeRoom.id, activeRoom.status, chatTo, activeRoom.chat_cc || [], showingOlder, olderCount, visibleEvents]);
       if (rendered === hash) return;
       const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
       rendered = hash;
       list.replaceChildren();
       if (!visibleEvents.length) {
-        list.append(el('div', {class: 'tc-room-notice', id: 'today-chat-fresh-notice', role: 'note'},
-          'New local room. Agents start fresh here and do not know your private 1:1 chats.'));
+        if (olderCount > 0) {
+          list.append(el('div', {class: 'tc-empty'}, 'No messages in the last 24 hours.'));
+        } else {
+          list.append(el('div', {class: 'tc-room-notice', id: 'today-chat-fresh-notice', role: 'note'},
+            'New local room. Agents start fresh here and do not know your private 1:1 chats.'));
+        }
       }
       let lastDay = '';
       const seenTimes = new Map();
@@ -2074,6 +2125,11 @@
     if (roomMode === 'room' || isGroupCompose()) return drawRoom();
     const a = current();
     if (!a) return;
+    if (roomMode !== lastHistoryMode) {
+      if (roomMode === 'compose') olderHistoryKey = '';
+      lastHistoryMode = roomMode;
+    }
+    if (olderHistoryKey && olderHistoryKey !== key()) olderHistoryKey = '';
     ccToggle.hidden = !(canUseLocalRooms() && teamMembers().length >= 2);
     ccToggle.setAttribute('aria-expanded', String(roomMode === 'compose'));
     renderRecipientsBar();
@@ -2111,7 +2167,7 @@
     const allMessages = historyFor(a);
     const cutoff = Date.now() - DAY_MS;
     let olderCount = 0;
-    const messages = allMessages.filter(m => {
+    const recentMessages = allMessages.filter(m => {
       const d = postedAt(m);
       if (d && d.getTime() < cutoff) {
         olderCount++;
@@ -2119,12 +2175,14 @@
       }
       return true;
     });
-    renderHistoryBar(olderCount);
+    const showingOlder = olderHistoryKey === key();
+    const messages = showingOlder ? allMessages : recentMessages;
+    renderHistoryBar(olderCount, showingOlder);
     const {sent, minutes, late, overdue} = awaited(a, allMessages);
     const canWatch = overdue && !terminal.hidden && !terminal.disabled && !!a.session_key;
     const recent = preview && preview.key === (a.session_key || a.window) ? preview.lines : '';
     // The day is part of it: "Today" turns into "Yesterday" at midnight.
-    const hash = JSON.stringify([new Date().toDateString(), view.assistant_turn, a.session_key, recent, olderCount, messages, working(a), !!ended, a.stopped, overdue, late && minutes, canWatch]);
+    const hash = JSON.stringify([new Date().toDateString(), view.assistant_turn, a.session_key, recent, showingOlder, olderCount, messages, working(a), !!ended, a.stopped, overdue, late && minutes, canWatch]);
     if (rendered === hash) return;
     const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
     rendered = hash;

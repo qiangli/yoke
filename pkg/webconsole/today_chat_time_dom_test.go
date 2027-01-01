@@ -140,7 +140,11 @@ func TestChatTimeAndDayLines(t *testing.T) {
 		said("owner", "Late question", "2027-03-10T17:00:00+00:00"),
 	)
 	ctx, _ := chatTimePage(t, f)
-	useChat(t, ctx, waitLines("D:March 1, 2027|M:10:30 AM|M:10:35 AM|D:Yesterday|M:1:30 AM|D:Today|M:12:30 AM|M:-|M:-|M:-|M:-|M:10:30 PM"))
+	useChat(t, ctx,
+		waitLines("D:Today|M:12:30 AM|M:-|M:-|M:-|M:-|M:10:30 PM"),
+		clickStill("#today-chat-history .tc-messages-link"),
+		waitLines("D:March 1, 2027|M:10:30 AM|M:10:35 AM|D:Yesterday|M:1:30 AM|D:Today|M:12:30 AM|M:-|M:-|M:-|M:-|M:10:30 PM"),
+	)
 
 	got := chatEval[[]string](t, ctx, `(()=>{const b=document.querySelector('.tc-time');
 		return [b.getAttribute('aria-label'), b.dataset.full, b.querySelector('time').getAttribute('datetime'), b.type, b.tagName]})()`)
@@ -225,7 +229,6 @@ func TestChatTimeFullOnTapAtPhoneWidth(t *testing.T) {
 		// The longest names a date can have.
 		said("owner", "Last", "2027-09-29T17:59:00Z"))
 	ctx, _ := chatTimePage(t, f, chromedp.EmulateViewport(390, 844, chromedp.EmulateMobile, chromedp.EmulateTouch))
-	useChat(t, ctx, chromedp.Poll(`document.querySelectorAll('.tc-time').length === 4`, nil), waitShown(""))
 	// The page above the chat still fills in at first, and right after a scroll
 	// the browser hits what was there before: tap only what has stood still.
 	tap := func(selector string) chromedp.Action {
@@ -244,6 +247,12 @@ func TestChatTimeFullOnTapAtPhoneWidth(t *testing.T) {
 			}),
 		}
 	}
+	useChat(t, ctx,
+		chromedp.Poll(`document.querySelectorAll('.tc-time').length === 3`, nil),
+		tap("#today-chat-history .tc-messages-link"),
+		chromedp.Poll(`document.querySelectorAll('.tc-time').length === 4`, nil),
+		waitShown(""),
+	)
 	first := `.tc-msg:not(.tc-owner) .tc-time`
 	useChat(t, ctx, tap(first), waitShown("0"), tap(first), waitShown(""),
 		tap(first), waitShown("0"), tap(".tc-owner .tc-time"), waitShown("1"),
