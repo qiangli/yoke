@@ -137,10 +137,17 @@ func turnTimeout(st *State) time.Duration {
 // context.DeadlineExceeded, so the elapsed time is the reliable signal — with a
 // slack margin because the kill races the deadline.
 func isTimeout(err error, elapsed, budget time.Duration) bool {
+	if errors.Is(err, chat.ErrPermissionRequired) {
+		return false
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
-	return budget > 0 && elapsed >= budget-2*time.Second
+	if budget <= 0 {
+		return false
+	}
+	slack := min(2*time.Second, budget/10)
+	return elapsed >= budget-slack
 }
 
 // invokeAgent runs one agent turn and classifies the outcome. The classification

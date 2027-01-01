@@ -284,6 +284,13 @@ func chatPermissionNote(names []string) string {
 	return strings.Join(names, ", ") + " did not answer (needs your permission first)"
 }
 
+// chatTimeoutNote is the room note recorded when a group participant runs out
+// of its per-turn time limit (A-260).
+func chatTimeoutNote(names []string) string {
+	sort.Strings(names)
+	return strings.Join(names, ", ") + " did not answer (took too long)"
+}
+
 // chatCcRefusal is the refusal returned when a Cc reader tries to answer in a
 // chat room (A-236, A-242): Cc agents are not asked and their answers are not
 // taken.

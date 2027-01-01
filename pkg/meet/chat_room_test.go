@@ -867,6 +867,105 @@ func (r stoppedSeatRunner) Run(_ context.Context, agent string, _ []string, _ st
 	return "still answering", 0, nil
 }
 
+type timeoutTestRunner struct {
+	modes map[string]string
+}
+
+func (r timeoutTestRunner) Run(ctx context.Context, agent string, _ []string, _ string) (string, int, error) {
+	switch r.modes[runnerAgent(agent)] {
+	case "timeout":
+		<-ctx.Done()
+		return "", 124, ctx.Err()
+	case "fail":
+		return "", 1, errors.New("meet_test: cli failure detail")
+	case "perm":
+		return "", 1, chat.ErrPermissionRequired
+	default:
+		return "other reply [" + runnerAgent(agent) + "]", 0, nil
+	}
+}
+
+// A-260: Each group answer defaults to a 20m time limit. When it runs out, the
+// room records "NAME did not answer (took too long)" without a duplicate generic
+// stop note, keeps other replies visible, and stays distinct from ordinary stops
+// and permission stops.
+func TestGroupTurnTimeoutNote(t *testing.T) {
+	chatRoomEnv(t)
+	seatEverything(t)
+
+	srv := serveTest(t)
+	st := createChatRoomForTest(t, srv, "Timeout check", []string{fixtureToA, fixtureToB}, []string{fixtureCc})
+	if st.TurnTimeout != "20m" || turnTimeout(&st) != 20*time.Minute {
+		t.Fatalf("default turn timeout = %q (%v), want 20m", st.TurnTimeout, turnTimeout(&st))
+	}
+	st.TurnTimeout = "400ms"
+	if err := st.save(); err != nil {
+		t.Fatal(err)
+	}
+
+	old := apiRunner
+	t.Cleanup(func() { apiRunner = old })
+
+	// 1. Timeout on fixtureToA while fixtureToB answers cleanly (Cc stays silent).
+	apiRunner = func() chat.Runner {
+		return timeoutTestRunner{modes: map[string]string{"codex": "timeout", "claude": "ok"}}
+	}
+	resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "First question"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("post timeout round: %d (%s)", resp.StatusCode, raw)
+	}
+	awaitAnswers(t, &st)
+
+	if turns := turnsBy(t, st.ID, fixtureToB); len(turns) != 1 || turns[0].Status != statusOK || !strings.Contains(turns[0].Text, "other reply [claude]") {
+		t.Fatalf("%s turns = %+v, want one ok reply", fixtureToB, turns)
+	}
+	if turns := turnsBy(t, st.ID, fixtureToA); len(turns) != 1 || turns[0].Status != statusTimeout || turns[0].Text != "" {
+		t.Fatalf("%s turns = %+v, want one empty statusTimeout turn", fixtureToA, turns)
+	}
+	if n := len(turnsBy(t, st.ID, fixtureCc)); n != 0 {
+		t.Fatalf("Cc %s took %d turns, want 0", fixtureCc, n)
+	}
+	var notes []Event
+	for _, e := range mustTranscript(t, st.ID) {
+		if e.Kind == "note" {
+			notes = append(notes, e)
+		}
+	}
+	wantTimeout := fixtureToA + " did not answer (took too long)"
+	if len(notes) != 1 || notes[0].Text != wantTimeout {
+		t.Fatalf("timeout notes = %+v, want single note %q", notes, wantTimeout)
+	}
+
+	// 2. Under the same short TurnTimeout, an ordinary CLI failure stays a generic
+	// stop note (not timeout) and a permission stop keeps its own note.
+	apiRunner = func() chat.Runner {
+		return timeoutTestRunner{modes: map[string]string{"codex": "fail", "claude": "perm"}}
+	}
+	resp, raw = doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "Second question"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("post stop/perm round: %d (%s)", resp.StatusCode, raw)
+	}
+	awaitAnswers(t, &st)
+
+	if turns := turnsBy(t, st.ID, fixtureToA); len(turns) != 2 || turns[1].Status != statusError {
+		t.Fatalf("%s second turn = %+v, want statusError (distinct from timeout)", fixtureToA, turns)
+	}
+	var allNotes []string
+	for _, e := range mustTranscript(t, st.ID) {
+		if strings.Contains(e.Text, "cli failure detail") {
+			t.Errorf("private CLI failure leaked into transcript: %+v", e)
+		}
+		if e.Kind == "note" {
+			allNotes = append(allNotes, e.Text)
+		}
+	}
+	wantStop := fixtureToA + " did not answer this message: its turn stopped."
+	wantPerm := fixtureToB + " did not answer (needs your permission first)"
+	if len(allNotes) != 3 || allNotes[0] != wantTimeout || allNotes[1] != wantPerm || allNotes[2] != wantStop {
+		t.Fatalf("notes = %q, want [%q, %q, %q]", allNotes, wantTimeout, wantPerm, wantStop)
+	}
+}
+
 // TEMP-LIMIT A-257: team members using opencode remain available for 1:1
 // direct chat (and keep the single-To direct-only redirect) while being excluded
 // from new group To and Cc in both HTTP and CLI creation paths, matched by

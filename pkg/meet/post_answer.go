@@ -83,6 +83,7 @@ func answerPost(st *State, ev Event) func() {
 		var mu sync.Mutex
 		var failed []string
 		var permFailed []string
+		var timedOut []string
 		var replies sync.WaitGroup
 		for _, name := range targets {
 			if _, ok := resolveParticipantSeat(current, name); !ok {
@@ -100,13 +101,19 @@ func answerPost(st *State, ev Event) func() {
 				})
 				// A-256: an addressee that stopped at a trust/permission prompt
 				// gets its own clean room note without duplicating A-243's note.
+				// A-260: an addressee whose turn timed out gets its own clean
+				// timeout note without duplicating A-243's generic stop note.
 				// A-243: any other stopped addressee is named in ONE room note
 				// after the others finish, without the failure's private details.
 				if isChat && errors.Is(aerr, chat.ErrPermissionRequired) {
 					mu.Lock()
 					permFailed = append(permFailed, name)
 					mu.Unlock()
-				} else if isChat && (aerr != nil || answer.Status == statusError || answer.Status == statusTimeout) {
+				} else if isChat && (answer.Status == statusTimeout || errors.Is(aerr, context.DeadlineExceeded)) {
+					mu.Lock()
+					timedOut = append(timedOut, name)
+					mu.Unlock()
+				} else if isChat && (aerr != nil || answer.Status == statusError) {
 					mu.Lock()
 					failed = append(failed, name)
 					mu.Unlock()
@@ -117,10 +124,14 @@ func answerPost(st *State, ev Event) func() {
 		if isChat {
 			mu.Lock()
 			permNames := append([]string(nil), permFailed...)
+			timeoutNames := append([]string(nil), timedOut...)
 			names := append([]string(nil), failed...)
 			mu.Unlock()
 			if len(permNames) > 0 {
 				_, _ = record(current, "note", otelServiceName, "", chatPermissionNote(permNames))
+			}
+			if len(timeoutNames) > 0 {
+				_, _ = record(current, "note", otelServiceName, "", chatTimeoutNote(timeoutNames))
 			}
 			if len(names) > 0 {
 				_, _ = record(current, "note", otelServiceName, "", chatFailedNote(names))
