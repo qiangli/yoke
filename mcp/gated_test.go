@@ -7,22 +7,28 @@ import (
 	"testing"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/qiangli/yoke/pkg/ask"
+)
+
+// The approval store reaches this package through pkg/kb, so gated_ask_test.go
+// (package mcp_test) supplies these two; importing it here would be a cycle.
+var (
+	AskDirEnv             string
+	PendingApprovalsCount func() (int, error)
 )
 
 func isolateAsk(t *testing.T) {
 	t.Helper()
-	t.Setenv(ask.DirEnv, t.TempDir())
+	t.Setenv(AskDirEnv, t.TempDir())
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
 }
 
 func pendingApprovalCount(t *testing.T) int {
 	t.Helper()
-	pending, err := ask.PendingApprovals()
+	pending, err := PendingApprovalsCount()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return len(pending)
+	return pending
 }
 
 // A gated run_tool call answers the pull-route handoff, never executes,
