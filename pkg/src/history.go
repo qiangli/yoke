@@ -626,6 +626,9 @@ func restoreUnlocked(home, app, rev, principal string, opts RestoreOptions) (Act
 	if err := checkReadable(dir, targetSHA, st.DataSchema); err != nil {
 		return out, err
 	}
+	if err := checkForwardOnly(home, app, dir, principal, st.ActiveRevision, targetSHA); err != nil {
+		return out, err
+	}
 	if err := requireCheckpoint(home, app, principal, targetSHA, st.LastKnownGood); err != nil {
 		return out, err
 	}

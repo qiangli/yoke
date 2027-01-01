@@ -1,0 +1,162 @@
+// Copyright (c) 2027 qiangli
+// See LICENSE for licensing information
+
+package webconsole
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
+	shape "github.com/qiangli/yoke/pkg/shape/state"
+	shapeverify "github.com/qiangli/yoke/pkg/shape/verify"
+	"github.com/qiangli/yoke/pkg/src"
+	"github.com/qiangli/yoke/pkg/websession"
+)
+
+func TestShapeHistoryUndoAcrossDatabaseChangeRefused(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	work := filepath.Join(t.TempDir(), "work")
+	if err := copyTree(filepath.Join(notesFixture, "app"), work); err != nil {
+		t.Fatal(err)
+	}
+	r, err := gogit.PlainInit(work, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := r.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := func(msg string) string {
+		t.Helper()
+		if err := wt.AddWithOptions(&gogit.AddOptions{All: true}); err != nil {
+			t.Fatal(err)
+		}
+		h, err := wt.Commit(msg, &gogit.CommitOptions{Author: &object.Signature{
+			Name: "history-fixture", Email: "history@example.test", When: time.Now(),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.String()
+	}
+	write := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(work, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	base := commit("notes: base")
+	write("supabase/migrations/20270101_notes.sql", "create table notes (id int);\n")
+	vMig := commit("notes: add notes table")
+	write("public/index.html", "<!doctype html><h1>v2</h1>\n")
+	vUI := commit("notes: update title")
+
+	source := filepath.Join(home, "src", "local", "notes")
+	if _, err := gogit.PlainClone(source, false, &gogit.CloneOptions{URL: work}); err != nil {
+		t.Fatal(err)
+	}
+	sr, err := gogit.PlainOpen(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sr.Storer.SetReference(plumbing.NewHashReference("refs/heads/pristine", plumbing.NewHash(base))); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := productionShapeOptions()
+	opts.Home, opts.WorkRoot, opts.Runner = home, filepath.Join(t.TempDir(), "shape-work"), shapedFixtureRunner(t)
+	opts.Verifier = productionVerifier{home: home, runner: shapeverify.TrustedRunner{Bin: shapedFixtureRunner(t)[0], Effects: []string{"read"}}}
+	opts.Activator.(*productionActivator).home = home
+	panel := Panel{Name: "notes", Label: "Notes", Path: "/notes/", ShapedSource: source, Auth: AuthSystem, Source: "registered", Available: true}
+	pairPath := filepath.Join(home, "pairing.json")
+	sessions := websession.NewStore(time.Hour, []byte("test-key-test-key-test-key-32byt"))
+	h := newTestHandler(t, Options{
+		RequireLogin: true, Sessions: sessions,
+		Pairing: true, PairStorePath: pairPath, Panels: []Panel{panel}, Shape: opts,
+	})
+	alice := pairedPrincipal(t, h, newPairStore(pairPath), "alice")
+	const peer = "192.0.2.20:5555"
+
+	setupGate := shape.GateFunc(func(candidate, _, _ string) (shape.EvidenceRef, error) {
+		return shape.EvidenceRef{Verdict: "pass", EvidenceID: "ev-" + candidate[:8]}, nil
+	})
+	activate := func(rev, req string) {
+		t.Helper()
+		if _, err := src.Activate(home, "notes", rev, "device:alice", src.ActivateOptions{Gate: setupGate, Request: req}); err != nil {
+			t.Fatalf("activate %s: %v", req, err)
+		}
+	}
+	activate(vMig, "Add notes migration")
+
+	post := func(path, body string, wantCode int) string {
+		t.Helper()
+		hdr := alice.Clone()
+		if body != "" {
+			hdr.Set("Content-Type", "application/json")
+		}
+		w := send(h, http.MethodPost, path, peer, hdr, body)
+		if w.Code != wantCode {
+			t.Fatalf("POST %s = %d (want %d): %s", path, w.Code, wantCode, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	readState := func() shape.State {
+		t.Helper()
+		st, err := shape.OpenAt(home, "notes", "device:alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := st.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	hBefore, err := src.History(home, "notes", "device:alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Console undo across vMig must return 409, name the change & forward repair, and change nothing.
+	body := post("/api/shape/notes/history/undo", "", http.StatusConflict)
+	if !strings.Contains(body, "Add notes migration") || !strings.Contains(body, "supabase/migrations/20270101_notes.sql") || !strings.Contains(body, "forward") {
+		t.Fatalf("console undo refusal = %q", body)
+	}
+	if st := readState(); st.ActiveRevision != vMig || st.LastKnownGood != base {
+		t.Fatalf("state changed on console undo refusal: %+v", st)
+	}
+	if hAfter, err := src.History(home, "notes", "device:alice"); err != nil || hAfter.Tip != hBefore.Tip {
+		t.Fatalf("history tip changed on console undo refusal: before=%s after=%s err=%v", hBefore.Tip, hAfter.Tip, err)
+	}
+
+	// Console restore to base across vMig must return 409 and change nothing.
+	body = post("/api/shape/notes/history/restore", `{"rev":`+jsonQuote(base)+`}`, http.StatusConflict)
+	if !strings.Contains(body, "Add notes migration") {
+		t.Fatalf("console restore refusal = %q", body)
+	}
+	if st := readState(); st.ActiveRevision != vMig {
+		t.Fatalf("state changed on console restore refusal: %+v", st)
+	}
+
+	// Activate vUI (no migration change) on top of vMig, then undo in console works.
+	activate(vUI, "Update title")
+	post("/api/shape/notes/history/undo", "", http.StatusOK)
+	if st := readState(); st.ActiveRevision != vMig {
+		t.Fatalf("after non-DB console undo: active=%s, want %s", st.ActiveRevision, vMig)
+	}
+}

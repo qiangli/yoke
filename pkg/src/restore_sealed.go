@@ -197,6 +197,9 @@ func restoreSealedUnlocked(ctx context.Context, home, app, rev, principal string
 	if err := checkReadable(dir, targetSHA, st.DataSchema); err != nil {
 		return out, err
 	}
+	if err := checkForwardOnly(home, app, dir, principal, st.ActiveRevision, targetSHA); err != nil {
+		return out, err
+	}
 	if err := requireCheckpoint(home, app, principal, targetSHA, st.LastKnownGood); err != nil {
 		return out, err
 	}

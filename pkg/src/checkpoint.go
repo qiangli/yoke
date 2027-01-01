@@ -90,6 +90,9 @@ func CheckProgramRestore(home, app, principal, revision string) error {
 	if err != nil {
 		return err
 	}
+	if err := checkForwardOnly(home, app, dir, principal, st.ActiveRevision, revision); err != nil {
+		return err
+	}
 	return checkReadable(dir, revision, st.DataSchema)
 }
 
