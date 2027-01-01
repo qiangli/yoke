@@ -60,3 +60,13 @@ func (s *Session) verifyResume(ctx context.Context, tracked, want string) error 
 		}
 	}
 }
+
+// StewardResumeSupported is checked before starting a supervisor. ACP uses
+// its own launcher, which does not yet expose a native resume operation.
+func StewardResumeSupported(name, tool string) bool {
+	cat := newCatalog()
+	if a, ok := cat.Agent(name); ok && a.Tool != "" && a.Tool != tool {
+		return false
+	}
+	return (tool == "codex" || tool == "claude") && !acpEnabledForAgent(cat, name)
+}

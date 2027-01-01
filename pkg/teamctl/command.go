@@ -204,10 +204,16 @@ not answer by --time is killed. No agent can start until: bashy team start`,
 
 func startCmd() *cobra.Command {
 	var o order
+	var fromNote bool
 	cmd := &cobra.Command{Use: "start", Short: "Let agents start again and bring back those that were stopped or cut off", Args: cobra.NoArgs, SilenceUsage: true}
 	o.flags(cmd)
+	cmd.Flags().BoolVar(&fromNote, "steward-from-note", false, "start the steward from its note in a new conversation")
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
-		if err := o.allow(cmd, "start", "Start the agents of this computer again?"); err != nil {
+		question := "Start the agents of this computer again?"
+		if fromNote {
+			question += " Start the steward in a new conversation from its note."
+		}
+		if err := o.allow(cmd, "start", question); err != nil {
 			return err
 		}
 		return start(cmd)
@@ -269,7 +275,11 @@ func restore(cmd *cobra.Command) error {
 	}
 	var failed error
 	for _, a := range agents {
-		how, err := bringBack(a)
+		launch := a
+		if f := cmd.Flags().Lookup("steward-from-note"); f != nil && f.Value.String() == "true" && a.Kind == "steward" {
+			launch.Conversation = ""
+		}
+		how, err := bringBack(launch)
 		var left leftToOwner
 		if errors.As(err, &left) {
 			a.Why = string(left)

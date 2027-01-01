@@ -92,6 +92,11 @@ func TestStewardResumeProof(t *testing.T) {
 			b, _ := os.ReadFile(trace)
 			text := string(b)
 			t.Logf("result %v, PTY %q", err, text)
+			if name != "matching" {
+				if entries, e := teamrun.Tracked(); e != nil || len(entries) != 0 {
+					t.Fatalf("refused restore became a crash candidate: %v %v", entries, e)
+				}
+			}
 			if !strings.Contains(text, "resume "+savedThread) || !strings.Contains(text, "bashy team status") || strings.Contains(text, "/resume") {
 				t.Fatal("missing native launch or probe")
 			}

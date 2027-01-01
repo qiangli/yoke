@@ -313,3 +313,25 @@ func TestStewardResumeAtLaunch(t *testing.T) {
 		t.Fatal(how, err)
 	}
 }
+
+func TestStewardFromNote(t *testing.T) {
+	private(t)
+	old, oldCard := self, newCard
+	t.Cleanup(func() { self = old; newCard = oldCard })
+	newCard = func(teamrun.Agent, string) (room.Card, error) { return room.Card{ID: "fixture"}, nil }
+	var args string
+	self = func(_ string, a ...string) (string, error) { args = strings.Join(a, " "); return "", nil }
+	a := teamrun.Agent{Kind: "steward", Name: "fixture", Tool: "other", Conversation: "missing"}
+	how, err := bringBack(a)
+	if err != nil || !strings.Contains(how, "started new, from its note: other cannot load") || strings.Contains(args, "resume") {
+		t.Fatal(how, err, args)
+	}
+	self = func(_ string, a ...string) (string, error) { return "", errors.New("gone") }
+	a.Tool = "codex"
+	if _, err := bringBack(a); err == nil || !strings.Contains(err.Error(), "bashy team start --steward-from-note") {
+		t.Fatal(err)
+	}
+	if startCmd().Flags().Lookup("steward-from-note") == nil {
+		t.Fatal("missing recovery flag")
+	}
+}
