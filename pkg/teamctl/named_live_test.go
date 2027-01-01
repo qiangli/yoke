@@ -138,6 +138,14 @@ func TestNamedLiveChat(t *testing.T) {
 }
 func livePauseTrial(t *testing.T, mode string) {
 	namedFixture(t)
+	// Darwin's temporary directory plus the subtest name can already
+	// exceed the 103-byte socket path limit before chat adds its suffix.
+	home, err := os.MkdirTemp("/tmp", "teamctl-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	t.Setenv("BASHY_HOME", home)
 	t.Setenv("BASHY_ACP", "0")
 	t.Setenv("BASHY_FORCE_AGENT_SHELL", "0")
 	t.Setenv("YOKE_NAMED_HELPER", "chat")
