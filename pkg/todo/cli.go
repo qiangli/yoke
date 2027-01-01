@@ -466,7 +466,8 @@ func newAddCmd(sf storeFunc) *cobra.Command {
 			if err := ValidateCadence(recurring); err != nil {
 				return err
 			}
-			if _, err := canonicalAssignee(assignee); err != nil {
+			canonical, err := canonicalAssignee(assignee)
+			if err != nil {
 				return err
 			}
 			if !cmd.Flags().Changed("sprint") && !noSprint && strings.HasPrefix(storeScope, "repo ") && DefaultSprint != nil {
@@ -500,6 +501,11 @@ func newAddCmd(sf storeFunc) *cobra.Command {
 				// A person may link a backlog item too. Only an agent's finding enters triage.
 				if _, kind, _ := bus.ResolveSendTarget(reporter); kind == bus.TargetAgent || kind == bus.TargetInstance {
 					depth = p.Depth + 1
+				}
+			}
+			if selected != 0 && canonical != "" && CheckSprintAssignment != nil {
+				if err := CheckSprintAssignment(selected, "", canonical); err != nil {
+					return err
 				}
 			}
 			it, err := addPrepared(st, strings.Join(args, " "), note, priority, due, recurring, assignee, func(it *issue.Issue) {
@@ -1199,6 +1205,11 @@ func newEditCmd(sf storeFunc) *cobra.Command {
 				(previous.Sprint != it.Sprint || previous.SprintID != it.SprintID)
 			if movingOffSprint && StorySprintMovePreflight != nil {
 				if err := StorySprintMovePreflight(st, &previous, it); err != nil {
+					return err
+				}
+			}
+			if it.Sprint != 0 && it.Assignee != "" && (ownerChanged || previous.Sprint != it.Sprint || previous.SprintID != it.SprintID) && CheckSprintAssignment != nil {
+				if err := CheckSprintAssignment(it.Sprint, it.ID, it.Assignee); err != nil {
 					return err
 				}
 			}

@@ -358,6 +358,27 @@ func TestAssignCommandSeedsLinksAndInjectsIdentity(t *testing.T) {
 		t.Fatalf("refusal seeded or launched work: %+v, %v, launches=%d", pending, err, launched)
 	}
 	seedAssignmentReady(t, root)
+	t.Run("protected role cannot be picked or forced", func(t *testing.T) {
+		deliveryGuardRoles(t, "agent-a")
+		for _, manual := range []string{"", "agent-a", "tool-a:model-a"} {
+			cmd := newSprintAssignCmd()
+			args := []string{"1", story.ID, "--repo", root}
+			if manual != "" {
+				args = append(args, "--agent", manual)
+			}
+			cmd.SetArgs(args)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			err := cmd.Execute()
+			if err == nil || manual != "" && !strings.Contains(err.Error(), "coordinates") || manual == "" && !strings.Contains(err.Error(), "capacity wait") {
+				t.Fatalf("manual=%q: %v %s", manual, err, out.String())
+			}
+			if pending, err := todopkg.RepoStore(root).Resolve(story.ID); err != nil || pending.Weave != 0 || pending.Assignee != "" || launched != 0 {
+				t.Fatalf("protected assignment had side effects: %+v %v launches=%d", pending, err, launched)
+			}
+		}
+	})
 	for _, dry := range []bool{true, false} {
 		cmd := NewSprintCmd()
 		WithSprintAssignGuard(cmd, func(run int64, born time.Time, registered, selected string) error {

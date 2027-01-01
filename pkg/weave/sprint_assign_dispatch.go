@@ -26,6 +26,9 @@ func scoredWorkers(ctx context.Context, task ladder.StoryTask, repo string, pool
 	var agents []dispatch.Agent
 	var cause string
 	for _, e := range pool {
+		if role, _ := deliverySeat(e.Agent); role != "" {
+			continue
+		}
 		if !e.Free || e.Band < task.Band {
 			continue
 		}

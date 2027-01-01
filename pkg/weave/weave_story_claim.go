@@ -221,6 +221,9 @@ func runSprintStoryClaim(cmd *cobra.Command, id int64, ref, as, repo string, for
 		if todopkg.Unprepared(it) {
 			recordUnpreparedOverride(s, who, "sprint claim", "story "+shortSprintStoryID(it.ID), override)
 		}
+		if personalDispatchFor(cmd).matches(id, it.ID, who) {
+			return claimAuthorizedStory(s, id, todopkg.RepoStore(root), it, who, force)
+		}
 		return claimSprintStory(s, id, root, it, who, force)
 	})
 }
@@ -232,6 +235,13 @@ func claimSprintStory(s *weaveStory, id int64, root string, it *issue.Issue, who
 }
 
 func claimSprintStoryInStore(s *weaveStory, id int64, store *issue.Store, it *issue.Issue, who string, force bool) (string, error) {
+	if err := checkDeliveryMandate(id, it.ID, who, "claim"); err != nil {
+		return "", err
+	}
+	return claimAuthorizedStory(s, id, store, it, who, force)
+}
+
+func claimAuthorizedStory(s *weaveStory, id int64, store *issue.Store, it *issue.Issue, who string, force bool) (string, error) {
 	if err := checkContractStory(s, it, who, true); err != nil {
 		return "", err
 	}

@@ -243,21 +243,26 @@ func TestSeatManualAssignL5FallsBackToL1(t *testing.T) {
 	}
 }
 
-func TestSeatReviewL5FallsBackToL4(t *testing.T) {
-	pool := []ladder.Entrant{{Agent: "agent-a", Band: 5, Free: false}, {Agent: "agent-b", Band: 4, Free: true}}
+func TestSeatReviewL5WaitsForAnIndependentPeer(t *testing.T) {
+	pool := []ladder.Entrant{
+		{Agent: "busy", Vendor: "tool-b", Band: 5, Free: false},
+		{Agent: "lower", Vendor: "tool-b", Band: 4, Free: true},
+		{Agent: "same-vendor", Vendor: "tool-a", Band: 5, Free: true},
+		{Agent: "assistant", Vendor: "tool-c", Band: 5, Free: true},
+		{Agent: "steward", Vendor: "tool-c", Band: 5, Free: true},
+	}
 	cmd := &cobra.Command{}
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	var fallback sprintAssignEvent
-	if err := sprintReviewDispatch(cmd, "story-a", ladder.DutyStanding{}, 5, "", pool, false, func(kind string, e sprintAssignEvent) error {
-		if kind == "fallback" {
-			fallback = e
-		}
+	record := func(kind string, e sprintAssignEvent) error {
+		t.Fatalf("recorded %s with no eligible reviewer: %+v", kind, e)
 		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
-	if fallback.Seat != "review" || fallback.WantedBand != 5 || fallback.Band != 4 || fallback.ChosenAgent != "agent-b" {
-		t.Fatalf("fallback=%+v output=%s", fallback, out.String())
+	for _, dry := range []bool{true, false} {
+		out.Reset()
+		err := sprintReviewDispatch(cmd, "story-a", ladder.DutyStanding{}, 5, "tool-a", pool, dry, record)
+		if err != nil || !strings.Contains(out.String(), "capacity wait") {
+			t.Fatalf("dry=%v: %s (%v)", dry, out.String(), err)
+		}
 	}
 }

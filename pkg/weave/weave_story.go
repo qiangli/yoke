@@ -1463,6 +1463,11 @@ you still gate, converge and report.`,
 						return sprintLeaseHeldError(id, before)
 					}
 				}
+				if before.Lease == nil || before.Lease.Holder != who {
+					if err := checkDeliveryMandate(id, "", who, "manage"); err != nil {
+						return err
+					}
+				}
 				if err := checkSprintManagerBand(cmd, id, who); err != nil {
 					return err
 				}

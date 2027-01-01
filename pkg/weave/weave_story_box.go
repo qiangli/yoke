@@ -242,6 +242,11 @@ func newSprintStartCmd() *cobra.Command {
 				if prev, blocks := weaveStoryLeaseHeld(before); blocks && prev != who {
 					return fmt.Errorf("sprint #%d is held by %s — `sprint take %d` to assume delivery first", id, prev, id)
 				}
+				if before.Lease == nil || before.Lease.Holder != who {
+					if err := checkDeliveryMandate(id, "", who, "manage"); err != nil {
+						return err
+					}
+				}
 				if err := checkSprintManagerBand(cmd, id, who); err != nil {
 					return err
 				}

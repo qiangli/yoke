@@ -25,6 +25,9 @@ import (
 // board, through the seam below, for the uuid and title of card N.
 
 func init() {
+	todopkg.CheckSprintAssignment = func(sprint int64, story, target string) error {
+		return checkDeliveryMandate(sprint, story, target, "assign")
+	}
 	todopkg.DefaultSprint = defaultSprintNumber
 	todopkg.PrepareSprint = prepareTodoSprint
 	todopkg.SprintHandles = sprintHandlesForTodo

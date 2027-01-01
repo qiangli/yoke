@@ -475,6 +475,11 @@ func newSprintReviewResultCmd() *cobra.Command {
 				}
 				actor = who
 			}
+			reviewActorName, err := checkPersonalReview(s, storyID, actor, worker)
+			if err != nil {
+				return err
+			}
+			actor = reviewActorName
 			vendor := ""
 			if a, tool, _, err := fleetCatalog().Binding(actor); err == nil {
 				actor, vendor = a.Name, tool.Name

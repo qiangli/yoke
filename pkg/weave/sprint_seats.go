@@ -252,6 +252,9 @@ func seatRecord(events []ladder.Event, agent string) (successes, failures int) {
 func seatPanel(pool []ladder.Entrant, wanted int, authorVendor string) []ladder.Entrant {
 	eligible := make([]ladder.Entrant, 0, len(pool))
 	for _, e := range pool {
+		if role, _ := deliverySeat(e.Agent); role != "" {
+			continue
+		}
 		if e.Free && e.Band >= 1 {
 			eligible = append(eligible, e)
 		}

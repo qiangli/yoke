@@ -162,10 +162,13 @@ func weaveClaimWorkerStories(cmd *cobra.Command, queueDir string, it *weaveItem)
 	if err != nil {
 		return err
 	}
+	actor := weaveWorkerActor(it)
 	if len(stories) == 0 {
+		if it.LaunchSpec != nil && it.LaunchSpec.Agent != "" {
+			return checkDeliveryMandate(0, "", actor, "dispatch")
+		}
 		return nil
 	}
-	actor := weaveWorkerActor(it)
 	if err := validateSprintClaimant(actor); err != nil {
 		return err
 	}
@@ -184,6 +187,18 @@ func weaveClaimWorkerStories(cmd *cobra.Command, queueDir string, it *weaveItem)
 		}
 	}
 	quiet := &cobra.Command{}
+	if role, holder := deliverySeat(actor); role != "" {
+		if len(stories) != 1 {
+			return fmt.Errorf("the %s needs one explicit personal request per story; delegate these stories", role)
+		}
+		st := stories[0]
+		if !personalDispatchFor(cmd).matches(st.Sprint, st.ID, actor) {
+			if err := checkDeliveryMandate(st.Sprint, st.ID, actor, "dispatch"); err != nil {
+				return err
+			}
+		}
+		personalDispatch{st.Sprint, st.ID, actor, role, holder}.attach(quiet)
+	}
 	quiet.SetOut(io.Discard)
 	quiet.SetErr(cmd.ErrOrStderr())
 	for i := range stories {

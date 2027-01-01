@@ -301,6 +301,12 @@ func wakeSprintReviewer(cmd *cobra.Command, id int64, from, to, body string) {
 	if to == "" {
 		return
 	}
+	// A standing reviewer saved before a role change must not turn a
+	// submission or stall into an automatic request to a host coordinator.
+	if role, _ := deliverySeat(sprintReviewerHolder(to)); role != "" {
+		fmt.Fprintf(cmd.ErrOrStderr(), "sprint #%d: the %s was not notified. Choose an independent reviewer with bashy sprint review %d or escalate.\n", id, role, id)
+		return
+	}
 	if err := bus.SendReview(from, to, sprintTopic(id), body); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "sprint #%d: reviewer %s NOT notified (%v); retry with bashy mb send %s\n", id, to, err, to)
 	}

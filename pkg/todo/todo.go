@@ -580,6 +580,10 @@ var StorySprintMoved func(st *issue.Store, previous, current *issue.Issue) error
 // board lock.
 var SprintPreflight func() error
 
+// CheckSprintAssignment checks the intended assignee before saving a new
+// assignment, including when a preassigned todo moves onto a sprint.
+var CheckSprintAssignment func(sprint int64, story, target string) error
+
 // DefaultSprint answers which existing sprint a repository `todo add` joins
 // when neither --sprint nor --no-sprint is given. It must fail rather than
 // create a card when none exists. Plain todo consumers leave it nil and keep

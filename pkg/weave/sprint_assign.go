@@ -104,7 +104,7 @@ func sprintAssignDispatch(cmd *cobra.Command, task ladder.StoryTask, pool []ladd
 		}
 		remaining := make([]ladder.Entrant, 0, len(pool))
 		for _, e := range pool {
-			if e.Agent != pick.Agent {
+			if role, _ := deliverySeat(e.Agent); role == "" && e.Agent != pick.Agent {
 				remaining = append(remaining, e)
 			}
 		}
@@ -156,22 +156,21 @@ func sprintAssignDispatch(cmd *cobra.Command, task ladder.StoryTask, pool []ladd
 
 func sprintReviewDispatch(cmd *cobra.Command, story string, author ladder.DutyStanding, band int, vendor string, pool []ladder.Entrant, dry bool, record func(string, sprintAssignEvent) error, preflight ...func(string) error) error {
 	_ = author
-	lower := make([]ladder.Entrant, 0, len(pool))
+	// An unavailable reviewer means waiting or escalating. Capacity
+	// pressure cannot waive the author's band or the vendor boundary.
+	eligible := make([]ladder.Entrant, 0, len(pool))
 	for _, e := range pool {
-		if e.Band <= band {
-			lower = append(lower, e)
+		if e.Band >= band && vendor != "" && e.Vendor != "" && !strings.EqualFold(e.Vendor, vendor) {
+			eligible = append(eligible, e)
 		}
 	}
-	choices := seatPanel(lower, 1, vendor)
-	if len(choices) == 0 {
-		choices = seatPanel(pool, 1, vendor)
-	}
+	choices := seatPanel(eligible, 1, vendor)
 	pick := ladder.Pick{Reason: "wait"}
 	if len(choices) > 0 {
 		pick = ladder.Pick{Agent: choices[0].Agent, Reason: fmt.Sprintf("cascade:L%d", choices[0].Band)}
 	}
 	if pick.Agent == "" {
-		fmt.Fprintln(cmd.OutOrStdout(), "capacity wait: no agent available")
+		fmt.Fprintf(cmd.OutOrStdout(), "capacity wait: no agent available for independent review at band %d or above; arrange a different vendor or escalate\n", band)
 		return nil
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "reviewer=%s reason=%s\n", pick.Agent, pick.Reason)
@@ -181,14 +180,6 @@ func sprintReviewDispatch(cmd *cobra.Command, story string, author ladder.DutySt
 	if len(preflight) > 0 && preflight[0] != nil {
 		if err := preflight[0](pick.Agent); err != nil {
 			return err
-		}
-	}
-	for _, e := range pool {
-		if e.Agent == pick.Agent && e.Band < band {
-			if err := record("fallback", sprintAssignEvent{Story: story, Agent: pick.Agent, ChosenAgent: pick.Agent, Seat: "review", WantedBand: band, Band: e.Band}); err != nil {
-				return err
-			}
-			break
 		}
 	}
 	return record("review-assign", sprintAssignEvent{Story: story, Agent: pick.Agent, Expected: pick.Expected, Reason: pick.Reason})
@@ -572,7 +563,19 @@ func sprintAssignCommand(review bool) *cobra.Command {
 		if review {
 			authorKey := strings.TrimSpace(author)
 			vendor := strings.SplitN(authorKey, ":", 2)[0]
-			if a, tool, _, bindErr := fleetCatalog().Binding(authorKey); bindErr == nil {
+			// A caller cannot evade the review boundary by lowering the band
+			// or naming another vendor when the story already identifies its author.
+			if a, _, _, err := fleetCatalog().Binding(story.Assignee); story.Assignee != "" && err == nil && !strings.EqualFold(authorKey, a.MatrixKey()) {
+				return fmt.Errorf("review author does not match the story assignee; use %s", sprintReviewCommand(id, story.ID, story.Assignee))
+			}
+			if a, tool, model, bindErr := fleetCatalog().Binding(authorKey); bindErr == nil {
+				authorBand = max(authorBand, seatBand(model.Band, events, a.MatrixKey()).Band)
+				for _, e := range pool {
+					if e.Agent == a.Name {
+						authorBand = max(authorBand, e.Band)
+						break
+					}
+				}
 				authorKey, vendor = a.MatrixKey(), tool.Name
 			}
 			rep := ladder.Replay(events, ladder.SeasonOf(time.Now()))
@@ -584,7 +587,7 @@ func sprintAssignCommand(review bool) *cobra.Command {
 			filtered := pool[:0]
 			for _, e := range pool {
 				b, _, _, bindErr := fleetCatalog().Binding(e.Agent)
-				if bindErr == nil && b.MatrixKey() != authorKey {
+				if bindErr == nil && b.MatrixKey() != authorKey && !deliveryManager(s, e.Agent) {
 					filtered = append(filtered, e)
 				}
 			}
@@ -632,21 +635,21 @@ func sprintAssignCommand(review bool) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		var approved personalDispatch
 		if manual != "" {
 			a, _, _, err := fleetCatalog().Binding(manual)
 			if err != nil {
 				return err
 			}
-			for _, e := range pool {
-				b, _, _, _ := fleetCatalog().Binding(e.Agent)
-				if b.MatrixKey() == a.MatrixKey() {
-					manual = e.Agent
-					break
-				}
-			}
+			// A binding can be shared by several agents. Do not redirect
+			// a named worker or a personal request to a sibling.
+			manual = a.Name
 		}
 		task := ladder.StoryTask{ID: story.ID, Duty: ladder.DutyCode, Band: band, Points: ladder.Points(points), Rating: rating}
 		preflight := func(selected string) error {
+			if err := checkAssignmentOwner(story.Assignee, selected); err != nil {
+				return err
+			}
 			found := false
 			for _, entrant := range pool {
 				if entrant.Agent == selected {
@@ -666,6 +669,15 @@ func sprintAssignCommand(review bool) *cobra.Command {
 			}
 			if err := cachedBindingReady(queueDir, selected, time.Now()); err != nil {
 				return fmt.Errorf("assignment refused before launch: %w", err)
+			}
+			if role, holder := deliverySeat(selected); role != "" {
+				if manual == "" {
+					return fmt.Errorf("choose an independent worker instead of the %s", role)
+				}
+				if err := checkDeliveryMandate(id, story.ID, selected, "assign"); err != nil {
+					return err
+				}
+				approved = personalDispatch{id, story.ID, selected, role, holder}
 			}
 			binding, _, selectedModel, _ := fleetCatalog().Binding(selected)
 			probeAt := loadFleetProbeCache(queueDir)["agent:"+binding.MatrixKey()].ProbedAt
@@ -716,8 +728,25 @@ func sprintAssignCommand(review bool) *cobra.Command {
 			if err := cachedBindingReady(queueDir, r.Agent, time.Now()); err != nil {
 				return fmt.Errorf("run #%d remains queued: %w", r.Run, err)
 			}
-			story.Assignee = r.Agent
-			if _, err = todopkg.RepoStore(root).Save(story); err != nil {
+			if role, _ := deliverySeat(r.Agent); role != "" || approved.role != "" {
+				if !approved.matches(id, story.ID, r.Agent) {
+					return fmt.Errorf("the selected worker's role changed; run #%d remains queued", r.Run)
+				}
+				defer approved.attach(cmd)()
+			}
+			store := todopkg.RepoStore(root)
+			current, err := todopkg.ResolveRef(store, story.ID)
+			if err != nil {
+				return err
+			}
+			if !storyBelongsToSprint(current, s) || todopkg.IsClosed(current.Status) {
+				return fmt.Errorf("story changed; run #%d remains queued", r.Run)
+			}
+			if err := checkAssignmentOwner(current.Assignee, r.Agent); err != nil {
+				return err
+			}
+			current.Assignee = r.Agent
+			if _, err = store.Save(current); err != nil {
 				return err
 			}
 			if maxRuntime > 0 {
@@ -831,6 +860,9 @@ func sprintAssignSetVerify(root string, run int64, verify string) error {
 // Reviews run separately from delivery. They never register as the story's
 // worker, and only the launcher can associate a fresh instance with the pick.
 func launchSprintReview(cmd *cobra.Command, id int64, root string, event sprintAssignEvent) error {
+	if role, _ := deliverySeat(event.Agent); role != "" {
+		return fmt.Errorf("choose an independent reviewer instead of the %s", role)
+	}
 	dir, err := weaveQueueDir(root)
 	if err != nil {
 		return err
@@ -847,6 +879,9 @@ func launchSprintReview(cmd *cobra.Command, id int64, root string, event sprintA
 	}
 	return sprintAssignLaunchWorker(cmd, sprintAssignLaunch{Repo: root, Agent: event.Agent, Run: event.Run,
 		beforeLaunch: func(it *weaveItem) error {
+			if role, _ := deliverySeat(event.Agent); role != "" {
+				return fmt.Errorf("the selected reviewer is now the %s; choose another reviewer", role)
+			}
 			if it.ID != event.Run || it.Instance == "" || it.LaunchSpec == nil || it.LaunchSpec.Agent != event.Agent {
 				return fmt.Errorf("cannot verify review launch for %s", event.Agent)
 			}

@@ -202,18 +202,7 @@ func addFromTodo(root string, st *issue.Store, it *issue.Issue, points int, ov t
 		return qi, nil
 	}
 	it.Weave = qi.ID
-	if it.Status == todopkg.StatusTodo || it.Status == todopkg.StatusReady || it.Status == todopkg.StatusBlocked || it.Status == issue.StatusOpen {
-		it.Status = todopkg.StatusAssigned
-	}
-
-	agent := os.Getenv("WEAVE_AGENT")
-	if agent == "" {
-		agent = os.Getenv("WEAVE_CONDUCTOR")
-	}
-	if agent == "" {
-		agent = os.Getenv("USER")
-	}
-	it.Assignee = agent
+	setWeaveAssignee(it)
 
 	if _, err := st.Save(it); err != nil {
 		return nil, err
@@ -277,18 +266,7 @@ func runWeaveAddFromIssue(cmd *cobra.Command, ref string, flags *weaveOutputFlag
 	}
 
 	it.Weave = qi.ID
-	if it.Status == todopkg.StatusTodo || it.Status == todopkg.StatusReady || it.Status == todopkg.StatusBlocked || it.Status == issue.StatusOpen {
-		it.Status = todopkg.StatusAssigned
-	}
-
-	agent := os.Getenv("WEAVE_AGENT")
-	if agent == "" {
-		agent = os.Getenv("WEAVE_CONDUCTOR")
-	}
-	if agent == "" {
-		agent = os.Getenv("USER")
-	}
-	it.Assignee = agent
+	setWeaveAssignee(it)
 
 	if _, err := st.Save(it); err != nil {
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave add", weavecli.ExitGenericFail, err))
@@ -371,4 +349,25 @@ func weaveReleaseRegister(root string, it *weaveItem) {
 	if changed {
 		_, _ = st.Save(ri)
 	}
+}
+
+// Filing a run as a coordinator must not silently assign its delivery to
+// that coordinator, or overwrite a worker who already owns the issue.
+func setWeaveAssignee(it *issue.Issue) {
+	agent := os.Getenv("WEAVE_AGENT")
+	if agent == "" {
+		agent = os.Getenv("WEAVE_CONDUCTOR")
+	}
+	if agent == "" {
+		agent = os.Getenv("USER")
+	}
+
+	if role, _ := deliverySeat(agent); role != "" {
+		return
+	}
+	if it.Status == todopkg.StatusTodo || it.Status == todopkg.StatusReady || it.Status == todopkg.StatusBlocked || it.Status == issue.StatusOpen {
+		it.Status = todopkg.StatusAssigned
+	}
+
+	it.Assignee = agent
 }
