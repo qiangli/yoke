@@ -205,7 +205,7 @@ func bufferRecipients(msg SharedEvent) []string {
 		}
 		return out
 	}
-	if strings.TrimSpace(msg.To) != "" {
+	if !toWholeRoom(msg.To) {
 		add(msg.To)
 		return out
 	}
@@ -215,6 +215,11 @@ func bufferRecipients(msg SharedEvent) []string {
 		}
 	}
 	return out
+}
+
+// toWholeRoom reports an addressee that means the room: none, or "all".
+func toWholeRoom(to string) bool {
+	return strings.TrimSpace(to) == "" || isAllSeats(to)
 }
 
 // postToBuffer posts one shared post to the hub buffer. It reports whether
@@ -234,6 +239,7 @@ func postToBuffer(ctx context.Context, msg SharedEvent) (bool, error) {
 	if bufferIsAbsent(client.BaseURL) {
 		return false, nil
 	}
+	msg.ToAll = msg.ChatCircle == "" && toWholeRoom(msg.To)
 	envelope, err := json.Marshal(msg)
 	if err != nil {
 		return true, fmt.Errorf("chat-buffer: could not encode the envelope for post %s in room %s (%w); fix: inspect the room with bashy meet show %s, then retry with bashy inbox", msg.ID, msg.RoomID, err, msg.RoomID)
@@ -301,10 +307,12 @@ func saveBufferCursor(circle, seat, cursor string) error {
 	return nil
 }
 
-// singleBufferAddressee returns the single addressee of a buffer post when
-// there is only one recipient, or when the sender echoed itself alongside one
-// addressee (as the browser room card does). Broadcasts return "".
-func singleBufferAddressee(from string, to []string) string {
+// singleBufferAddressee returns who a post with no mark for the whole room is
+// addressed to: its only recipient. A browser page from before the mark sent
+// a direct message as the addressee plus itself, and a message to the room as
+// the seats it had seen plus itself, so [X, sender] means X only in a room of
+// two seats. Anything else is to the room ("").
+func singleBufferAddressee(from string, to, roster []string) string {
 	if len(to) == 1 {
 		return to[0]
 	}
@@ -314,10 +322,19 @@ func singleBufferAddressee(from string, to []string) string {
 			others = append(others, seat)
 		}
 	}
-	if len(others) == 1 {
-		return others[0]
+	if len(others) != 1 {
+		return ""
 	}
-	return ""
+	seats := map[string]bool{strings.ToLower(from): true}
+	for _, seat := range roster {
+		if seat != "" {
+			seats[strings.ToLower(seat)] = true
+		}
+	}
+	if len(seats) > 2 {
+		return ""
+	}
+	return others[0]
 }
 
 // DeliverFromBuffer waits once on the hub buffer for seat in circle (long
@@ -396,8 +413,12 @@ func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, memb
 			if ev.Circle == "" && ev.ChatCircle == "" {
 				ev.Circle = circle
 			}
-			if ev.To == "" {
-				ev.To = singleBufferAddressee(p.From, p.To)
+			if ev.To == "" && !ev.ToAll && !p.ToAll {
+				roster := ev.Roster
+				if st, serr := loadState(p.Room); len(roster) == 0 && serr == nil && st != nil {
+					roster = sharedRoster(st, host)
+				}
+				ev.To = singleBufferAddressee(p.From, p.To, roster)
 			}
 		} else {
 			st, serr := loadState(p.Room)
@@ -409,7 +430,9 @@ func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, memb
 				Roster: sharedRoster(st, host),
 				From:   p.From, Body: p.Body, At: p.At, Kind: "message",
 			}
-			ev.To = singleBufferAddressee(p.From, p.To)
+			if !p.ToAll {
+				ev.To = singleBufferAddressee(p.From, p.To, ev.Roster)
+			}
 		}
 		ev.buffered = true
 		if ev.Account != "" && ev.From != p.From {

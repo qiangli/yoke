@@ -3,6 +3,7 @@ package meet
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -463,48 +464,109 @@ func TestGitIntakeAcceptsMinimalEnvelopeForKnownRoomAndHoldsUnknown(t *testing.T
 	}
 }
 
-func TestBufferIntakePreservesSingleAddresseeWithSenderEcho(t *testing.T) {
+func TestBufferIntakeWholeRoomStaysWholeRoom(t *testing.T) {
 	t.Setenv("BASHY_MEET_DIR", t.TempDir())
 	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
 	t.Setenv("BASHY_PRINCIPAL", "")
 	fleettest.Ring(t)
-	_, client := startFakeBuffer(t)
+	hub, client := startFakeBuffer(t)
 	useBuffer(t, client)
 	ctx := context.Background()
-	st := &State{ID: "buf-room-direct", Topic: "Direct from browser", Circle: "teamE",
-		Participants: []string{"human@u1", "adaagent@hostA", "bert@hostB"},
-		Board: true, Shared: true, Status: "open", Cwd: t.TempDir(), Created: time.Now().UTC()}
-	if err := st.save(); err != nil {
-		t.Fatal(err)
+	const me, x = "human@u1", "adaagent@hostA"
+	four := []string{x, "bert@hostB", "bertagent@hostB"}
+	two := []string{x}
+	rooms := map[string][]string{"buf-four": four, "buf-two": two}
+	for id, participants := range rooms {
+		st := &State{ID: id, Topic: id, Circle: "teamE", Human: me, Participants: participants,
+			Board: true, Shared: true, Status: "open", Cwd: t.TempDir(), Created: time.Now().UTC()}
+		if err := st.save(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// Browser room card always includes the sender seat in "to" alongside a
-	// single direct addressee.
-	if _, err := client.Post(ctx, "teamE", chatbuffer.Post{
-		Room: "buf-room-direct", ID: "direct-1", From: "human@u1",
-		To: []string{"adaagent@hostA", "human@u1"}, Body: "please summarize",
-	}); err != nil {
-		t.Fatal(err)
+	// A bashy sender marks the envelope; its roster is the room's.
+	envelope := func(room string, marked bool) json.RawMessage {
+		raw, err := json.Marshal(SharedEvent{RoomID: room, From: me, Roster: append([]string{me}, rooms[room]...), ToAll: marked})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
 	}
-	// A broadcast to two other seats stays addressed to everyone (To == "").
-	if _, err := client.Post(ctx, "teamE", chatbuffer.Post{
-		Room: "buf-room-direct", ID: "bcast-1", From: "human@u1",
-		To: []string{"adaagent@hostA", "bert@hostB", "human@u1"}, Body: "hello all",
-	}); err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name, room, want string
+		to               []string
+		toAll            bool
+		envelope         json.RawMessage
+	}{
+		{name: "marked page, four seats", room: "buf-four", to: append([]string{me}, four...), toAll: true},
+		{name: "marked page, browser knows one", room: "buf-four", to: []string{x, me}, toAll: true},
+		{name: "marked page, two seats", room: "buf-two", to: []string{x, me}, toAll: true},
+		{name: "marked page, one recipient", room: "buf-two", to: []string{x}, toAll: true},
+		{name: "typed direct", room: "buf-four", to: []string{x}, want: x},
+		{name: "typed direct, two seats", room: "buf-two", to: []string{x}, want: x},
+		{name: "old page, four seats", room: "buf-four", to: []string{x, me}},
+		{name: "old page, two seats", room: "buf-two", to: []string{x, me}, want: x},
+		{name: "marked bashy, one other", room: "buf-two", to: []string{x}, envelope: envelope("buf-two", true)},
+		{name: "old bashy, one other", room: "buf-two", to: []string{x}, envelope: envelope("buf-two", false), want: x},
+		{name: "unmarked envelope echo, four seats", room: "buf-four", to: []string{x, me}, envelope: envelope("buf-four", false)},
 	}
-	n, err := DeliverFromBuffer(ctx, "teamE", "adaagent@hostA")
-	if err != nil || n != 2 {
+	for i, c := range cases {
+		// Filed as the buffer holds it: only the server sets the wire mark.
+		now := time.Now().UTC()
+		hub.mu.Lock()
+		hub.posts["teamE"] = append(hub.posts["teamE"], chatbuffer.Post{Room: c.room, ID: fmt.Sprintf("p-%d", i), From: me,
+			To: c.to, ToAll: c.toAll, Body: c.name, Envelope: c.envelope, At: now, ExpiresAt: now.Add(time.Hour).Format(time.RFC3339)})
+		hub.mu.Unlock()
+	}
+	if n, err := DeliverFromBuffer(ctx, "teamE", x); err != nil || n != len(cases) {
 		t.Fatalf("intake: n=%d err=%v", n, err)
 	}
-	events, err := readRoomTranscript("buf-room-direct")
-	if err != nil || len(events) != 2 {
-		t.Fatalf("transcript: %+v err=%v", events, err)
+	got := map[string]string{}
+	for room := range rooms {
+		events, err := readRoomTranscript(room)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range events {
+			got[ev.Text] = ev.To
+		}
 	}
-	if events[0].To != "adaagent@hostA" {
-		t.Fatalf("direct post To = %q, want adaagent@hostA", events[0].To)
+	for _, c := range cases {
+		if to, ok := got[c.name]; !ok || to != c.want {
+			t.Errorf("%s: To = %q (filed %v), want %q", c.name, to, ok, c.want)
+		}
 	}
-	if events[1].To != "" {
-		t.Fatalf("broadcast post To = %q, want empty", events[1].To)
+}
+
+// A bashy sender says "to the whole room" in the envelope only and adds no
+// field to the post itself. "all" is not a seat.
+func TestBufferPostMarksWholeRoomInEnvelope(t *testing.T) {
+	fake, client := startFakeBuffer(t)
+	useBuffer(t, client)
+	roster := []string{"ada@host-ada", "bert@host-bert", "bertagent@host-bert"}
+	for _, c := range []struct {
+		to   string
+		all  bool
+		want []string
+	}{
+		{"", true, roster[1:]},
+		{AllSeats, true, roster[1:]},
+		{roster[1], false, roster[1:2]},
+	} {
+		msg := SharedEvent{ID: "mark-" + c.to, RoomID: "r", Circle: "teamE", From: roster[0], To: c.to, Roster: roster, Body: "hi"}
+		if attempted, err := postToBuffer(context.Background(), msg); !attempted || err != nil {
+			t.Fatalf("to %q: attempted=%v err=%v", c.to, attempted, err)
+		}
+		fake.mu.Lock()
+		posts := fake.posts["teamE"]
+		p := posts[len(posts)-1]
+		fake.mu.Unlock()
+		var env SharedEvent
+		if err := json.Unmarshal(p.Envelope, &env); err != nil {
+			t.Fatal(err)
+		}
+		if env.ToAll != c.all || p.ToAll || strings.Join(p.To, ",") != strings.Join(c.want, ",") {
+			t.Errorf("to %q: envelope mark=%v wire mark=%v recipients=%v", c.to, env.ToAll, p.ToAll, p.To)
+		}
 	}
 }
 

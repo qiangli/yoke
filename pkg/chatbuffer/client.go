@@ -27,10 +27,14 @@ const MaxRequestBytes = 8 * 1024
 
 // Post is one buffered post on the wire.
 type Post struct {
-	Room      string          `json:"room"`
-	ID        string          `json:"id"`
-	From      string          `json:"from"`
-	To        []string        `json:"to"`
+	Room string   `json:"room"`
+	ID   string   `json:"id"`
+	From string   `json:"from"`
+	To   []string `json:"to"`
+	// ToAll marks a received post to the whole room whose recipients the
+	// server listed. Read only: a bashy sender marks its envelope instead and
+	// leaves the post's own fields as they are.
+	ToAll     bool            `json:"to_all,omitempty"`
 	Body      string          `json:"body"`
 	Envelope  json.RawMessage `json:"envelope,omitempty"`
 	At        time.Time       `json:"at,omitzero"`

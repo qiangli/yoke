@@ -63,10 +63,11 @@ type SharedEvent struct {
 	Circle     string    `json:"circle,omitempty"`    // circle name for the hub delivery buffer
 	FromSeat   string    `json:"from_seat,omitempty"` // originating seat for profile-addressed chat
 	VisitorApp string    `json:"visitor_app,omitempty"`
-	Roster     []string  `json:"roster"` // seats as the sender's host knows them (<name>@<host>, persons)
-	From       string    `json:"from"`   // <name>@<host>
-	To         string    `json:"to"`     // "" (the room) or a seat
-	Kind       string    `json:"kind"`   // "message" | "invite" | "kick" — defaults to message
+	Roster     []string  `json:"roster"`           // seats as the sender's host knows them (<name>@<host>, persons)
+	From       string    `json:"from"`             // <name>@<host>
+	To         string    `json:"to"`               // "" (the room) or a seat
+	ToAll      bool      `json:"to_all,omitempty"` // said by the sender: to the whole room
+	Kind       string    `json:"kind"`             // "message" | "invite" | "kick" — defaults to message
 	Body       string    `json:"body"`
 	At         time.Time `json:"at"`
 
