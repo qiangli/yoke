@@ -85,3 +85,49 @@ func writeTestDecision(id string, d Decision) error {
 	}
 	return os.WriteFile(filepath.Join(requestDir(id), decisionFile), b, 0o600)
 }
+
+func TestTeamOrderQuestionLifetime(t *testing.T) {
+	t.Setenv("BASHY_ASK_DIR", t.TempDir())
+	t.Setenv("BASHY_HOME", t.TempDir())
+	ctx, cancel := context.WithCancel(t.Context())
+	var r Request
+	_, err := OwnerYes(ctx, "team:stop", "Stop?", func(req Request) { r = req; cancel() })
+	if err == nil || !strings.Contains(err.Error(), "still open") || r.Expires.Sub(r.Created) != 24*time.Hour {
+		t.Fatal(r.Expires.Sub(r.Created), err)
+	}
+	age := func(d time.Duration) {
+		r.Created = time.Now().Add(-d)
+		r.Expires = r.Created.Add(24 * time.Hour)
+		b, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(requestDir(r.ID), requestFile), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age(2 * time.Hour)
+	again, err := openOwnerQuestion("team:stop\x00Stop?", "Stop?")
+	if err != nil || again.ID != r.ID {
+		t.Fatal("lost still-open question", err)
+	}
+	if err := writeTestDecision(r.ID, Decision{At: time.Now().Add(-16 * time.Minute), By: needHuman(), Via: ViaBoard, Verdict: VerdictAllow}); err != nil {
+		t.Fatal(err)
+	}
+	next, err := openOwnerQuestion("team:stop\x00Stop?", "Stop?")
+	if err != nil || next.ID == r.ID {
+		t.Fatal("old yes accepted", err)
+	}
+	r = next
+	age(25 * time.Hour)
+	if !strings.Contains(ownerWaitError(r, time.Now()).Error(), "new question") {
+		t.Fatal("misleading expiry")
+	}
+	if err := writeTestDecision(r.ID, Decision{At: time.Now(), By: needHuman(), Via: ViaBoard, Verdict: VerdictAllow}); err != nil {
+		t.Fatal(err)
+	}
+	next, err = openOwnerQuestion("team:stop\x00Stop?", "Stop?")
+	if err != nil || next.ID == r.ID {
+		t.Fatal("late approval accepted", err)
+	}
+}
