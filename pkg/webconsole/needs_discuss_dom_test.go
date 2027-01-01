@@ -4,9 +4,14 @@ package webconsole
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +19,7 @@ import (
 
 	"github.com/chromedp/chromedp"
 	"github.com/qiangli/yoke/pkg/ask"
+	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
@@ -205,10 +211,47 @@ func TestNeedsDiscussPrefixed(t *testing.T) {
 	}
 	t.Cleanup(func() { room.Leave(workerCard.ID); room.Leave(mgrCard.ID) })
 	const prefix = "/h/demo"
+	const ssoSecret = "synthetic-prefixed-sso-secret"
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	if err := os.MkdirAll(filepath.Join(xdg, "matrix"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(xdg, "matrix", "agent.json"), []byte(`{"service_sso":{"apps":"`+ssoSecret+`"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var asVisitor atomic.Bool
 	var writes atomic.Int32
 	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
-		front := cloudFront(prefix)
-		return front(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rest, ok := strings.CutPrefix(r.URL.Path, prefix)
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			if rest == "" {
+				rest = "/"
+			}
+			user, rel := "owner@example.com", coopauth.RelOwner
+			if asVisitor.Load() {
+				user, rel = "shared-visitor@example.invalid", coopauth.RelMember
+			}
+			ts := strconv.FormatInt(time.Now().Unix(), 10)
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = rest
+			r2.URL.RawPath = ""
+			r2.Header.Set(coopauth.HdrForwardedPrefix, prefix)
+			r2.Header.Set(coopauth.HdrRemoteUser, user)
+			r2.Header.Set(coopauth.HdrRemoteEmail, user)
+			r2.Header.Set(coopauth.HdrIdentityTs, ts)
+			idMac := hmac.New(sha256.New, []byte(ssoSecret))
+			idMac.Write([]byte(user + "\n\n" + prefix + "\n" + ts))
+			r2.Header.Set(coopauth.HdrIdentitySig, hex.EncodeToString(idMac.Sum(nil)))
+			r2.Header.Set(coopauth.HdrRelationship, rel)
+			relMac := hmac.New(sha256.New, []byte(ssoSecret))
+			relMac.Write([]byte("v2\n" + rel + "\n\n\n\n" + user + "\n" + prefix + "\n" + ts))
+			r2.Header.Set(coopauth.HdrRelationshipSig, hex.EncodeToString(relMac.Sum(nil)))
+			req := r2
 			if req.Method == http.MethodPost && (strings.Contains(req.URL.Path, "/needs/") || strings.HasSuffix(req.URL.Path, "/messages")) {
 				writes.Add(1)
 			}
@@ -225,7 +268,7 @@ func TestNeedsDiscussPrefixed(t *testing.T) {
 				return
 			}
 			next.ServeHTTP(w, req)
-		}))
+		})
 	})
 
 	const card = `#bd-needs .bd-need`
@@ -293,6 +336,13 @@ func TestNeedsDiscussPrefixed(t *testing.T) {
 		chromedp.Evaluate(`history.back()`, nil),
 		chromedp.Sleep(time.Second),
 		kept,
+	)
+	asVisitor.Store(true)
+	step("visitor sees no stopped notice or manager offer",
+		chromedp.Navigate(base+prefix+"/meet/?dm=worker-1&sprint=1"),
+		chromedp.WaitVisible(composer, chromedp.ByQuery),
+		poll(`document.querySelector('h1')?.textContent?.includes('worker-1')`),
+		poll(`!document.querySelector('#dm-stopped-notice') && !document.querySelector('#dm-manager-offer')`),
 	)
 	if open, err := ask.PendingNeeds(); err != nil || len(open) != 1 || writes.Load() != 0 {
 		t.Errorf("pending = %d (%v), writes = %d; want the request open and nothing sent", len(open), err, writes.Load())

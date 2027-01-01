@@ -424,8 +424,10 @@ func handleRelayDMGet(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, err)
 		return
 	}
-	sprint, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("sprint")), 10, 64)
-	st.applyChainStatus(sprint)
+	if userprefs.IsOwnerCaller(st.Human) {
+		sprint, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("sprint")), 10, 64)
+		st.applyChainStatus(sprint)
+	}
 	writeJSON(w, http.StatusOK, relayDMDetail{State: st, Events: events})
 }
 

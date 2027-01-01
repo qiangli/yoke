@@ -7,12 +7,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/userprefs"
 )
 
 func TestRelayDMTurnPublishesLiveOutputBeforeTheFinalTranscript(t *testing.T) {
@@ -247,5 +252,69 @@ func TestRelayDMRecallRetractsTheMessageItNamed(t *testing.T) {
 	}
 	if retraction.Retracts != sent.TS {
 		t.Errorf("retraction points at %q, want %q", retraction.Retracts, sent.TS)
+	}
+}
+
+func TestRelayDMGetChainNoticeOnlyForOwner(t *testing.T) {
+	dmEnv(t)
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	t.Setenv("BASHY_FLEET_DIR", "")
+	for _, k := range []string{"BASHY_GATEWAY_CAP", "BASHY_GATEWAY_CALLER", "BASHY_PRINCIPAL"} {
+		t.Setenv(k, "")
+	}
+	for _, name := range []string{"worker-1", "mgr-1"} {
+		if err := fleet.New().SaveAgent(fleet.Agent{Name: name, Nick: name, Tool: "claude", Model: "m1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prevSeats := role.SprintSeats
+	t.Cleanup(func() { role.SprintSeats = prevSeats })
+	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
+		return []role.SprintSeat{{Number: 1, Open: true, Holder: "mgr-1", Liveness: role.LivenessLive}}, nil
+	}
+	c := room.Card{ID: room.AgentClaimID("mgr-1"), Member: "mgr-1", Nick: "mgr-1", PID: os.Getpid()}
+	if err := room.Join(c); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { room.Leave(c.ID) })
+
+	owner, err := userprefs.HostPerson()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	getState := func(actor string) map[string]any {
+		h := HandlerWith(context.Background(), MountOptions{
+			Gate:  func(next http.Handler) http.Handler { return next },
+			Actor: func(*http.Request) string { return actor },
+		})
+		w := meetAPIRequest(t, h, http.MethodGet, "/api/dms/worker-1?sprint=1", "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("actor=%q status=%d body=%s", actor, w.Code, w.Body.String())
+		}
+		var out struct {
+			State map[string]any `json:"state"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.State
+	}
+
+	visitorState := getState("visitor")
+	keys := make([]string, 0, len(visitorState))
+	for k := range visitorState {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	if want := []string{"agent", "created", "human", "updated"}; !slices.Equal(keys, want) {
+		t.Fatalf("visitor state keys = %v, want %v", keys, want)
+	}
+
+	ownerState := getState(owner)
+	if ownerState["stopped"] != true || ownerState["manager"] != "mgr-1" || ownerState["manager_label"] != "mgr-1" {
+		t.Fatalf("owner state = %+v, want stopped with mgr-1", ownerState)
 	}
 }
