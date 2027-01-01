@@ -109,13 +109,16 @@ type Options struct {
 type ConnectorOffSpec struct {
 	Args []string
 	Env  []string
+	// OnEnv undoes an off switch inherited from a starter that was itself
+	// started with its connectors off.
+	OnEnv []string
 }
 
 // connectorOffSpecs is the single table of per-tool account-connector switches.
 // Tools with no account-hosted connectors (agy, opencode, muse) have no entry.
 var connectorOffSpecs = map[string]ConnectorOffSpec{
 	"codex":  {Args: []string{"--disable", "apps"}},
-	"claude": {Env: []string{"ENABLE_CLAUDEAI_MCP_SERVERS=false"}},
+	"claude": {Env: []string{"ENABLE_CLAUDEAI_MCP_SERVERS=false"}, OnEnv: []string{"ENABLE_CLAUDEAI_MCP_SERVERS=true"}},
 }
 
 // ConnectorOff returns the tool's account-connector off switch, if it has one.
@@ -147,12 +150,21 @@ func ApplyConnectorOffArgs(tool string, args []string) []string {
 // ApplyConnectorOffEnv sets the tool's connector-off environment variables in
 // env, replacing any inherited entry for the same variable name.
 func ApplyConnectorOffEnv(tool string, env []string) []string {
-	spec, ok := connectorOffSpecs[tool]
-	if !ok || len(spec.Env) == 0 {
+	return replaceEnv(env, connectorOffSpecs[tool].Env)
+}
+
+// ApplyConnectorOnEnv keeps the tool's account connectors on for a launch that
+// asked for them, whatever the starter's own environment says.
+func ApplyConnectorOnEnv(tool string, env []string) []string {
+	return replaceEnv(env, connectorOffSpecs[tool].OnEnv)
+}
+
+func replaceEnv(env, set []string) []string {
+	if len(set) == 0 {
 		return env
 	}
 	out := slices.Clone(env)
-	for _, kv := range spec.Env {
+	for _, kv := range set {
 		key, _, ok := strings.Cut(kv, "=")
 		if !ok || key == "" {
 			continue

@@ -218,3 +218,48 @@ func TestOtherToolsHaveNoUnexpectedConnectorSwitches(t *testing.T) {
 		})
 	}
 }
+
+func TestOneShotConnectorsFlagUndoesAnInheritedOffSwitch(t *testing.T) {
+	pinCatalog(t)
+	permitUnsafeLaunch(t)
+	isolatedRoom(t)
+	t.Setenv("BASHY_FORCE_AGENT_SHELL", "0")
+	t.Setenv("BASHY_NO_COACH", "1")
+	t.Setenv("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
+
+	stubCaller(t, bus.ProvenCaller{Tool: "claude"}, nil)
+
+	claudeBin, _, claudeEnv := writeFakeAgentBinary(t, "claude")
+	t.Setenv("BASHY_TOOL_BINARY_CLAUDE", claudeBin)
+
+	// The starter was itself started with its connectors off.
+	prevRunner := chatRunnerOverride
+	t.Cleanup(func() { chatRunnerOverride = prevRunner })
+	chatRunnerOverride = nil
+
+	cmd := NewChatCmd()
+	var out, errb bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errb)
+	cmd.SetArgs([]string{"--agent", "claude", "--connectors", "email", "--explain", "--cwd", t.TempDir(), "-m", "check inbox"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("chat --connectors email: %v (%s)", err, errb.String())
+	}
+	rawEnv, err := os.ReadFile(claudeEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawEnv), "ENABLE_CLAUDEAI_MCP_SERVERS=false") {
+		t.Fatalf("--connectors email still disabled claude connectors:\n%s", rawEnv)
+	}
+	if !strings.Contains(errb.String(), "connectors on because of email") {
+		t.Fatalf("explain stderr = %q, want connectors on because of email", errb.String())
+	}
+	events, err := room.Timeline(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) == 0 || !strings.Contains(events[0].Body, "connectors on because of email") {
+		t.Fatalf("start record = %+v, want connectors on because of email", events)
+	}
+}

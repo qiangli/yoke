@@ -1719,6 +1719,13 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 			lnch.Env = agentlaunch.ApplyConnectorOffEnv(tool, lnch.Env)
 		}
 	}
+	if !connectorPolicy.disable && connectorPolicy.status != "" {
+		tool := lnch.ToolName
+		if opt.ExecArgv != nil && opt.ExecTool != "" {
+			tool = opt.ExecTool
+		}
+		lnch.Env = agentlaunch.ApplyConnectorOnEnv(tool, lnch.Env)
+	}
 	// A caller asking to observe a turn live needs the tool's declared event
 	// stream, not a pipe around a CLI that buffers prose until exit. The fleet
 	// registry is the adapter: AGY receives stream-json flags, while tools with
