@@ -204,34 +204,6 @@ func populateStewardBadges(st *StewardStatus) {
 	cat := fleet.New()
 	labels := fleet.Labels()
 	roles := meetAgentRoles(time.Now())
-	labelFor := func(name, tool, model string, band int) fleet.AgentLabel {
-		if a, ok := cat.Agent(name); ok {
-			l := labels(a.Name)
-			if model != "" && a.Model != "" && model != a.Model {
-				// A-185: its level is the member's only while it runs the member's own model.
-				other := fleet.AgentLabel{Nick: l.Nick, Tool: l.Tool, Level: band}
-				if m, ok := cat.Model(model); ok {
-					other.Model = m.Display
-					if band == 0 || band == m.Band {
-						other.Level, other.Source = m.Band, m.BandSource
-					}
-				}
-				return other
-			}
-			return l
-		}
-		l := fleet.AgentLabel{Nick: name, Level: band}
-		if t, ok := cat.Tool(tool); ok && t.Display != "" {
-			l.Tool = t.Display
-		}
-		if m, ok := cat.Model(model); ok {
-			l.Model = m.Display
-			if band == 0 || band == m.Band {
-				l.Level, l.Source = m.Band, m.BandSource
-			}
-		}
-		return l
-	}
 	for i := range st.Agents {
 		a := &st.Agents[i]
 		if a.Badge != nil || a.Name == "" {
@@ -241,7 +213,7 @@ func populateStewardBadges(st *StewardStatus) {
 		if (st.Running || a.Current) && a.Name == st.Agent && !slices.Contains(kinds, "steward") {
 			kinds = append(kinds, "steward")
 		}
-		a.Badge = team.NewBadge(labelFor(a.Name, a.Tool, a.Model, a.Band), kinds...)
+		a.Badge = team.NewBadge(team.BadgeLabel(cat, labels, a.Name, a.Tool, a.Model, a.Band), kinds...)
 	}
 	if st.Badge == nil && st.Running && st.Agent != "" {
 		var tool, model string
@@ -256,7 +228,7 @@ func populateStewardBadges(st *StewardStatus) {
 		if !slices.Contains(kinds, "steward") {
 			kinds = append(kinds, "steward")
 		}
-		st.Badge = team.NewBadge(labelFor(st.Agent, tool, model, band), kinds...)
+		st.Badge = team.NewBadge(team.BadgeLabel(cat, labels, st.Agent, tool, model, band), kinds...)
 	}
 }
 

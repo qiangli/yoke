@@ -59,6 +59,51 @@ var badgeLevels = [fleet.MaxBand + 1]struct{ word, expect, care string }{
 	{"Top level", "Hard problems, security, advice.", "Slowest and uses the most, so few run."},
 }
 
+// BadgeLabel resolves display-safe badge metadata for an agent seat. A
+// registered member keeps its registered display name (and its own level only
+// while running its own model); any unregistered holder, session, or instance
+// identity falls back to the known tool's display name, else "Agent". Raw
+// identifiers never enter any field.
+func BadgeLabel(cat *fleet.Catalog, labels func(string) fleet.AgentLabel, name, tool, model string, band int) fleet.AgentLabel {
+	if cat == nil {
+		cat = fleet.New()
+	}
+	if a, ok := cat.Agent(name); ok {
+		if labels == nil {
+			labels = fleet.Labels()
+		}
+		l := labels(a.Name)
+		if model != "" && model != a.Model {
+			// A-185: its level is the member's only while it runs the member's own model.
+			other := fleet.AgentLabel{Nick: l.Nick, Tool: l.Tool, Level: band}
+			if other.Tool == "" {
+				if t, ok := cat.Tool(tool); ok && t.Display != "" {
+					other.Tool = t.Display
+				}
+			}
+			if m, ok := cat.Model(model); ok {
+				other.Model = m.Display
+				if band == 0 || band == m.Band {
+					other.Level, other.Source = m.Band, m.BandSource
+				}
+			}
+			return other
+		}
+		return l
+	}
+	l := fleet.AgentLabel{Nick: "Agent", Level: band}
+	if t, ok := cat.Tool(tool); ok && t.Display != "" {
+		l.Nick = t.Display
+	}
+	if m, ok := cat.Model(model); ok {
+		l.Model = m.Display
+		if band == 0 || band == m.Band {
+			l.Level, l.Source = m.Band, m.BandSource
+		}
+	}
+	return l
+}
+
 // NewBadge describes one agent in the roles it has now. Kinds are the kinds of
 // ReportLine; the highest one is the badge's role. A role somebody added by hand
 // has no mark of its own, so its holder shows a level only.

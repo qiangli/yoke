@@ -119,7 +119,7 @@ func TestStewardStatusIncludesBadges(t *testing.T) {
 	if st.Agents[0].Badge == nil || st.Agents[0].Badge.Role != "steward" || st.Agents[0].Badge.Level != 5 {
 		t.Fatalf("current agent badge = %+v", st.Agents[0].Badge)
 	}
-	if st.Agents[1].Badge == nil || st.Agents[1].Badge.Level != 0 || st.Agents[1].Badge.LevelWord != "Level not known" {
+	if st.Agents[1].Badge == nil || st.Agents[1].Badge.Name != "Claude Code" || st.Agents[1].Badge.About != "" || st.Agents[1].Badge.Level != 0 || st.Agents[1].Badge.LevelWord != "Level not known" {
 		t.Fatalf("stranger agent badge = %+v", st.Agents[1].Badge)
 	}
 	if st.Agents[2].Badge == nil || st.Agents[2].Badge.Level != 2 || st.Agents[2].Badge.About != "Claude Code · Mini" {
@@ -141,5 +141,71 @@ func TestStewardStatusIncludesBadges(t *testing.T) {
 	}
 	if len(stopped.Agents) != 1 || stopped.Agents[0].Badge == nil || stopped.Agents[0].Badge.Level != 5 {
 		t.Fatalf("stopped candidate badge = %+v", stopped.Agents)
+	}
+}
+
+func TestIndependentUnknownStewardBadgeHidesIdentity(t *testing.T) {
+	fleettest.Ring(t)
+	t.Setenv("BASHY_HOME", t.TempDir())
+	cat := fleet.New()
+	if err := cat.SaveTool(fleet.Tool{Name: "codex-t", Display: "Codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.SaveModel(fleet.Model{Name: "astra-raw", Display: "Astra", Provider: "openai", Band: 4, BandSource: fleet.BandMeasured}); err != nil {
+		t.Fatal(err)
+	}
+
+	const id = "instance:synthetic-private-session-42"
+	st := StewardStatus{
+		Running: true,
+		Agent:   id,
+		Agents:  []StewardAgentOption{{Name: id}},
+	}
+	populateStewardBadges(&st)
+	if st.Badge == nil {
+		t.Fatal("missing badge")
+	}
+	if raw, _ := json.Marshal(st.Badge); strings.Contains(string(raw), id) {
+		t.Fatalf("A-185 unregistered identity in badge: %s", raw)
+	}
+	if st.Badge.Name != "Agent" || st.Badge.About != "" || st.Badge.Role != "steward" || st.Badge.Level != 0 || st.Badge.LevelWord != "Level not known" {
+		t.Fatalf("unknown steward badge = %+v", st.Badge)
+	}
+	if st.Agents[0].Badge == nil {
+		t.Fatal("missing agent option badge")
+	}
+	if raw, _ := json.Marshal(st.Agents[0].Badge); strings.Contains(string(raw), id) {
+		t.Fatalf("A-185 unregistered identity in option badge: %s", raw)
+	}
+	if st.Agents[0].Badge.Name != "Agent" {
+		t.Fatalf("unknown option badge name = %q, want Agent", st.Agents[0].Badge.Name)
+	}
+
+	// Known tool display name is used when the holder is unregistered, without leaking raw ids.
+	stKnownTool := StewardStatus{
+		Running: true,
+		Agent:   id,
+		Agents:  []StewardAgentOption{{Name: id, Tool: "codex-t", Model: "/private/secret-model"}},
+	}
+	populateStewardBadges(&stKnownTool)
+	if stKnownTool.Badge == nil {
+		t.Fatal("missing badge for known-tool steward")
+	}
+	if raw, _ := json.Marshal(stKnownTool.Badge); strings.Contains(string(raw), id) || strings.Contains(string(raw), "codex-t") || strings.Contains(string(raw), "/private/secret-model") {
+		t.Fatalf("A-185 raw identifier leaked in badge: %s", raw)
+	}
+	if stKnownTool.Badge.Name != "Codex" || stKnownTool.Badge.About != "" || stKnownTool.Badge.Role != "steward" || stKnownTool.Badge.Level != 0 {
+		t.Fatalf("known-tool unknown steward badge = %+v", stKnownTool.Badge)
+	}
+
+	// Known tool and model display names appear without duplicating tool into About.
+	stKnownModel := StewardStatus{
+		Running: true,
+		Agent:   id,
+		Agents:  []StewardAgentOption{{Name: id, Tool: "codex-t", Model: "astra-raw", Band: 4}},
+	}
+	populateStewardBadges(&stKnownModel)
+	if stKnownModel.Badge == nil || stKnownModel.Badge.Name != "Codex" || stKnownModel.Badge.About != "Astra" || stKnownModel.Badge.Level != 4 || stKnownModel.Badge.How != "measured" {
+		t.Fatalf("known-tool+model unknown steward badge = %+v", stKnownModel.Badge)
 	}
 }

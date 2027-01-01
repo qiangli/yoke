@@ -133,22 +133,7 @@ func stewardSeatBadge(b *Board) *team.Badge {
 		return nil
 	}
 	cat, labels, host := fleet.New(), fleet.Labels(), team.HostRoles(b.GeneratedAt)
-	var label fleet.AgentLabel
-	if m, ok := cat.Agent(name); ok {
-		label = labels(m.Name)
-		if model != "" && m.Model != "" && model != m.Model {
-			// A-185: its level is the member's only while it runs the member's own model.
-			stranger := strangerLabel(cat, tool, model, band)
-			stranger.Nick, stranger.Tool = label.Nick, label.Tool
-			label = stranger
-		}
-	} else {
-		label = strangerLabel(cat, tool, model, band)
-		label.Nick = name
-		if t, ok := cat.Tool(tool); ok && t.Display != "" {
-			label.Tool = t.Display
-		}
-	}
+	label := team.BadgeLabel(cat, labels, name, tool, model, band)
 	kinds := host(name, holder)
 	if (running || holder != "") && !slices.Contains(kinds, "steward") {
 		kinds = append(kinds, "steward")

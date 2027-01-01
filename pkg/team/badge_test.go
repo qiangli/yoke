@@ -140,3 +140,38 @@ func TestHostRoles(t *testing.T) {
 		}
 	}
 }
+
+func TestBadgeLabel(t *testing.T) {
+	t.Setenv("BASHY_FLEET_DIR", t.TempDir())
+	cat := fleet.New()
+	if err := cat.SaveTool(fleet.Tool{Name: "codex-t", Display: "Codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.SaveModel(fleet.Model{Name: "astra-raw", Display: "Astra", Provider: "openai", Band: 4, BandSource: fleet.BandMeasured}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.SaveModel(fleet.Model{Name: "mini-raw", Display: "Mini", Provider: "openai", Band: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.SaveAgent(fleet.Agent{Name: "reed", Nick: "Reed", Tool: "codex-t", Model: "astra-raw", Band: 4, BandSource: fleet.BandMeasured}); err != nil {
+		t.Fatal(err)
+	}
+	labels := fleet.Labels()
+
+	// Registered member on its own model keeps display name and measured level.
+	if got := BadgeLabel(cat, labels, "reed", "codex-t", "astra-raw", 4); got != (fleet.AgentLabel{Nick: "Reed", Tool: "Codex", Model: "Astra", Level: 4, Source: fleet.BandMeasured}) {
+		t.Fatalf("registered own model: %+v", got)
+	}
+	// Registered member on another model drops its own level for the running model.
+	if got := BadgeLabel(cat, labels, "reed", "codex-t", "mini-raw", 2); got != (fleet.AgentLabel{Nick: "Reed", Tool: "Codex", Model: "Mini", Level: 2}) {
+		t.Fatalf("registered other model: %+v", got)
+	}
+	// Unregistered identity with known tool falls back to tool display name, never raw id.
+	if got := BadgeLabel(cat, labels, "instance:synthetic-private-session-42", "codex-t", "/private/key=secret", 0); got != (fleet.AgentLabel{Nick: "Codex"}) {
+		t.Fatalf("unregistered known tool: %+v", got)
+	}
+	// Unregistered identity with unknown tool falls back to "Agent".
+	if got := BadgeLabel(cat, labels, "instance:synthetic-private-session-42", "unknown-tool", "/private/key=secret", 0); got != (fleet.AgentLabel{Nick: "Agent"}) {
+		t.Fatalf("unregistered unknown tool: %+v", got)
+	}
+}
