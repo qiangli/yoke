@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -46,22 +47,35 @@ const viteTestPkgJSON = `{
 }`
 
 type stubNodeRunner struct {
+	mu         sync.Mutex
 	probe      nodebuild.ProbeResult
+	runCalls   atomic.Int32
 	buildCalls atomic.Int32
 	lastArgv   []string
 }
 
+func (s *stubNodeRunner) setProbe(p nodebuild.ProbeResult) {
+	s.mu.Lock()
+	s.probe = p
+	s.mu.Unlock()
+}
+
 func (s *stubNodeRunner) Probe(_ context.Context, _ string) (nodebuild.ProbeResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.probe, nil
 }
 
 func (s *stubNodeRunner) Run(_ context.Context, req nodebuild.RunRequest) (nodebuild.RunResult, error) {
+	s.runCalls.Add(1)
 	if req.Phase == "install" {
 		_ = os.MkdirAll(filepath.Join(req.WorkDir, "node_modules", "vite"), 0o755)
 		return nodebuild.RunResult{ExitCode: 0}, nil
 	}
 	s.buildCalls.Add(1)
+	s.mu.Lock()
 	s.lastArgv = append([]string(nil), req.Argv...)
+	s.mu.Unlock()
 	verBytes, _ := os.ReadFile(filepath.Join(req.WorkDir, "src", "version.txt"))
 	ver := strings.TrimSpace(string(verBytes))
 	if ver == "" {
@@ -367,8 +381,7 @@ func TestAppRunDownloadConfirmation(t *testing.T) {
 		Out:     &buf,
 		PrepareEngine: func(_ context.Context, _ string, _ nodebuild.ProbeResult, _ io.Writer) error {
 			prepared.Add(1)
-			downRunner.probe.EngineReady = true
-			downRunner.probe.ImageCached = true
+			downRunner.setProbe(nodebuild.ProbeResult{EngineReady: true, ImageCached: true, Arch: "arm64"})
 			return nil
 		},
 		OnReady: func(u string) {
@@ -398,4 +411,129 @@ func TestAppRunDownloadConfirmation(t *testing.T) {
 	}
 	// Ensure contain.ErrUnavailable is untouched in error wrapping when engine fails to prepare.
 	_ = contain.ErrUnavailable
+}
+
+func TestViteServeRequiresCachedImage(t *testing.T) {
+	home := t.TempDir()
+	source, _, v1, _ := viteAppSource(t, home)
+	p := vitePanel(source)
+
+	// Engine is ready, but the pinned Node build image is NOT in the local cache.
+	runner := &stubNodeRunner{probe: nodebuild.ProbeResult{EngineReady: true, ImageCached: false, Arch: "arm64"}}
+	_, raw := newViteConsole(t, home, runner, p)
+
+	// 1. Ordinary console serving path (shaped.go -> serveVite -> buildVite ->
+	// nodebuild.Build) must refuse without running any container and tell the
+	// user in plain words to run `bashy app run viteapp` (shows size and asks first).
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:22749/viteapp/", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	w := httptest.NewRecorder()
+	raw.ServeHTTP(w, req)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("uncached image GET /viteapp/ status = %d, want 503; body=%s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "bashy app run viteapp") || !strings.Contains(body, "size") || !strings.Contains(body, "asks") {
+		t.Fatalf("uncached image page must direct to bashy app run viteapp with size and prompt note: %q", body)
+	}
+	if got := runner.runCalls.Load(); got != 0 {
+		t.Fatalf("serving with uncached image must execute zero container runs, got %d", got)
+	}
+
+	// 2. Explicit preparation via `bashy app run viteapp`: shows the image
+	// download size and asks first; declining cancels with zero runs; confirming
+	// prepares the cached image and serves on loopback.
+	opts := Options{
+		Panels: []Panel{p},
+		Shape: ShapeOptions{
+			Home:            home,
+			WorkRoot:        filepath.Join(t.TempDir(), "shape-work"),
+			NodeBuildRunner: runner,
+		},
+	}
+	var prepared atomic.Int32
+	var buf bytes.Buffer
+	err := runApp(context.Background(), "viteapp", appRunOptions{
+		Options: opts,
+		Port:    0,
+		Yes:     false,
+		GOOS:    "linux",
+		In:      strings.NewReader("n\n"),
+		Out:     &buf,
+		PrepareEngine: func(_ context.Context, _ string, _ nodebuild.ProbeResult, _ io.Writer) error {
+			prepared.Add(1)
+			return nil
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "download cancelled") {
+		t.Fatalf("declined image download err = %v, want download cancelled", err)
+	}
+	if !strings.Contains(buf.String(), "MB") || !strings.Contains(buf.String(), "Proceed with download?") {
+		t.Fatalf("app run output must show size and prompt: %q", buf.String())
+	}
+	if prepared.Load() != 0 || runner.runCalls.Load() != 0 {
+		t.Fatalf("declined image download ran prepare=%d runs=%d", prepared.Load(), runner.runCalls.Load())
+	}
+
+	// Confirm explicit preparation ("y\n"): caches the image, builds, and serves v0.
+	buf.Reset()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	readyDone := make(chan struct{})
+	var servedByRunApp string
+	err = runApp(ctx, "viteapp", appRunOptions{
+		Options: opts,
+		Port:    0,
+		Yes:     false,
+		GOOS:    "linux",
+		In:      strings.NewReader("y\n"),
+		Out:     &buf,
+		PrepareEngine: func(_ context.Context, _ string, _ nodebuild.ProbeResult, _ io.Writer) error {
+			prepared.Add(1)
+			runner.setProbe(nodebuild.ProbeResult{EngineReady: true, ImageCached: true, Arch: "arm64"})
+			return nil
+		},
+		OnReady: func(u string) {
+			defer close(readyDone)
+			resp, rerr := http.Get(u)
+			if rerr == nil {
+				b, _ := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				servedByRunApp = string(b)
+			}
+			cancel()
+		},
+	})
+	<-readyDone
+	if err != nil {
+		t.Fatalf("confirmed runApp failed: %v", err)
+	}
+	if prepared.Load() != 1 || !strings.Contains(servedByRunApp, "Vite v0") {
+		t.Fatalf("prepared=%d served=%q", prepared.Load(), servedByRunApp)
+	}
+
+	// 3. Normal use from the cache through the SAME ordinary console handler:
+	// the earlier uncached-image refusal is not stuck in cache, and building a
+	// fresh revision (v1) from the now-cached image works normally.
+	req2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:22749/viteapp/", nil)
+	req2.RemoteAddr = "127.0.0.1:54321"
+	w2 := httptest.NewRecorder()
+	raw.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK || !strings.Contains(w2.Body.String(), "Vite v0") {
+		t.Fatalf("ordinary handler after prep (v0): status=%d body=%s", w2.Code, w2.Body.String())
+	}
+
+	principal := osPrincipal(currentOSUser())
+	activateFor(t, home, "viteapp", v1, principal)
+	beforeBuilds := runner.buildCalls.Load()
+	req3 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:22749/viteapp/", nil)
+	req3.RemoteAddr = "127.0.0.1:54321"
+	w3 := httptest.NewRecorder()
+	raw.ServeHTTP(w3, req3)
+	if w3.Code != http.StatusOK || !strings.Contains(w3.Body.String(), "Vite v1") {
+		t.Fatalf("ordinary handler after prep (v1): status=%d body=%s", w3.Code, w3.Body.String())
+	}
+	if runner.buildCalls.Load() != beforeBuilds+1 {
+		t.Fatalf("expected ordinary handler to build v1 from cached image; before=%d after=%d", beforeBuilds, runner.buildCalls.Load())
+	}
 }

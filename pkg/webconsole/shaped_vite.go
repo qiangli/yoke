@@ -120,7 +120,7 @@ func (s *shapedServers) buildVite(ctx context.Context, a *shapedApp, c *object.C
 	if ok {
 		select {
 		case <-b.done:
-			if b.err != nil && time.Since(b.at) > serverBuildRetry {
+			if b.err != nil && (errors.Is(b.err, contain.ErrUnavailable) || time.Since(b.at) > serverBuildRetry) {
 				ok = false
 			} else if b.err == nil && !viteDistCached(b.dir) {
 				ok = false
@@ -176,6 +176,7 @@ func (a *shapedApp) runViteBuild(ctx context.Context, c *object.Commit, distDir 
 		OutDir:       distDir,
 		ViteBase:     viteBase,
 		AllowInstall: true,
+		AppName:      a.name,
 		Image:        a.opts.NodeBuildImage,
 		Runner:       a.opts.NodeBuildRunner,
 	})

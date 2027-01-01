@@ -83,6 +83,32 @@ func ResolveImage(override string) (ref, digest string, err error) {
 	return ref, m[1], nil
 }
 
+// ErrImageNotCached reports that the container engine is ready, but the pinned
+// build image is not in the local cache. Serving and Build never pull
+// implicitly; the user must run `bashy app run APP`, which shows the download
+// size and asks first.
+var ErrImageNotCached = errors.New("build image is not in the local cache")
+
+// ImageNotCachedError is returned by Build when the engine is ready but the
+// pinned build image is missing from the local cache. It unwraps to both
+// ErrImageNotCached and contain.ErrUnavailable.
+type ImageNotCachedError struct {
+	Image string
+	App   string
+}
+
+func (e *ImageNotCachedError) Error() string {
+	app := strings.TrimSpace(e.App)
+	if app == "" {
+		app = "APP"
+	}
+	return fmt.Sprintf("build image is not in the local cache; run `bashy app run %s` — it shows the download size and asks first", app)
+}
+
+func (e *ImageNotCachedError) Unwrap() []error {
+	return []error{ErrImageNotCached, contain.ErrUnavailable}
+}
+
 // ProbeResult reports container-engine and image readiness without starting a
 // large download.
 type ProbeResult struct {
@@ -192,6 +218,7 @@ func (r BashyOCIRunner) Run(ctx context.Context, req RunRequest) (RunResult, err
 		Name:         req.Name,
 		AllowNetwork: req.AllowNetwork,
 		Hardened:     true,
+		PullNever:    true,
 		PassPATH:     true,
 	}
 	capSpec := "read,write,exec"
@@ -513,6 +540,9 @@ type Spec struct {
 	// AllowInstall allows Phase 1 (`npm ci --ignore-scripts`) on a cache miss.
 	// False refuses on cache miss (used when downloads are disallowed).
 	AllowInstall bool
+	// AppName, when non-empty, names the app in the plain-words hint when the
+	// build image is not cached locally (`bashy app run <AppName>`).
+	AppName string
 	// Image overrides DefaultImage / $BASHY_NODE_BUILD_IMAGE (must be @sha256:...).
 	Image string
 	// Runner executes the hardened containers; nil uses DefaultRunner().
@@ -581,10 +611,16 @@ func Build(ctx context.Context, s Spec) (Result, error) {
 			Reason: UnavailableFix(runtime.GOOS, probe.Reason),
 		}
 	}
-	if !probe.ImageCached && artifact.IsSealed("") {
-		return Result{}, &contain.UnavailableError{
-			Level:  contain.LevelSandbox,
-			Reason: fmt.Sprintf("build image %s is not cached and sealed mode forbids network pulls", image),
+	if !probe.ImageCached {
+		if artifact.IsSealed("") {
+			return Result{}, &contain.UnavailableError{
+				Level:  contain.LevelSandbox,
+				Reason: fmt.Sprintf("build image %s is not cached locally and sealed mode forbids network pulls", image),
+			}
+		}
+		return Result{}, &ImageNotCachedError{
+			Image: image,
+			App:   s.AppName,
 		}
 	}
 

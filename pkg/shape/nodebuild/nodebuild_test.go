@@ -388,6 +388,21 @@ export default { build: { outDir: 'dist' } };
 		t.Fatalf("unavailable engine must run nothing, ran %d times", len(downRunner.runs))
 	}
 
+	// 1b. Ready engine with uncached image must refuse with ErrImageNotCached
+	// (and contain.ErrUnavailable), tell the user to run `bashy app run APP`
+	// (which shows the size and asks first), and execute ZERO runs.
+	uncachedRunner := &fakeRunner{probe: ProbeResult{EngineReady: true, ImageCached: false, Arch: "arm64"}}
+	_, err = Build(context.Background(), Spec{SrcDir: src, AppName: "demo", AllowInstall: true, Runner: uncachedRunner})
+	if !errors.Is(err, ErrImageNotCached) || !errors.Is(err, contain.ErrUnavailable) {
+		t.Fatalf("uncached image: want ErrImageNotCached + ErrUnavailable, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "bashy app run demo") || !strings.Contains(err.Error(), "size") || !strings.Contains(err.Error(), "asks") {
+		t.Fatalf("uncached image error must direct to bashy app run with size/prompt note: %v", err)
+	}
+	if len(uncachedRunner.runs) != 0 {
+		t.Fatalf("uncached image must run nothing, ran %d times", len(uncachedRunner.runs))
+	}
+
 	// 2. Verify hardened BashyOCI container argv produced for Phase 2 build
 	// enforces no network, /work-only mount (no host home/canary), scrubbed env
 	// (no SUPER_SECRET_API_KEY), read-only rootfs, dropped caps, and memory/swap/pids limits.
@@ -425,7 +440,7 @@ export default { build: { outDir: 'dist' } };
 	if strings.Contains(joined, hostCanary) || strings.Contains(joined, filepath.Dir(hostCanary)) {
 		t.Fatalf("host home/canary path mounted into container: %s", joined)
 	}
-	for _, must := range []string{"--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only", "--unsetenv-all", "--memory-swap", "--pids-limit"} {
+	for _, must := range []string{"--pull=never", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only", "--unsetenv-all", "--memory-swap", "--pids-limit"} {
 		if !strings.Contains(joined, must) {
 			t.Fatalf("Phase 2 container missing %q: %s", must, joined)
 		}

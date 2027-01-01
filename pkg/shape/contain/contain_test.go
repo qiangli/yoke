@@ -432,6 +432,7 @@ func TestBashyOCIHardenedAndTimeoutCleanup(t *testing.T) {
 	}
 	joined := " " + strings.Join(got, " ") + " "
 	for _, want := range []string{
+		" --pull=never ",
 		" --network=none ",
 		" --name bashy-nodebuild-test1 ",
 		" --stop-timeout 1 ",
@@ -458,6 +459,21 @@ func TestBashyOCIHardenedAndTimeoutCleanup(t *testing.T) {
 	}
 	if containsArg(gotNet, "--network=none") {
 		t.Fatalf("AllowNetwork=true must omit --network=none: %q", gotNet)
+	}
+	if !containsArg(gotNet, "--pull=never") {
+		t.Fatalf("Hardened with AllowNetwork=true must still pass --pull=never: %q", gotNet)
+	}
+
+	gotPullNever, err := (BashyOCI{
+		Bin:       "bashy",
+		Image:     b.Image,
+		PullNever: true,
+	}).Argv(dir, []string{"npm", "run", "build"}, env, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsArg(gotPullNever, "--pull=never") {
+		t.Fatalf("PullNever=true must pass --pull=never: %q", gotPullNever)
 	}
 
 	// Timeout must invoke OCICleaner.Cleanup so no container lingers.

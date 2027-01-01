@@ -94,10 +94,14 @@ type BashyOCI struct {
 	// AllowNetwork permits container networking (used only for Phase 1
 	// `npm ci --ignore-scripts`). False (the default) forces --network=none.
 	AllowNetwork bool
-	// Hardened adds --cap-drop=ALL, --security-opt=no-new-privileges,
-	// --read-only, private /tmp tmpfs, --unsetenv-all, --stop-timeout 1,
-	// --memory-swap matching MaxRSSBytes, and --userns=keep-id on Linux.
+	// Hardened adds --pull=never, --cap-drop=ALL,
+	// --security-opt=no-new-privileges, --read-only, private /tmp tmpfs,
+	// --unsetenv-all, --stop-timeout 1, --memory-swap matching MaxRSSBytes,
+	// and --userns=keep-id on rootless Linux.
 	Hardened bool
+	// PullNever passes --pull=never to `bashy oci run` so container execution
+	// never triggers an implicit image pull. Hardened implies PullNever.
+	PullNever bool
 	// PassPATH forwards PATH from env as -e PATH=... (needed with Hardened
 	// because --unsetenv-all clears the image's default PATH).
 	PassPATH bool
@@ -139,6 +143,9 @@ func (b BashyOCI) Argv(dir string, argv, env []string, s Spec) ([]string, error)
 		bin = "bashy"
 	}
 	out := []string{bin, "oci", "run", "--rm", "-i"}
+	if b.PullNever || b.Hardened {
+		out = append(out, "--pull=never")
+	}
 	if !b.AllowNetwork {
 		out = append(out, "--network=none")
 	}
