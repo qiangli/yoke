@@ -167,7 +167,7 @@ func TestDOMStreamDiffNeverReplacesEditedNeedRow(t *testing.T) {
 	var out string
 	probe := fmt.Sprintf(`(function(){
 	  const row = document.querySelector("#bd-needs .bd-need");
-	  const input = row.querySelector("input[type=text]");
+	  const input = row.querySelector("textarea");
 	  window.__row = row;
 	  input.focus(); input.value = "half-typed reason";
 	  applyDiff([{kind:"need", key:%q, op:"upsert",
@@ -181,7 +181,7 @@ func TestDOMStreamDiffNeverReplacesEditedNeedRow(t *testing.T) {
 		chromedp.Navigate(base+"/sprint/"),
 		// The list lives in the planning panel, opened from the one box.
 		clickStill(`bashy-needs button.plan`),
-		chromedp.WaitVisible(`#bd-needs .bd-need input[type=text]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`#bd-needs .bd-need textarea`, chromedp.ByQuery),
 		chromedp.Evaluate(probe, &out),
 	); err != nil {
 		t.Fatal(err)

@@ -450,6 +450,31 @@
     if (current() === a && !terminal.hidden && !terminal.disabled) terminal.click();
   }
   document.addEventListener('today-wait-open', e => openWaitingTerminal(e.detail.session));
+  // "Discuss with" on a request card (dashboard.js). The reference waits in the
+  // message field for the person's words; it is never sent from here.
+  function openDiscuss() {
+    let ask;
+    try { ask = JSON.parse(sessionStorage.getItem('today.discuss')); } catch {}
+    if (!ask || !agents.length) return;
+    try { sessionStorage.removeItem('today.discuss'); } catch {}
+    const named = a => [a.name, a.memberName, a.nick].includes(ask.from);
+    const takes = a => a.running && !a.stopped && !a.one_shot;
+    const write = a => {
+      choose(a);
+      if (current() !== a) return;
+      if (!input.value.includes(ask.draft.trim())) input.value = ask.draft + input.value;
+      drafts.write(input.value);
+      input.focus({preventScroll: true});
+      input.scrollIntoView({block: 'nearest'});
+      input.setSelectionRange(input.value.length, input.value.length);
+    };
+    const asker = agents.find(a => named(a) && takes(a));
+    if (asker) return write(asker);
+    const boss = bossOf(agents.find(named) || {});
+    const offer = boss && el('button', {type: 'button', id: 'today-chat-boss'}, 'Discuss with ' + boss.nick);
+    if (offer) offer.onclick = () => { notice.replaceChildren(); write(boss); };
+    status(ask.label + ' is not running now.', offer);
+  }
   const seatName = /^(?:(manager|supervisor):[1-9][0-9]*|(?:window|member):[a-f0-9]{32})$/;
   // Use the same controls around the local feed, the hosted frame and the
   // hosted text view. Neither pane is remounted when the layout changes.
@@ -721,7 +746,8 @@
             e.preventDefault();
             return location.assign('login?next=%2Ftoday%2F');
           }
-          if (a.pathname !== home) return;
+          // A request card's own link opens the chat around it (dashboard.js).
+          if (a.pathname !== home || a.matches('.discuss, .ask-back')) return;
           e.preventDefault();
           const seat = new URL(a.href).searchParams.get('seat') || '';
           if (!seatName.test(seat)) return beside([...nav.children].find(l => l.pathname === home));
@@ -761,6 +787,11 @@
       }
     } catch {}
     if (asked) reveal(slot);
+    document.addEventListener('today-discuss', () => {
+      if (closed) toggle('');
+      else reveal(slot);
+      openDiscuss();
+    });
     let lastReply;
     return messages => {
       const latest = (messages || []).findLast(m => m.role !== 'owner');
@@ -2542,6 +2573,7 @@
         openRooms = [];
       }
       roster();
+      openDiscuss();
       if (data.needs_assistant && account && current()?.seat === 'assistant') status(
         'Choose an assistant on your computer.');
       else if (account && pending?.auto && !send.disabled && current()?.seats.includes(pending.seat))

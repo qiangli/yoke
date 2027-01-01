@@ -147,9 +147,9 @@ func TestDOMSprintNeedsYouReportsStandApart(t *testing.T) {
 			asks: asks.map(r => r.querySelector('.t').textContent),
 			askLines: asks.map(r => [...r.querySelectorAll('.acts > *')].map(x => x.className + '=' +
 				[...x.childNodes].map(y => y.textContent.trim()).filter(Boolean).join(' ')).join('|')),
-			askInputs: asks.map(r => r.querySelectorAll('input[type=text]').length),
+			askInputs: asks.map(r => r.querySelectorAll('textarea').length),
 			reasonFirst: asks.map(r => {
-				const i = r.querySelector('input[type=text]'), b = r.querySelector('.acts button');
+				const i = r.querySelector('textarea'), b = r.querySelector('.acts button');
 				return !!i && !!b && !!(i.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 			}),
 			group: !!group,
@@ -159,7 +159,7 @@ func TestDOMSprintNeedsYouReportsStandApart(t *testing.T) {
 			countInLine: !!s && !!c && !!a && !!b && b.width > 30 && b.height > 8 && b.left >= a.left - 1 && b.right <= a.right + 1 &&
 				b.top >= a.top - 1 && b.bottom <= a.bottom + 1,
 			reports: fold ? [...fold.querySelectorAll('.bd-need.report')].map(r => r.querySelector('.t').textContent) : [],
-			reportControls: group ? group.querySelectorAll('.bd-need button, .bd-need input').length : -1,
+			reportControls: group ? group.querySelectorAll('.bd-need button, .bd-need textarea').length : -1,
 			buttons: group ? [...group.querySelectorAll(':scope > .acts button')].map(b => b.textContent) : [],
 			clearWhileFolded: !!clear && !fold.contains(clear) && !fold.open && shown(clear),
 			effect: group && group.querySelector(':scope > .acts .decline') ? group.querySelector(':scope > .acts .decline').textContent : '',

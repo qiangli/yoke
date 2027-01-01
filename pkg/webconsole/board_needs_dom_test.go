@@ -159,7 +159,7 @@ func TestDOMSprintNeedsYouAnswerButtons(t *testing.T) {
 		clickStill(`bashy-needs button.plan`),
 		chromedp.WaitVisible(`#bd-needs .bd-need button`, chromedp.ByQuery),
 		chromedp.Evaluate(`[...document.querySelectorAll("#bd-needs .acts button")].map(b=>b.textContent).join("|")`, &labels),
-		chromedp.SendKeys(`#bd-needs input[type=text]`, "tests green", chromedp.ByQuery),
+		chromedp.SendKeys(`#bd-needs textarea`, "tests green", chromedp.ByQuery),
 		chromedp.Click(`#bd-needs button.rec`, chromedp.ByQuery),
 		chromedp.Poll(`!document.querySelector("#bd-needs .bd-need")`, nil),
 		chromedp.Text(`bashy-needs`, &boxAfter, chromedp.ByQuery),
@@ -230,14 +230,14 @@ func TestDOMSprintNeedsYouPreservesTypingAcrossRefreshes(t *testing.T) {
 		chromedp.Navigate(base+"/sprint/"),
 		// The list lives in the planning panel, opened from the one box.
 		clickStill(`bashy-needs button.plan`),
-		chromedp.WaitVisible(`#bd-needs .bd-need input[type=text]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`#bd-needs .bd-need textarea`, chromedp.ByQuery),
 		// Type into the first row, leave the caret mid-word, and remember the
 		// exact row, input and first option button.
-		chromedp.Focus(`#bd-needs .bd-need[data-need="aaaa1111"] input[type=text]`, chromedp.ByQuery),
-		chromedp.SendKeys(`#bd-needs .bd-need[data-need="aaaa1111"] input[type=text]`, "my typed reason", chromedp.ByQuery),
+		chromedp.Focus(`#bd-needs .bd-need[data-need="aaaa1111"] textarea`, chromedp.ByQuery),
+		chromedp.SendKeys(`#bd-needs .bd-need[data-need="aaaa1111"] textarea`, "my typed reason", chromedp.ByQuery),
 		chromedp.Evaluate(`(() => {
 			const row = document.querySelector('#bd-needs .bd-need[data-need="aaaa1111"]');
-			const input = row.querySelector('input[type=text]');
+			const input = row.querySelector('textarea');
 			input.setSelectionRange(3, 3);
 			window.__needRow = row; window.__needInput = input;
 			window.__needOption = row.querySelector('button');
@@ -259,10 +259,10 @@ func TestDOMSprintNeedsYouPreservesTypingAcrossRefreshes(t *testing.T) {
 		]})`, nil),
 		chromedp.Evaluate(`JSON.stringify((() => {
 			const row = document.querySelector('#bd-needs .bd-need[data-need="aaaa1111"]');
-			const input = row && row.querySelector('input[type=text]');
+			const input = row && row.querySelector('textarea');
 			const other = document.querySelector('#bd-needs .bd-need[data-need="bbbb2222"]');
-			const link = row && row.querySelector('.meta .conversation-link');
-			const otherLink = other && other.querySelector('.meta .conversation-link');
+			const link = row && row.querySelector('.talk .conversation-link');
+			const otherLink = other && other.querySelector('.talk .conversation-link');
 			return {
 				sameRow: row === window.__needRow,
 				sameInput: input === window.__needInput,
@@ -296,7 +296,7 @@ func TestDOMSprintNeedsYouPreservesTypingAcrossRefreshes(t *testing.T) {
 	if got["otherTitle"] != "decision: Second question CHANGED" {
 		t.Errorf("untouched row should be rebuilt with changed data: %v", got)
 	}
-	if !strings.Contains(got["linkHref"].(string), "dm=agent-one") || got["linkLabel"] != "Chat 1:1 with agent-one" {
+	if !strings.Contains(got["linkHref"].(string), "dm=agent-one") || got["linkLabel"] != "Discuss with agent-one" {
 		t.Errorf("chat link = %v, want a dm link to the asker agent-one", got)
 	}
 	if got["otherLink"] != false {
@@ -314,7 +314,7 @@ func TestDOMSprintNeedsYouPreservesTypingAcrossRefreshes(t *testing.T) {
 			rows: document.querySelectorAll('#bd-needs .bd-need').length,
 			gone: !document.querySelector('#bd-needs .bd-need[data-need="bbbb2222"]'),
 			sameRow: document.querySelector('#bd-needs .bd-need[data-need="aaaa1111"]') === window.__needRow,
-			value: document.querySelector('#bd-needs .bd-need[data-need="aaaa1111"] input[type=text]').value,
+			value: document.querySelector('#bd-needs .bd-need[data-need="aaaa1111"] textarea').value,
 			focused: document.activeElement === window.__needInput,
 		})`, &after),
 	); err != nil {
@@ -802,7 +802,7 @@ func TestDOMNeedsLogin(t *testing.T) {
 		chromedp.SendKeys("input[name=password]", "fixture", chromedp.ByQuery),
 		opens(chromedp.Click("button[type=submit]", chromedp.ByQuery)),
 		chromedp.WaitReady("#bd-plan", chromedp.ByQuery),
-		chromedp.Poll(`location.pathname==="/sprint/" && !document.querySelector("#bd-plan").hidden && document.querySelectorAll("#bd-needs input").length===4`, nil, chromedp.WithPollingTimeout(10*time.Second)),
+		chromedp.Poll(`location.pathname==="/sprint/" && !document.querySelector("#bd-plan").hidden && document.querySelectorAll("#bd-needs textarea").length===4`, nil, chromedp.WithPollingTimeout(10*time.Second)),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -833,7 +833,7 @@ func TestDOMNeedsLogin(t *testing.T) {
 		note := ""
 		if i >= 2 {
 			note = "reviewed"
-			if err := chromedp.Run(ctx, chromedp.SendKeys(row+" input", note, chromedp.ByQuery)); err != nil {
+			if err := chromedp.Run(ctx, chromedp.SendKeys(row+" textarea", note, chromedp.ByQuery)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -877,8 +877,8 @@ func TestDOMNeedsGroups(t *testing.T) {
    } finally { window.fetch=saved; }
    board.outposts.two={mount:"//other.invalid/",can_answer:true};
    window.bashyBoard.renderNeeds(board,host);
-   return path==="/one/api/sprint/needs/same" && links.join()==="/one/login,/two/login" && host.querySelectorAll("[data-outpost=one] input").length===2 &&
-     !host.querySelector("[data-outpost=two] input") && host.querySelectorAll(".need-host a").length===0 &&
+   return path==="/one/api/sprint/needs/same" && links.join()==="/one/login,/two/login" && host.querySelectorAll("[data-outpost=one] textarea").length===2 &&
+     !host.querySelector("[data-outpost=two] textarea") && host.querySelectorAll(".need-host a").length===0 &&
      host.querySelectorAll("button.copy").length===3;
  })()`, &ok)); err != nil || !ok {
 		t.Fatalf("grouping %v: %v", ok, err)

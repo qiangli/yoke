@@ -74,7 +74,9 @@
     .bd-need .opt .name { display: block; font-weight: 400; }
     .bd-need .plain, .bd-need .decline, .bd-need .reason { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
     .bd-need .decline { margin-top: .3rem; padding-top: .35rem; border-top: 1px dashed var(--border); }
-    .bd-need .reason input { flex: 1 1 12rem; }
+    .bd-need .reason textarea { flex:1 1 100%; box-sizing:border-box; width:100%; resize:vertical; font:inherit; font-size:16px; line-height:1.4; padding:.4rem .6rem; border:1px solid var(--border); border-radius:.45rem; color:var(--foreground); background:var(--card); }
+    .bd-need .talk { margin-top:.35rem; }
+    .bd-need .conversation-link.discuss { display:inline-flex; align-items:center; gap:.4rem; box-sizing:border-box; width:auto; height:auto; min-width:44px; min-height:44px; max-width:100%; flex:none; margin:0; padding:.4rem .8rem; color:var(--foreground); }
     .bd-need .what { margin-top: .15rem; }
     .bd-need .opt .note { display: block; font-weight: 400; font-size: .78rem; color: var(--muted-foreground); }
     .bd-need code { font-size: .78rem; }
@@ -83,7 +85,7 @@
     .bd-reports summary { cursor: pointer; }
     .bd-reports summary .meta { margin-left: .4rem; }
     .bd-reports .bd-need { border-top: 0; padding: .35rem 0; }
-    bashy-trip .bd-need button, bashy-trip .bd-need input {
+    bashy-trip .bd-need button {
       padding: .4rem .6rem; border: 1px solid var(--border); border-radius: .45rem;
       color: var(--foreground); background: var(--card);
     }
@@ -323,11 +325,84 @@
     return button;
   }
 
+  // A value this tab keeps from page to page. No value clears it.
+  const keep = (key, value) => {
+    try {
+      if (value === undefined) return sessionStorage.getItem(key);
+      if (value) sessionStorage.setItem(key, value); else sessionStorage.removeItem(key);
+    } catch {}
+    return null;
+  };
+
+  // talkTo makes a link open the 1:1 chat with the asker, with a reference to
+  // the request ready in the message field. The chat only holds it: nothing is
+  // sent, and nothing written there answers the request. Today's chat finds the
+  // session that runs now; where it cannot be opened, Meet takes the words.
+  function talkTo(a, n, mount) {
+    const draft = 'About your request "' + String(n.title || n.description || "").replace(/\s+/g, " ").trim() + '" (#' + n.short + "): ";
+    const today = new URL("today/", mount);
+    const held = mount.pathname === base.pathname && (!!document.getElementById("today-chat-card") ||
+      today.pathname === "/today/" && !!document.querySelector('.page-links a[href="today/"]'));
+    if (!held) {
+      const meet = new URL("meet/", mount);
+      meet.searchParams.set("dm", n.from);
+      meet.searchParams.set("draft", draft);
+      a.href = meet.href;
+    } else a.href = today.href;
+    a.addEventListener("click", (e) => {
+      keep("needs.back", JSON.stringify({ id: n.id || n.short, page: location.pathname, at: Date.now() }));
+      if (!held) return;
+      keep("today.discuss", JSON.stringify({ from: n.from, label: n.from_label || n.from, draft }));
+      // The chat is on this page, or around it: open it here.
+      const chat = document.getElementById("today-chat-card") ? window :
+        window.parent !== window && window.parent.document.getElementById("today-chat-card") ? window.parent : null;
+      if (chat) {
+        e.preventDefault();
+        chat.document.dispatchEvent(new chat.Event("today-discuss"));
+        return;
+      }
+      const here = document.querySelector(".page-links a[aria-current][data-beside]");
+      keep("today.chat", "open");
+      keep("today.beside", here?.pathname || "");
+    });
+  }
+
+  // Back from the chat, the person is shown the card they left. The page held
+  // beside the chat shows it too, and leaves the mark for the way back.
+  let leftCardShown = false;
+  function showLeftCard(host) {
+    let back;
+    try { back = JSON.parse(keep("needs.back")); } catch {}
+    if (leftCardShown || !back || back.page !== location.pathname || back.at >= performance.timeOrigin ||
+      Date.now() - back.at > 3600000) return;
+    const row = host.querySelector('.bd-need[data-need-id="' + CSS.escape(back.id) + '"]');
+    if (!row) return;
+    // On the board the list stands in a panel, closed on a new visit.
+    if (!row.offsetParent && host.id === "bd-needs") document.dispatchEvent(new CustomEvent("bashy-plan", { detail: { still: true } }));
+    if (!row.offsetParent) return;
+    leftCardShown = true;
+    if (window.top === window) keep("needs.back", "");
+    // After the browser has put back its own scroll position. Only this
+    // window moves: a held page must not move the one around it.
+    setTimeout(() => {
+      const r = row.getBoundingClientRect();
+      window.scrollTo(0, scrollY + r.top - Math.max(0, innerHeight - r.height) / 2);
+    }, 100);
+  }
+
+  // The reason box grows with its words up to half the screen. It never
+  // shrinks one the person dragged larger.
+  function grow(box) {
+    if (!box.clientHeight) return;
+    const height = Math.min(box.scrollHeight + box.offsetHeight - box.clientHeight, innerHeight / 2);
+    if (height > box.offsetHeight) box.style.height = height + "px";
+  }
+
   // askBack offers to ask the requester what happens: the same 1:1 chat the
   // card links to beside the asker's name, as a control with words on it.
-  function askBack(n) {
+  function askBack(n, mount) {
     const a = el("a", "btn ask-back", "Ask " + (n.from_label || n.from) + " for details");
-    a.href = conversationLink("dm", n.from, "").href;
+    talkTo(a, n, mount);
     return a;
   }
 
@@ -339,7 +414,7 @@
   // the open sprint cards already follow.
   function needRowInUse(row) {
     if (row.contains(document.activeElement) || row.matches(":hover")) return true;
-    const input = row.querySelector("input[type=text]");
+    const input = row.querySelector("textarea");
     return !!input && input.value !== "";
   }
 
@@ -426,7 +501,7 @@
       for (const n of items) {
         const row = [...existing].find((r) => isRow(r, n));
         if (row && reachable && row.dataset.mount === mount.href &&
-            !!row.querySelector("input") === !!canAnswer && needRowInUse(row)) {
+            !!row.querySelector("textarea") === !!canAnswer && needRowInUse(row)) {
           existing.delete(row);
           ref = row;
           continue;
@@ -445,6 +520,7 @@
     const reports = ns.filter((n) => n.report);
     const local = reports.every(n => !n.outpost || d.outposts?.[n.outpost]?.mount === base.pathname);
     renderReports(reports, local && d.can_answer, host, onAnswered);
+    showLeftCard(host);
   }
 
   // renderReports draws the reports that need no decision as one group after
@@ -602,10 +678,6 @@
     if (!n.description && n.sprint) addBit("sprint " + n.sprint);
     if (n.from) {
       if (!n.description) addBit("from " + (n.from_label || n.from));
-      // The same 1:1 chat link the sprint card puts beside its manager's name,
-      // here beside the asker: 'from AGENT' is who to talk to about this request.
-      // An unknown asker (no from) gets no link — there is nobody to address.
-      meta.append(conversationLink("dm", n.from, "Chat 1:1 with " + (n.from_label || n.from)));
     }
     if (n.risk && n.risk.length) addBit("risk " + n.risk.join(", "));
     if (n.precedent) addBit("recommended by " + n.precedent);
@@ -652,19 +724,39 @@
     ];
     const optionLabel = (o) => optionParts(o).map((p) => p.textContent).join(" ");
     for (const text of facts) box.append(el("div", "meta what", text));
+    // 'from AGENT' is who to talk to about this request. An unknown asker gets
+    // no control: there is nobody to address.
+    if (n.from) {
+      const words = "Discuss with " + (n.from_label || n.from);
+      const chat = conversationLink("dm", n.from, words);
+      chat.classList.add("btn", "discuss");
+      chat.append(el("span", null, words));
+      talkTo(chat, n, mount);
+      const talk = el("div", "talk");
+      talk.append(chat);
+      box.append(talk);
+    }
     // A report needs no answer: there is nothing to choose and nothing to sign in for.
     if (report) return box;
     if (!hasDetails) {
       const none = el("div", "meta what", "The agent gave no details");
-      if (n.from) none.append(document.createTextNode(" "), askBack(n));
+      if (n.from) none.append(document.createTextNode(" "), askBack(n, mount));
       acts.append(none);
     }
     if (canAnswer) {
       // The reason goes with every answer, so it comes before them all, not
       // after decline as if it were decline's own.
-      const reason = el("input");
-      reason.type = "text";
+      const reason = el("textarea");
+      reason.rows = 3;
       reason.setAttribute("aria-label", "Reason for " + n.title);
+      // Typed words also outlast the page: the chat and back, or a reload.
+      const draftKey = "need.reason." + (n.id || n.short);
+      reason.value = keep(draftKey) || "";
+      reason.addEventListener("input", () => { keep(draftKey, reason.value); grow(reason); });
+      reason.addEventListener("focus", () => grow(reason));
+      if (reason.value) new ResizeObserver((_, watch) => {
+        if (reason.clientHeight) { watch.disconnect(); grow(reason); }
+      }).observe(reason);
       const why = el("label", "reason");
       why.append(el("span", "meta", "Reason (optional), sent with any answer"), reason);
       acts.append(why);
@@ -682,6 +774,7 @@
           btn.disabled = false;
           return;
         }
+        keep(draftKey, "");
         onAnswered?.(); // live feeds already deliver the change as a diff
       };
       for (const o of ranked) {

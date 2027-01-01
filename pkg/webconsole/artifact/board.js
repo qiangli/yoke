@@ -1920,12 +1920,14 @@ async function renderRunbooks() {
 // and backlog from `bashy sprint agenda`, and a conversation with the steward.
 // A conversation message decides nothing; only an answer to a request does.
 
-function openPlan() {
+// still: opened for a person who is looking elsewhere, as in the chat beside
+// this page; nothing is scrolled.
+function openPlan(e) {
   const panel = $("bd-plan");
   panel.hidden = false;
   if (state.data) renderTalk(state.data);
   loadAgenda();
-  panel.scrollIntoView({ block: "nearest" });
+  if (!e?.detail?.still) panel.scrollIntoView({ block: "nearest" });
 }
 
 async function loadAgenda() {

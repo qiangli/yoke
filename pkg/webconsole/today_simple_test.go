@@ -172,7 +172,7 @@ func clickChat(label string) chromedp.Action {
 	return chromedp.Tasks{chromedp.ScrollIntoView(target, chromedp.BySearch), chromedp.Sleep(60 * time.Millisecond), chromedp.Click(target, chromedp.BySearch)}
 }
 func typeChat(text string) chromedp.Action {
-	return chromedp.SendKeys("textarea", text, chromedp.ByQuery)
+	return chromedp.SendKeys("#today-chat-input", text, chromedp.ByQuery)
 }
 func TestTodayAskAssistant(t *testing.T) {
 	ctx, f := visitChat(t)
