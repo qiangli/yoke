@@ -68,6 +68,15 @@ func readsHere(readers, hosts []string) bool {
 	return false
 }
 
+// hasQualifiedSeat reports whether any seat in readers carries a host part
+// that could match an account profile id once the profile can be read again.
+func hasQualifiedSeat(readers []string) bool {
+	return slices.ContainsFunc(readers, func(seat string) bool {
+		_, _, ok := bus.SplitSeatAddress(seat)
+		return ok
+	})
+}
+
 // StoreFetchWindow is how long a store refreshed from its remote is read
 // from this host's copy instead of being fetched again. New posts arrive
 // through the hub buffer; a store fetch only catches posts that never
@@ -414,6 +423,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			var profileHeld bool
 			storeErrs[i] = visitSharedStore(ctx, store, window, &fileMu, func(path string, data []byte) error {
 				parts := strings.Split(path, "/")
 				if len(parts) < 3 || parts[2] != "msg" {
@@ -480,11 +490,18 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 						return err
 					}
 				}
-				if readers != nil && !readsHere(append(readers, ev.From), []string{host, ownerHost, profile.ID}) {
-					if profileErr != nil && slices.ContainsFunc(readers, func(seat string) bool { return strings.HasPrefix(seat, contactHumanSeat("")) }) {
-						return profileErr // it may be for this account's person
+				if readers != nil {
+					audience := append(slices.Clone(readers), ev.From)
+					if !readsHere(audience, []string{host, ownerHost, profile.ID}) {
+						if profileErr != nil && hasQualifiedSeat(audience) {
+							if !profileHeld {
+								profileHeld = true
+								intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: store %q posts held pending: %v", store, profileErr))
+							}
+							return feed.ErrStoreFilePending
+						}
+						return nil
 					}
-					return nil
 				}
 				ev.storage = store
 				ev.Session = ""
