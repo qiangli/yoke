@@ -9,6 +9,7 @@ package kb_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -364,4 +365,163 @@ func TestConfirmOfferC04OnlyPersonConfirmationCounts(t *testing.T) {
 	if p2.Status != kb.StatusValidated || !kb.Confirmed(p2) || !strings.HasPrefix(p2.Evidence, "person sha256:") {
 		t.Fatalf("person confirmed page = status:%q evidence:%q confirmed:%v", p2.Status, p2.Evidence, kb.Confirmed(p2))
 	}
+}
+
+type reviewChangingReader struct {
+	change func()
+	done   bool
+}
+
+func (r *reviewChangingReader) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, io.EOF
+	}
+	r.done = true
+	r.change()
+	return copy(p, []byte("y\n")), nil
+}
+
+func TestReviewOfferRejectsChangedText(t *testing.T) {
+	store := kb.Open(t.TempDir())
+	old := kb.PersonCheck
+	kb.PersonCheck = func() error { return nil }
+	defer func() { kb.PersonCheck = old }()
+	page := &kb.Page{Slug: "fixture", Type: kb.TypeLesson, Title: "Synthetic lesson", Description: "WHEN testing", Body: "Original reviewed text", Status: kb.StatusCandidate}
+	if err := store.Write(page, "add"); err != nil {
+		t.Fatal(err)
+	}
+	store.RecordOpen(page.Slug)
+	in := &reviewChangingReader{change: func() {
+		p, err := store.Load(page.Slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Body = "Different text never offered"
+		if err := store.Write(p, "update"); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	var out bytes.Buffer
+	result := kb.OfferStoryConfirm(kb.StoryConfirmOptions{
+		StoryID:     "fixture-story",
+		Since:       time.Now().Add(-time.Minute),
+		Stores:      []kb.ConfirmStore{{Ring: "dir", Store: store}},
+		Interactive: true,
+		In:          in,
+		Out:         &out,
+	})
+	if len(result.Offered) != 1 {
+		t.Fatalf("fixture not offered: %+v", result)
+	}
+	p, err := store.Load(page.Slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kb.Confirmed(p) {
+		t.Fatalf("changed, unoffered body received person confirmation: body=%q confirmed=%v", p.Body, result.Confirmed)
+	}
+	if !strings.Contains(out.String(), "was not confirmed") {
+		t.Fatalf("expected plain explanation when page text changed, got:\n%s", out.String())
+	}
+}
+
+func TestConfirmOfferC04ShownTextAndEligibilityRechecked(t *testing.T) {
+	root := isolate(t)
+	t.Setenv(ask.PersonProofEnv, "")
+
+	t.Run("removed", func(t *testing.T) {
+		store := kb.Open(filepath.Join(root, "removed-kb"))
+		page := &kb.Page{Slug: "gone-page", Type: kb.TypeLesson, Title: "Gone", Description: "WHEN testing removal", Body: "Initial text", Status: kb.StatusCandidate}
+		writeConfirmPage(t, store, page)
+		store.RecordOpen(page.Slug)
+		in := &reviewChangingReader{change: func() {
+			if err := os.Remove(store.PagePath(page.Slug)); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		var out bytes.Buffer
+		res := kb.OfferStoryConfirm(kb.StoryConfirmOptions{
+			StoryID: "story-removed", Since: time.Now().Add(-time.Minute),
+			Stores: []kb.ConfirmStore{{Ring: "dir", Store: store}}, Interactive: true, In: in, Out: &out,
+		})
+		if len(res.Offered) != 1 || len(res.Confirmed) != 0 {
+			t.Fatalf("removed page result = %+v", res)
+		}
+		if _, err := os.Stat(store.PagePath(page.Slug)); !os.IsNotExist(err) {
+			t.Fatalf("removed page was recreated: err=%v", err)
+		}
+		if !strings.Contains(out.String(), "was not confirmed") || !strings.Contains(out.String(), "removed") {
+			t.Fatalf("expected plain removal notice, got:\n%s", out.String())
+		}
+	})
+
+	t.Run("turned-into-rule", func(t *testing.T) {
+		store := kb.Open(filepath.Join(root, "rule-kb"))
+		page := &kb.Page{Slug: "became-rule", Type: kb.TypeLesson, Title: "Same title", Description: "WHEN same", Body: "Same body", Status: kb.StatusCandidate}
+		writeConfirmPage(t, store, page)
+		store.RecordOpen(page.Slug)
+		in := &reviewChangingReader{change: func() {
+			p, err := store.Load(page.Slug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Type = kb.TypeRule
+			p.RuleKey = strings.Repeat("f", 64)
+			if err := store.Write(p, "approval-rule"); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		var out bytes.Buffer
+		res := kb.OfferStoryConfirm(kb.StoryConfirmOptions{
+			StoryID: "story-rule", Since: time.Now().Add(-time.Minute),
+			Stores: []kb.ConfirmStore{{Ring: "dir", Store: store}}, Interactive: true, In: in, Out: &out,
+		})
+		if len(res.Offered) != 1 || len(res.Confirmed) != 0 {
+			t.Fatalf("rule page result = %+v", res)
+		}
+		p, err := store.Load(page.Slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kb.Confirmed(p) || p.Status != kb.StatusCandidate {
+			t.Fatalf("page turned into rule was confirmed: status=%s confirmed=%v", p.Status, kb.Confirmed(p))
+		}
+		if !strings.Contains(out.String(), "was not confirmed") || !strings.Contains(out.String(), "approval rule") {
+			t.Fatalf("expected plain rule notice, got:\n%s", out.String())
+		}
+	})
+
+	t.Run("forgotten", func(t *testing.T) {
+		store := kb.Open(filepath.Join(root, "forgotten-kb"))
+		page := &kb.Page{Slug: "became-forgotten", Type: kb.TypeLesson, Title: "Same title", Description: "WHEN same", Body: "Same body", Status: kb.StatusCandidate}
+		writeConfirmPage(t, store, page)
+		store.RecordOpen(page.Slug)
+		in := &reviewChangingReader{change: func() {
+			p, err := store.Load(page.Slug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Forget(p, "obsolete", time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		var out bytes.Buffer
+		res := kb.OfferStoryConfirm(kb.StoryConfirmOptions{
+			StoryID: "story-forgotten", Since: time.Now().Add(-time.Minute),
+			Stores: []kb.ConfirmStore{{Ring: "dir", Store: store}}, Interactive: true, In: in, Out: &out,
+		})
+		if len(res.Offered) != 1 || len(res.Confirmed) != 0 {
+			t.Fatalf("forgotten page result = %+v", res)
+		}
+		p, err := store.Load(page.Slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kb.Confirmed(p) || p.Status != kb.StatusCandidate {
+			t.Fatalf("forgotten page was confirmed: status=%s confirmed=%v", p.Status, kb.Confirmed(p))
+		}
+		if !strings.Contains(out.String(), "was not confirmed") {
+			t.Fatalf("expected plain inactive notice, got:\n%s", out.String())
+		}
+	})
 }

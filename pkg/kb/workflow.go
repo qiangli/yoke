@@ -8,10 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
 	"github.com/spf13/cobra"
@@ -104,7 +102,7 @@ func workflowBody(w WorkflowLearning) string {
 }
 
 func workflowLock(s *Store) (*lockfile.Lock, error) {
-	return lockfile.AcquireWithin(filepath.Join(s.dir, ".workflow.lock"), 5*time.Second, lockfile.Holder{Name: ToolID(), Intent: "record workflow candidate"})
+	return s.writeLock("record workflow candidate")
 }
 
 func newWorkflowCmd(dir, ring *string) *cobra.Command {
@@ -263,7 +261,7 @@ func proposeWorkflow(dir, ring string, w WorkflowLearning, apply bool, verify Wo
 		p.Workflow = &w
 		p.Body = workflowBody(w)
 		if apply {
-			if err := s.Write(p, "workflow-propose"); err != nil {
+			if err := s.writeUnlocked(p, "workflow-propose"); err != nil {
 				return nil, err
 			}
 		}

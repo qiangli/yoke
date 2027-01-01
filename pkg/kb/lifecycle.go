@@ -106,6 +106,11 @@ func (s *Store) Tombstone(slug string) (*kblife.Tombstone, error) {
 
 // Forget writes p's tombstone to the journal. The page file is never touched.
 func (s *Store) Forget(p *Page, reason string, at time.Time) (kblife.Tombstone, error) {
+	lock, err := s.writeLock("forget " + p.Slug)
+	if err != nil {
+		return kblife.Tombstone{}, err
+	}
+	defer lock.Release()
 	if prior, err := s.Tombstone(p.Slug); err != nil {
 		return kblife.Tombstone{}, err
 	} else if prior != nil {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/qiangli/coreutils/pkg/lockfile"
 
 	"github.com/qiangli/yoke/git"
 	"github.com/qiangli/yoke/pkg/ref"
@@ -204,11 +205,27 @@ func (s *Store) LiveRelations() ([]Relation, error) {
 	return (RelationRing{Dir: s.dir}).Live()
 }
 
+func (s *Store) writeLock(intent string) (*lockfile.Lock, error) {
+	return lockfile.AcquireWithin(filepath.Join(s.dir, ".workflow.lock"), 5*time.Second, lockfile.Holder{Name: ToolID(), Intent: intent})
+}
+
 // Write persists a page (atomic temp+rename), stamps timestamps, appends a
 // journal record, regenerates the index, and best-effort git-commits the
 // store. op names the mutation for the journal ("add", "update",
 // "supersede", "validate").
 func (s *Store) Write(p *Page, op string) error {
+	if p.Slug == "" {
+		return fmt.Errorf("kb: page has no slug")
+	}
+	lock, err := s.writeLock("write " + p.Slug)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	return s.writeUnlocked(p, op)
+}
+
+func (s *Store) writeUnlocked(p *Page, op string) error {
 	if p.Slug == "" {
 		return fmt.Errorf("kb: page has no slug")
 	}

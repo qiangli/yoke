@@ -2,6 +2,7 @@ package kb
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -339,15 +340,79 @@ func OfferStoryConfirm(opts StoryConfirmOptions) StoryConfirmResult {
 	}
 	selected := parseConfirmSelection(sc.Text(), cands)
 	for _, c := range selected {
-		p, err := ConfirmPage(c.Store, c.Page.Slug)
+		asOf := opts.Now
+		if asOf.IsZero() {
+			asOf = time.Now().UTC()
+		}
+		p, err := confirmOfferedCandidate(c, asOf)
 		if err != nil {
-			fmt.Fprintf(errOut, "%v\n", err)
+			var skip *confirmSkipError
+			if errors.As(err, &skip) {
+				fmt.Fprintf(out, "%s\n", skip.Error())
+			} else {
+				fmt.Fprintf(errOut, "%v\n", err)
+			}
 			continue
 		}
 		res.Confirmed = append(res.Confirmed, p.Slug)
 		fmt.Fprintf(out, "confirmed %s\n", p.Slug)
 	}
 	return res
+}
+
+type confirmSkipError struct {
+	msg string
+}
+
+func (e *confirmSkipError) Error() string { return e.msg }
+
+// confirmOfferedCandidate confirms c only for the text that was shown.
+func confirmOfferedCandidate(c ConfirmCandidate, asOf time.Time) (*Page, error) {
+	if c.Store == nil || c.Page == nil {
+		return nil, errors.New("kb: missing confirmation candidate")
+	}
+	slug := c.Page.Slug
+	if err := PersonCheck(); err != nil {
+		return nil, fmt.Errorf("kb: confirm %s: %w", slug, err)
+	}
+	if strings.TrimSpace(c.ContentHash) == "" {
+		return nil, &confirmSkipError{msg: fmt.Sprintf("%s was not confirmed: no digest was recorded for the shown text.", slug)}
+	}
+	lock, err := c.Store.writeLock("confirm " + slug)
+	if err != nil {
+		return nil, fmt.Errorf("kb: confirm %s: %w", slug, err)
+	}
+	defer lock.Release()
+
+	p, err := c.Store.Load(slug)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, &confirmSkipError{msg: fmt.Sprintf("%s was not confirmed: the page was removed.", slug)}
+		}
+		return nil, fmt.Errorf("kb: confirm %s: %w", slug, err)
+	}
+	if IsApprovalRule(p) {
+		return nil, &confirmSkipError{msg: fmt.Sprintf("%s was not confirmed: the page is now an approval rule.", slug)}
+	}
+	tomb, err := c.Store.Tombstone(slug)
+	if err != nil {
+		return nil, fmt.Errorf("kb: confirm %s: %w", slug, err)
+	}
+	if p.Status == StatusSuperseded || PageState(p, tomb, asOf) != kblife.StateValid {
+		return nil, &confirmSkipError{msg: fmt.Sprintf("%s was not confirmed: the page is no longer active.", slug)}
+	}
+	if ConfirmEvidence(p) != c.ContentHash {
+		return nil, &confirmSkipError{msg: fmt.Sprintf("%s was not confirmed: the page text changed since it was shown.", slug)}
+	}
+	if Confirmed(p) {
+		return nil, &confirmSkipError{msg: fmt.Sprintf("%s was not confirmed: the page is already confirmed.", slug)}
+	}
+	p.Status = StatusValidated
+	p.Evidence = c.ContentHash
+	if err := c.Store.writeUnlocked(p, "confirm"); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 func parseConfirmSelection(answer string, cands []ConfirmCandidate) []ConfirmCandidate {

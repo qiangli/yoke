@@ -158,4 +158,71 @@ func TestTodoDoneOffersKBConfirmOnceAndRespectsPerson(t *testing.T) {
 	if strings.Contains(wontfixOut, "wontfix-tip") || strings.Contains(wontfixOut, "confirm") {
 		t.Fatalf("wontfix should not offer kb confirm:\n%s", wontfixOut)
 	}
+
+	// 5. If the shown page changes before confirmation, it is not confirmed,
+	//    a plain sentence says so, and the story stays done.
+	if err := store.Write(&kb.Page{
+		Slug: "changed-tip", Type: kb.TypeLesson, Title: "Changed tip",
+		Description: "WHEN text changes", Status: kb.StatusCandidate, Body: "Original body.",
+	}, "add"); err != nil {
+		t.Fatal(err)
+	}
+	out5, _, err := runTodoCLI(t, repoRoot, "", "add", "Fifth story")
+	if err != nil {
+		t.Fatalf("todo add 5: %v", err)
+	}
+	id5 := strings.Fields(out5)[1]
+	store.RecordOpen("changed-tip")
+
+	kb.IsInteractiveInput = func(io.Reader) bool { return true }
+	t.Setenv(ask.PersonProofEnv, "")
+	cmd := NewTodoCmd()
+	var out5Buf, err5Buf bytes.Buffer
+	cmd.SetOut(&out5Buf)
+	cmd.SetErr(&err5Buf)
+	cmd.SetIn(&changingConfirmReader{onRead: func() {
+		p, err := store.Load("changed-tip")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Body = "Different body."
+		if err := store.Write(p, "update"); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	cmd.SetArgs([]string{"--base-dir", repoRoot, "done", id5})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("todo done 5 should succeed and keep story done: %v", err)
+	}
+	if !strings.Contains(out5Buf.String(), "was not confirmed") {
+		t.Fatalf("expected plain explanation on stdout, got:\n%s", out5Buf.String())
+	}
+	p5, err := store.Load("changed-tip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kb.Confirmed(p5) || p5.Status != kb.StatusCandidate {
+		t.Fatalf("changed page must not be confirmed: status=%s confirmed=%v", p5.Status, kb.Confirmed(p5))
+	}
+	showOut5, _, err := runTodoCLI(t, repoRoot, "", "show", id5)
+	if err != nil {
+		t.Fatalf("todo show 5: %v", err)
+	}
+	if !strings.Contains(showOut5, "done") {
+		t.Fatalf("story did not stay done:\n%s", showOut5)
+	}
+}
+
+type changingConfirmReader struct {
+	onRead func()
+	done   bool
+}
+
+func (r *changingConfirmReader) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, io.EOF
+	}
+	r.done = true
+	r.onRead()
+	return copy(p, []byte("y\n")), nil
 }

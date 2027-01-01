@@ -56,7 +56,7 @@ func newValidateCmd(dir, ring *string) *cobra.Command {
 			}
 			p.Status = StatusValidated
 			p.Evidence = strings.TrimSpace(evidence)
-			if err := store.Write(p, "validate"); err != nil {
+			if err := store.writeUnlocked(p, "validate"); err != nil {
 				return err
 			}
 			fmt.Fprintf(c.OutOrStdout(), "validated %s\n", p.Slug)

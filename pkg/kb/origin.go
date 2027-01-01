@@ -200,13 +200,18 @@ func ConfirmPage(store *Store, slug string) (*Page, error) {
 	if err := PersonCheck(); err != nil {
 		return nil, fmt.Errorf("kb: confirm %s: %w", slug, err)
 	}
+	lock, err := store.writeLock("confirm " + slug)
+	if err != nil {
+		return nil, fmt.Errorf("kb: confirm %s: %w", slug, err)
+	}
+	defer lock.Release()
 	p, err := store.Load(slug)
 	if err != nil {
 		return nil, err
 	}
 	p.Status = StatusValidated
 	p.Evidence = ConfirmEvidence(p)
-	if err := store.Write(p, "confirm"); err != nil {
+	if err := store.writeUnlocked(p, "confirm"); err != nil {
 		return nil, err
 	}
 	return p, nil
