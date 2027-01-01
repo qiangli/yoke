@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
@@ -21,7 +22,7 @@ func ClimbPending(now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("approve: read the approval store: %w — check BASHY_ASK_DIR and retry bashy approve list", err)
 	}
-	var result error
+	result := team.CheckManagers(now, needHuman())
 	for _, r := range requests {
 		if dueForClimb(r, now) {
 			if _, decided := LoadDecision(r.ID); decided {
@@ -87,7 +88,10 @@ func dueForClimb(r Request, now time.Time) bool {
 	n := r.Approval.Need
 	return n.RequestRoute != nil &&
 		((n.CurrentLink == "owner" && n.OwnerNoticePending) ||
-			(n.CurrentLink != "owner" && !now.Before(n.NextClimb)))
+			(n.CurrentLink != "owner" && !now.Before(n.NextClimb)) ||
+			// Recheck availability under the same lock as a timeout. A live
+			// holder keeps the original deadline and no file is rewritten.
+			n.CurrentLink == "steward" || n.CurrentLink == "assistant" || strings.HasPrefix(n.CurrentLink, "conductor:"))
 }
 
 func climbPendingRequest(id string, now time.Time) error {

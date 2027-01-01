@@ -71,6 +71,7 @@ type Link struct {
 	Liveness role.Liveness `json:"liveness"`
 	instance string
 	ended    bool
+	away     bool // temporary question routing only, never ownership
 }
 
 type graph map[string]Link

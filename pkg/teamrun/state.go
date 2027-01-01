@@ -96,12 +96,19 @@ type Agent struct {
 
 func (a Agent) Done() bool { return a.State == Ended || a.State == Killed || a.State == Failed }
 
+// ManagerAbsence records temporary help, never ownership of a sprint.
+type ManagerAbsence struct {
+	Holder, Instance, Key, Recipient string
+	Last, Elapsed                    time.Duration
+	Notified                         bool
+}
 type State struct {
-	Pauses       map[string]PauseRequest `json:"pauses,omitempty"`
-	Groups       map[string]Group        `json:"groups,omitempty"`
-	ClosingPID   int                     `json:"closing_pid,omitempty"`
-	ClosingStart string                  `json:"closing_start,omitempty"`
-	Closing      []string                `json:"closing,omitempty"`
+	Away         map[int64]ManagerAbsence `json:"manager_absence,omitempty"`
+	Pauses       map[string]PauseRequest  `json:"pauses,omitempty"`
+	Groups       map[string]Group         `json:"groups,omitempty"`
+	ClosingPID   int                      `json:"closing_pid,omitempty"`
+	ClosingStart string                   `json:"closing_start,omitempty"`
+	Closing      []string                 `json:"closing,omitempty"`
 	// Named keeps the single-agent countdown independent of the launch gate.
 	Named       *State    `json:"named,omitempty"`
 	Target      string    `json:"target,omitempty"`
@@ -204,8 +211,16 @@ func Update(change func(*State) error) (State, error) {
 	if err != nil {
 		return st, err
 	}
+	before := st.State
 	if err := change(&st); err != nil {
 		return st, err
+	}
+	if st.State != before {
+		// No interval crossing a computer-wide stop or pause is chargeable.
+		for id, absence := range st.Away {
+			absence.Last = 0
+			st.Away[id] = absence
+		}
 	}
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {

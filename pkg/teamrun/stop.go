@@ -123,7 +123,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 			}
 			s.Named = &old
 		}
-		*s = State{Named: s.Named, Pauses: s.Pauses, Groups: s.Groups, Scoped: o.Named, Target: o.Target, Agents: waiting.Agents, State: Stopping, By: o.By, Words: o.Words, Kept: o.Kept, Now: o.Now, Began: began, Max: began.Add(o.Max), Driver: os.Getpid()}
+		*s = State{Away: s.Away, Named: s.Named, Pauses: s.Pauses, Groups: s.Groups, Scoped: o.Named, Target: o.Target, Agents: waiting.Agents, State: Stopping, By: o.By, Words: o.Words, Kept: o.Kept, Now: o.Now, Began: began, Max: began.Add(o.Max), Driver: os.Getpid()}
 		s.DriverStart, _ = room.PIDStart(s.Driver)
 		return nil
 	})
@@ -551,7 +551,7 @@ func Pause(by, words string, now time.Time) error {
 		if s.Named != nil && s.Named.State == Stopping && !s.Named.cutOff() {
 			return errors.New("an individual stop is in progress")
 		}
-		*s = State{Named: s.Named, Pauses: s.Pauses, Groups: s.Groups, State: Paused, By: by, Words: words, Began: now, Agents: s.Agents}
+		*s = State{Away: s.Away, Named: s.Named, Pauses: s.Pauses, Groups: s.Groups, State: Paused, By: by, Words: words, Began: now, Agents: s.Agents}
 		return nil
 	})
 	return err
