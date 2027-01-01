@@ -106,12 +106,40 @@ const (
 	TypeRunbook  = "runbook"
 	TypeDecision = "decision"
 	TypeFact     = "fact"
+	// TypeRule marks an approval-rule page created by bashy approve. It is
+	// deliberately excluded from ValidType so general knowledge commands do not
+	// author rules as ordinary pages.
+	TypeRule = "rule"
 
 	StatusCandidate  = "candidate"
 	StatusValidated  = "validated"
 	StatusStale      = "stale"
 	StatusSuperseded = "superseded"
 )
+
+// IsApprovalRule reports whether p holds a learned or configured approval rule
+// rather than general KB knowledge (type: rule or a non-empty rule_key).
+func IsApprovalRule(p *Page) bool {
+	if p == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(p.Type), TypeRule) || strings.TrimSpace(p.RuleKey) != ""
+}
+
+// ExcludeApprovalRules returns a new slice containing only non-approval-rule
+// pages, preserving order.
+func ExcludeApprovalRules(pages []*Page) []*Page {
+	if len(pages) == 0 {
+		return pages
+	}
+	out := make([]*Page, 0, len(pages))
+	for _, p := range pages {
+		if !IsApprovalRule(p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
 
 // Record forms — the SHAPE of a record, orthogonal to Type (the WHY). Two are
 // stored as a Page on disk: FormNote (description optional, body free — the

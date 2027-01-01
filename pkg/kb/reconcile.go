@@ -14,7 +14,7 @@ func NearDuplicate(pages []*Page, title, description string) *Page {
 	var best *Page
 	bestScore := 0.0
 	for _, p := range pages {
-		if p.Status == StatusSuperseded {
+		if p.Status == StatusSuperseded || IsApprovalRule(p) {
 			continue
 		}
 		if p.Slug == slug {

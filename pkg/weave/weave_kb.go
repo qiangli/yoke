@@ -80,7 +80,7 @@ func contextPagesForDiagnose(repoRoot string) []*kb.Page {
 	for _, dir := range []string{filepath.Join(repoRoot, kb.RepoSub), kb.DefaultDir()} {
 		ps, err := kb.Open(dir).List()
 		if err == nil {
-			pages = append(pages, ps...)
+			pages = append(pages, kb.ExcludeApprovalRules(ps)...)
 		}
 	}
 	return pages

@@ -234,6 +234,9 @@ func Search(pages []*Page, q Query) []Hit {
 func eligible(pages []*Page, q Query) []*Page {
 	var elig []*Page
 	for _, p := range pages {
+		if IsApprovalRule(p) {
+			continue
+		}
 		if p.Status == StatusSuperseded && !q.All {
 			continue
 		}

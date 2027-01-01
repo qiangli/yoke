@@ -76,6 +76,12 @@ type ShowEnvelope struct {
 	// envelope, and every error envelope, byte-unchanged.
 	Origin     string   `json:"origin,omitempty"`
 	Confirmed  *bool    `json:"confirmed,omitempty"`
+	// ApprovalRule, RuleKey and Note identify an approval-rule page
+	// (type: rule or rule_key) when shown directly via `kb show` (story
+	// c6bc7a418b40). Omitted for ordinary knowledge pages.
+	ApprovalRule bool   `json:"approval_rule,omitempty"`
+	RuleKey      string `json:"rule_key,omitempty"`
+	Note         string `json:"note,omitempty"`
 	Where      string   `json:"where,omitempty"`
 	Open       string   `json:"open,omitempty"`
 	Content    string   `json:"content,omitempty"`
@@ -230,9 +236,12 @@ type showResult struct {
 	ID         string
 	Title      string
 	Status     string
-	Origin     string
-	Confirmed  *bool
-	Where      string
+	Origin       string
+	Confirmed    *bool
+	ApprovalRule bool
+	RuleKey      string
+	Note         string
+	Where        string
 	Open       string
 	Content    string
 	Redacted   []string
@@ -255,6 +264,9 @@ func (r showResult) envelope() ShowEnvelope {
 		Status:        r.Status,
 		Origin:        r.Origin,
 		Confirmed:     r.Confirmed,
+		ApprovalRule:  r.ApprovalRule,
+		RuleKey:       r.RuleKey,
+		Note:          r.Note,
 		Where:         r.Where,
 		Open:          r.Open,
 		Content:       r.Content,
@@ -372,8 +384,9 @@ func runShowSlug(c *cobra.Command, slug, dir, ring, form string, jsonOut bool) e
 	}
 	// An OPEN is the use signal — the reader's judgement, not the
 	// ranker's own output. See pkg/kb/activation.go. Default pages are
-	// read-only, so nothing is recorded for them.
-	if !readOnly {
+	// read-only, and approval rules are policy records rather than knowledge
+	// pages, so nothing is recorded for them.
+	if !readOnly && !IsApprovalRule(p) {
 		store.RecordOpen(p.Slug)
 	}
 	// Where the text came from (story 6cda7aa26efd). The text form keeps
@@ -388,14 +401,24 @@ func runShowSlug(c *cobra.Command, slug, dir, ring, form string, jsonOut bool) e
 		title = OriginNotice(confirmed) + "\n" + QuoteLines(p.Title)
 		content = OutsideDisplay(p)
 	}
+	isRule := IsApprovalRule(p)
+	ruleNote := approvalRuleNotice(p)
+	ruleKey := ""
+	if isRule {
+		ruleKey = strings.TrimSpace(p.RuleKey)
+	}
 	life := pageLifecycle(c, store, p)
 	prop := pageProposal(c, store, p)
 	if jsonOut {
 		return showSuccess(c, true, showResult{
 			Outcome: OutcomeFound, Ref: "kb:" + p.Slug, Kind: "kb", ID: p.Slug,
 			Title: title, Status: p.Status, Origin: OriginOf(p), Confirmed: &confirmed,
+			ApprovalRule: isRule, RuleKey: ruleKey, Note: ruleNote,
 			Content: content, Lifecycle: life, Proposal: prop,
 		})
+	}
+	if ruleNote != "" {
+		fmt.Fprintln(c.ErrOrStderr(), ruleNote)
 	}
 	if !IsOutside(p) {
 		fmt.Fprintln(c.ErrOrStderr(), OriginTag(p))
@@ -521,7 +544,9 @@ func runShowKBNode(c *cobra.Command, n ref.Node, dir, ring, form string, jsonOut
 	if err != nil {
 		return fail(OutcomeError, p.Slug, err.Error())
 	}
-	store.RecordOpen(p.Slug)
+	if !IsApprovalRule(p) {
+		store.RecordOpen(p.Slug)
+	}
 	// The same provenance pair and outside-data rendering as the slug path
 	// (story 6cda7aa26efd): raw bytes on stdout for a page that is not
 	// outside, the origin label on stderr.
@@ -532,20 +557,43 @@ func runShowKBNode(c *cobra.Command, n ref.Node, dir, ring, form string, jsonOut
 		title = OriginNotice(confirmed) + "\n" + QuoteLines(n.Title)
 		content = OutsideDisplay(p)
 	}
+	isRule := IsApprovalRule(p)
+	ruleNote := approvalRuleNotice(p)
+	ruleKey := ""
+	if isRule {
+		ruleKey = strings.TrimSpace(p.RuleKey)
+	}
 	res := showResult{
 		Outcome: OutcomeFound, Ref: n.Ref, Kind: string(n.Kind), ID: n.ID,
 		Title: title, Status: n.Status, Origin: OriginOf(p), Confirmed: &confirmed,
+		ApprovalRule: isRule, RuleKey: ruleKey, Note: ruleNote,
 		Where: n.Where, Open: n.Open,
 		Content: content, Lifecycle: pageLifecycle(c, store, p), Proposal: pageProposal(c, store, p),
 	}
 	if jsonOut {
 		return showSuccess(c, jsonOut, res)
 	}
+	if ruleNote != "" {
+		fmt.Fprintln(c.ErrOrStderr(), ruleNote)
+	}
 	if !IsOutside(p) {
 		fmt.Fprintln(c.ErrOrStderr(), OriginTag(p))
 		res.Content = string(b)
 	}
 	return showSuccess(c, jsonOut, res)
+}
+
+// approvalRuleNotice returns the one-line description shown when `kb show`
+// opens an approval-rule page directly (story c6bc7a418b40). Empty for
+// ordinary knowledge pages.
+func approvalRuleNotice(p *Page) string {
+	if !IsApprovalRule(p) {
+		return ""
+	}
+	if k := strings.TrimSpace(p.RuleKey); k != "" {
+		return fmt.Sprintf("kb: %s: approval rule (rule_key %s; hidden from kb search, list, doctor and context)", p.Slug, k)
+	}
+	return fmt.Sprintf("kb: %s: approval rule (hidden from kb search, list, doctor and context)", p.Slug)
 }
 
 // pageProposal reports a consolidate candidate's audit status; nil on any

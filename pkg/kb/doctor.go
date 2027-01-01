@@ -85,6 +85,7 @@ func (r DoctorReport) Clean() bool {
 // form to "page" in memory, so the only way to see a legacy record is the
 // bytes — which doctor only READS).
 func Doctor(pages []*Page, store *Store, todoNodes []LinkNode, todoKnown bool) DoctorReport {
+	pages = ExcludeApprovalRules(pages)
 	r := DoctorReport{
 		Dangling:           []DanglingLink{},
 		UnknownKind:        []DanglingLink{},
@@ -180,6 +181,7 @@ func DoctorRelations(relations []Relation) []OpenRelation {
 // page with status superseded, or when a live `supersedes` relation names it
 // as dst; an endpoint kb cannot resolve (code path, free entity) is live.
 func DoctorContradictions(relations []Relation, pages []*Page) []OpenRelation {
+	pages = ExcludeApprovalRules(pages)
 	superseded := map[string]bool{}
 	for _, p := range pages {
 		if p.Status == StatusSuperseded {

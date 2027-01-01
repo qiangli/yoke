@@ -353,6 +353,9 @@ func defaultsReader(writable ...*kb.Store) (DefaultsRing, bool) {
 		}
 		if pages, err := w.List(); err == nil {
 			for _, p := range pages {
+				if kb.IsApprovalRule(p) {
+					continue
+				}
 				shadowed[p.Slug] = true
 			}
 		}

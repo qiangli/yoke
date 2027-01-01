@@ -369,7 +369,7 @@ func (s *Store) RebuildIndex() error {
 	pages = HideForgotten(pages, tombs, time.Now())
 	var live []*Page
 	for _, p := range pages {
-		if p.Status == StatusSuperseded {
+		if p.Status == StatusSuperseded || IsApprovalRule(p) {
 			continue
 		}
 		live = append(live, p)

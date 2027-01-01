@@ -170,9 +170,9 @@ func storeVectorKey(s *Store) string {
 }
 
 // pageEmbedChunks produces the bounded passage text(s) for a page.
-// Pages carrying rule_key (approval rules) are never embedded.
+// Approval-rule pages (type: rule or rule_key) are never embedded.
 func pageEmbedChunks(p *Page) []string {
-	if p == nil || p.RuleKey != "" {
+	if p == nil || IsApprovalRule(p) {
 		return nil
 	}
 	var parts []string
@@ -367,7 +367,7 @@ func storeNeedsVectorSync(storeKey string, pages []*Page, hits []kbVecSearchHit)
 	existing := indexStoreVectorHits(storeKey, hits)
 	liveCount := 0
 	for _, p := range pages {
-		if p.Status == StatusSuperseded || p.RuleKey != "" {
+		if p.Status == StatusSuperseded || IsApprovalRule(p) {
 			continue
 		}
 		chunks := pageEmbedChunks(p)
@@ -409,7 +409,7 @@ func SyncKBVectors(ctx context.Context, home string, store *Store, pages []*Page
 	if err != nil {
 		// Another process holds the lock; count all eligible embeddable pages as potentially out of date.
 		for _, p := range pages {
-			if p.Status != StatusSuperseded && p.RuleKey == "" && len(pageEmbedChunks(p)) > 0 {
+			if p.Status != StatusSuperseded && !IsApprovalRule(p) && len(pageEmbedChunks(p)) > 0 {
 				stats.OutOfDate++
 			}
 		}
@@ -439,7 +439,7 @@ func SyncKBVectors(ctx context.Context, home string, store *Store, pages []*Page
 	live := map[string]bool{}
 	var todo []workItem
 	for _, p := range pages {
-		if p.Status == StatusSuperseded || p.RuleKey != "" {
+		if p.Status == StatusSuperseded || IsApprovalRule(p) {
 			continue
 		}
 		chunks := pageEmbedChunks(p)
@@ -747,7 +747,7 @@ func SearchWithMode(ctx context.Context, store *Store, pages []*Page, q Query, o
 			stalePages = stats.OutOfDate
 			if stalePages == 0 {
 				for _, p := range syncPages {
-					if p.Status != StatusSuperseded && p.RuleKey == "" && len(pageEmbedChunks(p)) > 0 {
+					if p.Status != StatusSuperseded && !IsApprovalRule(p) && len(pageEmbedChunks(p)) > 0 {
 						stalePages++
 					}
 				}
@@ -986,7 +986,7 @@ Interrupting and re-running resumes where it stopped.`,
 			if err != nil {
 				return err
 			}
-			pages = HideForgotten(pages, tombs, time.Now())
+			pages = ExcludeApprovalRules(HideForgotten(pages, tombs, time.Now()))
 
 			var prog io.Writer
 			if !jsonOut {

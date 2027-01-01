@@ -139,6 +139,7 @@ func visiblePages(ring string, store *kb.Store, path string, q Query) ([]*kb.Pag
 	if err != nil {
 		return nil, nil, fmt.Errorf("kb: open %s: %w", path, err)
 	}
+	pages = kb.ExcludeApprovalRules(pages)
 	// Filter before ranking: forms (and --memory types) are independent
 	// corpora, just as scoped-out pages are. Letting excluded records affect
 	// IDF would change a requested form's order based on records that cannot

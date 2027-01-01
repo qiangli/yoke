@@ -127,6 +127,7 @@ func (r Report) Matched() bool {
 // was ranked rather than the store as a whole. It does not score, sort or
 // return pages.
 func Diagnose(pages []*Page, q Query) Report {
+	pages = ExcludeApprovalRules(pages)
 	elig := eligible(pages, q)
 	rep := Report{Total: len(pages), Eligible: len(elig)}
 

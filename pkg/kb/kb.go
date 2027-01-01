@@ -263,7 +263,7 @@ campaign memory (~/.bashy/weave/...). No terms lists everything (use
 			if err != nil {
 				return err
 			}
-			syncPages := HideForgotten(pages, tombs, time.Now())
+			syncPages := ExcludeApprovalRules(HideForgotten(pages, tombs, time.Now()))
 			pages = filterType(filterForm(syncPages, form), typ)
 			if repo == "" {
 				if cwd, err := os.Getwd(); err == nil {
@@ -983,6 +983,7 @@ func newListCmd(dir, ring *string) *cobra.Command {
 				return err
 			}
 			pages = WithDefaults(pages)
+			pages = ExcludeApprovalRules(pages)
 			pages = filterType(filterForm(pages, form), typ)
 			if jsonOut {
 				// list has no query, so there is nothing to explain (no why).
@@ -1157,6 +1158,7 @@ so a reported page is left byte-identical on disk. Scope it with --ring.`,
 			if err != nil {
 				return err
 			}
+			pages = ExcludeApprovalRules(pages)
 			var todoNodes []LinkNode
 			todoKnown := false
 			if td := siblingTodoDir(store.Dir()); td != "" {
