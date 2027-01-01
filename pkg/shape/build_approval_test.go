@@ -63,3 +63,57 @@ func TestApproveShowsAddedBuildCommand(t *testing.T) {
 		t.Fatalf("approve: %+v %v", got, err)
 	}
 }
+
+// At auto a first build script waits for a person, whether autonomy verifies
+// the candidate or it was verified before; other changes still go through.
+func TestAutoFirstBuildCommandWaitsForPerson(t *testing.T) {
+	const line = "This change adds a build command: make site"
+	ctx := context.Background()
+	owner := Caller{Principal: "alice", Tier: "owner"}
+	for name, earlier := range map[string]bool{"fresh": false, "verified earlier": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newAutoFixture(t, "", "read")
+			v := &recordingVerifier{}
+			f.s.Options.Verifier = v
+			if err := os.WriteFile(filepath.Join(f.from, "package.json"), []byte(`{"scripts":{"build":"make site"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := f.s.Import(ctx, f.caller, Wish{Request: "add a build"}, f.from)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if earlier {
+				if c, err = f.s.Verify(ctx, f.caller, c.ID); err != nil || c.Status != Verified {
+					t.Fatalf("verify: %+v %v", c, err)
+				}
+			}
+			if err = f.s.SetLevel(owner, "", LevelAuto); err != nil {
+				t.Fatal(err)
+			}
+			out, err := f.s.AutoDecide(ctx, c)
+			if err != nil || out.Action != "waiting" || out.Candidate.Status != Verified || f.a.calls != 0 {
+				t.Fatalf("%+v %v activate=%d", out, err, f.a.calls)
+			}
+			if !strings.Contains(out.Text, line) || len(f.notices) != 1 || f.notices[0].Kind != "approval" || !strings.Contains(f.notices[0].Text, line) {
+				t.Fatalf("text %q notices %+v", out.Text, f.notices)
+			}
+			// Verifying again goes through the policy again and still waits.
+			got, err := f.s.Verify(ctx, f.caller, c.ID)
+			if err != nil || got.Status != Verified || got.BuildLine != line || f.a.calls != 0 || len(f.notices) != 1 {
+				t.Fatalf("verify: %+v %v activate=%d", got, err, f.a.calls)
+			}
+			got, err = f.s.Approve(ctx, f.caller, c.ID)
+			if err != nil || got.Status != Approved || f.a.calls != 1 {
+				t.Fatalf("approve: %+v %v activate=%d", got, err, f.a.calls)
+			}
+		})
+	}
+	t.Run("no build script", func(t *testing.T) {
+		f := newAutoFixture(t, LevelAuto, "read")
+		f.s.Options.Verifier = &recordingVerifier{}
+		c, err := f.s.Import(ctx, f.caller, Wish{Request: "fix greeting"}, f.from)
+		if err != nil || c.Status != Approved || f.a.calls != 1 {
+			t.Fatalf("%+v %v activate=%d", c, err, f.a.calls)
+		}
+	})
+}

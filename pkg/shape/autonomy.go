@@ -273,7 +273,8 @@ func (s Service) autoLoadPrincipal(c Candidate) string {
 //   - is in scope (a member's wish, the field loop or an accepted suggestion);
 //   - passes the trusted verifier (checks contract judged outside the
 //     candidate, base effect cap, spec held fixed);
-//   - declares no high-impact atom and changes no spec.
+//   - declares no high-impact atom and changes no spec;
+//   - gives the app no first build command.
 //
 // Anything else raises one approval and leaves the candidate as it is.
 func (s Service) AutoDecide(ctx context.Context, c Candidate) (AutoOutcome, error) {
@@ -348,6 +349,10 @@ func (s Service) autoDecide(ctx context.Context, c Candidate, justVerified bool)
 	}
 	if hi := highImpact(effects); len(hi) > 0 {
 		return s.waiting(ctx, c, "it needs "+strings.Join(hi, ", ")+", which a person always decides")
+	}
+	// A first build command runs only after a person saw it; waiting adds the line.
+	if line, blocked := s.BuildApproval(c); line+blocked != "" {
+		return s.waiting(ctx, c, "a first build command is a person's decision")
 	}
 	approver := Caller{Principal: s.autoLoadPrincipal(c), Actor: "autonomy", RepresentedUser: c.RepresentedUser, Tier: "owner"}
 	got, err := s.Approve(ctx, approver, c.ID)
