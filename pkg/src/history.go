@@ -581,6 +581,26 @@ func Restore(home, app, rev, principal string, opts RestoreOptions) (ActivateRes
 	return restoreUnlocked(home, app, rev, principal, opts)
 }
 
+// restore takes no acceptance, so its refusal names the route that does: the
+// version's files as the person's own candidate. With a version line but
+// nothing on record, approve refuses that candidate as stale, so say so.
+func databaseRestoreRefusal(cause error, app, dir, target, principal string, hasLine bool) error {
+	why := "src: restore refused: %w\n" +
+		"No version is on record as in use, so restore cannot tell which database you run, and it cannot accept one. Nothing was changed."
+	if hasLine {
+		return fmt.Errorf(why+"\n"+
+			"Your version line has no version in use (an activation did not finish). There is no way yet to accept a database change in this state.", cause)
+	}
+	return fmt.Errorf(why+"\n"+
+		"To take this version (its files as they are):\n"+
+		"  1. git clone %[2]q NEW_DIR && git -C NEW_DIR checkout %[3]s\n"+
+		"  2. bashy shape wish %[4]s --from NEW_DIR --user %[5]s   (makes a candidate and prints its id)\n"+
+		"  3. if it shows a database change, the person who may approve: bashy shape accept-db %[4]s ID --user %[5]s\n"+
+		"  4. bashy shape approve %[4]s ID --user %[5]s\n"+
+		"If step 2 says no change was made, the app's source is already at this version; there is no way yet to record it.",
+		cause, dir, target, app, principal)
+}
+
 func restoreUnlocked(home, app, rev, principal string, opts RestoreOptions) (ActivateResult, error) {
 	var out ActivateResult
 	principal = strings.TrimSpace(principal)
@@ -631,6 +651,13 @@ func restoreUnlocked(home, app, rev, principal string, opts RestoreOptions) (Act
 	}
 	if err := requireCheckpoint(home, app, principal, targetSHA, st.LastKnownGood); err != nil {
 		return out, err
+	}
+	// With no version on record, none is known to be in use: the line tip
+	// says nothing about the database, so all of the target's is new.
+	if st.ActiveRevision == "" {
+		if _, err := state.CheckDatabaseChange(dir, "", targetSHA, nil); err != nil {
+			return out, databaseRestoreRefusal(err, app, dir, targetSHA, principal, ok)
+		}
 	}
 	// Ask the boundary before the gate runs or the line records anything.
 	// Going back never carries an acceptance: database changes go forward only.
