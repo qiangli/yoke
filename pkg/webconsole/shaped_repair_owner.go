@@ -179,8 +179,15 @@ func (a *shapedApp) raiseRepairDecision(principal string, in Incident, c Candida
 	}
 	key := "app:" + a.name + "/repair:" + in.Kind.String() + ":" + in.Path
 	title := fmt.Sprintf("%s: a fix for the %s error at %s is ready (%s). Apply it?", a.name, in.Kind, in.Path, strings.TrimSuffix(why, "; "+repairWaitingReason))
-	r, err := ask.RaiseNeed(ask.NeedSpec{Kind: "decision", Title: title, Key: key, App: a.name, Recommend: "apply",
-		Options: []ask.ApprovalOption{{ID: "apply", Name: "Apply the fix"}, {ID: "keep", Name: "Keep it for review"}},
+	options := []ask.ApprovalOption{{ID: "apply", Name: "Apply the fix"}, {ID: "keep", Name: "Keep it for review"}}
+	recommend := "apply"
+	if line, blocked := a.candidateService().BuildApproval(coreCandidate(c)); blocked != "" {
+		title, options, recommend = title+" "+blocked, options[1:], "keep"
+	} else if line != "" {
+		title += " " + line
+	}
+	r, err := ask.RaiseNeed(ask.NeedSpec{Kind: "decision", Title: title, Key: key, App: a.name, Recommend: recommend,
+		Options: options,
 		Refs:    []string{key, "incident:" + in.ID, "candidate:" + c.ID}})
 	if err != nil {
 		slog.Warn("shaped repair: cannot ask the owner", "app", a.name, "candidate", c.ID, "err", err,

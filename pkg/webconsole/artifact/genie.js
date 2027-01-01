@@ -1316,9 +1316,26 @@
       } catch (e) { say("Not approved: " + e.message); }
       setBusy(false);
     }, "Approve this candidate: verify it, then make it your active version");
-    const buttons = [outlineBtn, before, diffBtn, back, reject, approve];
+    // Approve stays hidden until the record is loaded, and for good when the
+    // server says why there is none (approve_blocked).
+    const build = el("div", "bgn-sum");
+    build.setAttribute("data-bgn-build", "");
+    build.hidden = true;
+    approve.hidden = true;
+    const verify = action("Verify", "", async () => {
+      setBusy(true, "Verifying with the trusted verifier…");
+      say("");
+      try {
+        const res = await fetch(api("/" + candidate + "/verify"), { method: "POST", credentials: "same-origin" });
+        if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
+        await load();
+      } catch (e) { say("Not verified: " + e.message); }
+      setBusy(false);
+    }, "Verify this candidate, to record what it changes");
+    verify.hidden = true;
+    const buttons = [outlineBtn, before, diffBtn, back, reject, approve, verify];
     head.append(busy, ...buttons);
-    bar.append(head, sum, alertEl);
+    bar.append(head, sum, build, alertEl);
     function setBusy(on, msg) {
       for (const b of buttons) b.disabled = on;
       busy.textContent = on ? (msg || "") : "";
@@ -1384,12 +1401,19 @@
         chip.textContent = "";
         sum.replaceChildren(el("span", "", "It was approved or rejected elsewhere. "), Object.assign(el("a", "", "Open the live app"), { href: liveURL() }));
         for (const b of [outlineBtn, before, diffBtn, reject, approve]) b.disabled = true;
+        verify.hidden = true;
         remember(null);
         return;
       }
       if (!c) { wish.textContent = "The candidate could not be loaded"; return; }
       wish.textContent = c.request || "";
       wish.title = c.request || "";
+      // textContent only: the command is the candidate's text.
+      build.textContent = c.build_line || c.approve_blocked || "";
+      build.hidden = !build.textContent;
+      approve.hidden = !!c.approve_blocked;
+      verify.hidden = !c.approve_blocked;
+      verify.classList.toggle("bgn-p", !!c.approve_blocked);
       chip.textContent = c.status || "";
       chip.className = "bgn-chip " + (c.status || "");
       const parts = [];

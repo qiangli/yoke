@@ -4,6 +4,7 @@
 package webconsole
 
 import (
+	shapeverify "github.com/qiangli/yoke/pkg/shape/verify"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -545,6 +546,14 @@ func (s *server) saveDraftSession(ctx context.Context, a *shapedApp, principal s
 		return refuse(v)
 	}
 	svc.LogDecision(candidate, "verdict", "pass", v.Detail)
+	// Save activates as Approve does: a first build command is shown once and
+	// saved only by the Save that follows.
+	if v.BuildAdded != "" {
+		note := shapeverify.BuildLine(v.BuildAdded) + ". Save again to keep it."
+		if d.Verdict == nil || d.Verdict.BuildAdded != v.BuildAdded || d.Verdict.Detail != note {
+			return refuse(Verdict{Evidence: v.Evidence, Detail: note, BuildAdded: v.BuildAdded})
+		}
+	}
 	if a.opts.Activator == nil {
 		return nil, viewDraft(d), errors.New("no activator is configured on this console")
 	}

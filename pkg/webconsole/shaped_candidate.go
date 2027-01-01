@@ -153,6 +153,15 @@ type Candidate struct {
 	// intent; it ends with NewApp set or with the request simply filed.
 	Deciding bool      `json:"deciding,omitempty"`
 	Created  time.Time `json:"created"`
+	// BuildLine and ApproveBlocked are shape.Service.BuildApproval's answer,
+	// filled on the way out to the page.
+	BuildLine      string `json:"build_line,omitempty"`
+	ApproveBlocked string `json:"approve_blocked,omitempty"`
+}
+
+func (a *shapedApp) withBuildApproval(c Candidate) Candidate {
+	c.BuildLine, c.ApproveBlocked = a.candidateService().BuildApproval(coreCandidate(c))
+	return c
 }
 
 // CoverageSummary is the agent's account of the request, not a verifier verdict.
@@ -267,7 +276,7 @@ func (a *shapedApp) listCandidates(caller shapecore.Caller) []Candidate {
 	out := []Candidate{}
 	for _, e := range ents {
 		if c, _, err := a.loadCandidateFor(caller, e.Name()); err == nil {
-			out = append(out, c)
+			out = append(out, a.withBuildApproval(c))
 		}
 	}
 	return out
@@ -907,8 +916,8 @@ func (s *server) candidateFor(w http.ResponseWriter, r *http.Request) (*shapedAp
 }
 
 func (s *server) handleShapeCandidate(w http.ResponseWriter, r *http.Request) {
-	if _, c, _, ok := s.candidateFor(w, r); ok {
-		writeJSON(w, http.StatusOK, c)
+	if a, c, _, ok := s.candidateFor(w, r); ok {
+		writeJSON(w, http.StatusOK, a.withBuildApproval(c))
 	}
 }
 
@@ -990,7 +999,7 @@ func (s *server) handleShapeVerify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	writeJSON(w, http.StatusOK, webCandidate(verified))
+	writeJSON(w, http.StatusOK, a.withBuildApproval(webCandidate(verified)))
 }
 
 // removeCandidate deletes the workspace and the principal's preview data.

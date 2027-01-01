@@ -247,7 +247,7 @@ func (s Service) candidateEffects(ctx context.Context, c Candidate, dir string) 
 
 // waiting raises the one plain-words approval for c, once.
 func (s Service) waiting(ctx context.Context, c Candidate, why string) (AutoOutcome, error) {
-	text := fmt.Sprintf("%s: a change for %s needs your approval (%s). Nothing was changed. Approve it to activate, or reject it.", s.App.Name, OneLine(c.Request), why)
+	text := fmt.Sprintf("%s: a change for %s needs your approval (%s). Nothing was changed. Approve it to activate, or reject it.", s.App.Name, OneLine(c.Request), why) + s.buildNote(c)
 	if c.AutoWaiting == "" {
 		if _, d, e := s.load(s.autoLoadPrincipal(c), c.ID); e == nil {
 			c.AutoWaiting = why
@@ -306,7 +306,7 @@ func (s Service) autoDecide(ctx context.Context, c Candidate, justVerified bool)
 				c.AutoWaiting = LevelObserve
 				_ = SaveCandidate(d, c)
 			}
-			text := fmt.Sprintf("%s: proposed change — %s. Nothing was activated (observe). Approve it to activate.", s.App.Name, OneLine(c.Request))
+			text := fmt.Sprintf("%s: proposed change — %s. Nothing was activated (observe). Approve it to activate.", s.App.Name, OneLine(c.Request)) + s.buildNote(c)
 			s.LogDecision(c, "autonomy", "observed", c.ID)
 			s.notify(ctx, Notice{Kind: "proposal", Candidate: c.ID, Text: text})
 			out.Text = text

@@ -66,6 +66,9 @@ function render(c) {
   if (c.verdict) meta.push(c.verdict.pass ? "verified" : "verification failed" + (c.verdict.detail ? ": " + c.verdict.detail : ""));
   if (c.error) meta.push(c.error);
   if (meta.length) card.append(el("div", "shape-meta", meta.join(" · ")));
+  // The command is the candidate's text: el() sets it as text, never markup.
+  if (c.build_line) card.append(el("div", "shape-meta shape-build", c.build_line));
+  if (c.approve_blocked) card.append(el("div", "shape-meta shape-build", c.approve_blocked));
   if (c.rev) {
     const acts = el("div", "row foot");
     const prev = el("a", "", "Review");
@@ -73,7 +76,10 @@ function render(c) {
     prev.setAttribute("aria-label", "Review candidate " + c.id + " in place, inside the app");
     acts.append(prev, el("span", "spacer"),
       button("Reject", "", () => call("POST", "/candidates/" + c.id + "/reject")),
-      button("Approve", "primary", () => call("POST", "/candidates/" + c.id + "/approve")));
+      // No record of an added build command: no Approve, only the way to one.
+      c.approve_blocked
+        ? button("Verify", "primary", () => call("POST", "/candidates/" + c.id + "/verify"))
+        : button("Approve", "primary", () => call("POST", "/candidates/" + c.id + "/approve")));
     card.append(acts);
   } else if (c.status !== "running") {
     const acts = el("div", "row foot");

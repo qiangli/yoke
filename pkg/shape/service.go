@@ -191,6 +191,10 @@ type Candidate struct {
 	// AutoWaiting is set once the one plain-words approval was raised for a
 	// candidate the autonomy level would not activate.
 	AutoWaiting string `json:"auto_waiting,omitempty"`
+	// BuildLine and ApproveBlocked are BuildApproval's answer, filled for the
+	// surfaces that offer Approve.
+	BuildLine      string `json:"build_line,omitempty"`
+	ApproveBlocked string `json:"approve_blocked,omitempty"`
 }
 type Status struct {
 	Host       *HostStatus `json:"host,omitempty"`
@@ -485,7 +489,10 @@ func (s Service) Show(ctx context.Context, caller Caller, id string) (Candidate,
 		return Candidate{}, e
 	}
 	c, _, e := s.loadFor(caller, id)
-	return c, e
+	if e != nil {
+		return c, e
+	}
+	return s.WithBuildApproval(c), e
 }
 func (s Service) active(p string) (string, error) {
 	if s.App.Seed != nil {
@@ -949,6 +956,9 @@ func (s Service) Verify(ctx context.Context, caller Caller, id string) (Candidat
 	if err == nil || errors.Is(err, ErrVerification) {
 		c = s.applyAutonomy(ctx, c, true)
 	}
+	if c.ID != "" {
+		c = s.WithBuildApproval(c)
+	}
 	return c, err
 }
 
@@ -981,6 +991,9 @@ func (s Service) Approve(ctx context.Context, caller Caller, id string) (Candida
 	var stale *staleApproval
 	if c.Source.Kind != "genie" && errors.As(e, &stale) {
 		c, e = s.redoStale(ctx, c, stale.active)
+	}
+	if c.ID != "" {
+		c = s.WithBuildApproval(c)
 	}
 	// Log only decisions that name a candidate.
 	var result, detail string
@@ -1060,6 +1073,10 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 		if e = s.genieChecks(ctx, c, d); e != nil {
 			return c, e
 		}
+	}
+	// Read before the verify below: that one writes a record nobody has seen.
+	if _, blocked := s.BuildApproval(c); blocked != "" {
+		return c, fmt.Errorf("shape: %s Run bashy shape verify %s %s, then approve", blocked, s.App.Name, c.ID)
 	}
 	if e = s.verify(ctx, &c, d, s.logAutoVerdict); e != nil {
 		return c, e
