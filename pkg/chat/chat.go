@@ -1578,7 +1578,7 @@ func stdinIsTTY(cmd *cobra.Command) bool {
 // Invoke resolves the agent, builds the prompt, and runs it.
 func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 	if !opt.DryRun {
-		if err := mayStart(); err != nil {
+		if err := mayStart(opt.Agent); err != nil {
 			return Result{SchemaVersion: schemaVersion, Agent: opt.Agent, Role: opt.Role, ExitCode: 2}, err
 		}
 	}

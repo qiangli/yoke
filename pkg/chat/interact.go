@@ -107,7 +107,7 @@ var nativeHarnesses = map[string]bool{"ycode": true}
 // what they see — identical to running the tool directly, but with the selected
 // model, governed, and addressable (steer / interrupt / attach / observe).
 func Interact(ctx context.Context, agent string, opt InteractOptions) (int, error) {
-	if err := mayStart(); err != nil {
+	if err := mayStart(agent); err != nil {
 		// The person at their own terminal can always open a session.
 		if caller, perr := proveCaller(); perr != nil || !caller.Person {
 			return 1, err

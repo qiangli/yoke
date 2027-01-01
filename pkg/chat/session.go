@@ -245,7 +245,7 @@ func PreflightStart(agent string, opt SessionOptions) error {
 }
 
 func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, error) {
-	if err := mayStart(); err != nil {
+	if err := mayStart(agent); err != nil {
 		return nil, err
 	}
 	// THE ACP RUNG, and the one line of Start that ACP added.

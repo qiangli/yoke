@@ -33,35 +33,36 @@ var teamPoolOpen = resources.OpenAgentPool
 // teamMemberView is the public Team page record for one member. It carries no
 // session token, lease token, model identifier or internal id.
 type teamMemberView struct {
-	Progress     string      `json:"progress,omitempty"`
-	Pending      bool        `json:"pending,omitempty"`
-	Actions      []string    `json:"actions,omitempty"`
-	Sessions     int         `json:"sessions,omitempty"`
-	Todo         string      `json:"todo,omitempty"`
-	Outside      bool        `json:"outside,omitempty"`
-	State        string      `json:"state"`
-	LastOutput   time.Time   `json:"last_output,omitzero"`
-	Starter      string      `json:"starter,omitempty"`
-	ReportsTo    string      `json:"reports_to,omitempty"`
-	OneShot      bool        `json:"one_shot,omitempty"`
-	Window       string      `json:"window,omitempty"`
-	StopSprint   int64       `json:"stop_sprint"`
-	Leased       bool        `json:"leased"`
-	Label        string      `json:"label,omitempty"`
-	AgentKey     string      `json:"agent_key"`
-	Name         string      `json:"name"`
-	Nick         string      `json:"nick"`
-	App          string      `json:"app"`
-	Band         int         `json:"band,omitempty"`
-	Badge        *team.Badge `json:"badge,omitempty"`
-	Sprint       int64       `json:"sprint,omitempty"`
-	Working      bool        `json:"working"`
-	Task         string      `json:"task,omitempty"`
-	Since        time.Time   `json:"since,omitzero"`
-	StopState    string      `json:"stop_state,omitempty"`
-	StopReason   string      `json:"stop_reason,omitempty"`
-	StopReset    time.Time   `json:"stop_reset,omitzero"`
-	StopInferred bool        `json:"stop_inferred,omitempty"`
+	Progress     string                        `json:"progress,omitempty"`
+	Pending      bool                          `json:"pending,omitempty"`
+	Groups       map[string]teamctl.GroupOrder `json:"groups,omitempty"`
+	Actions      []string                      `json:"actions,omitempty"`
+	Sessions     int                           `json:"sessions,omitempty"`
+	Todo         string                        `json:"todo,omitempty"`
+	Outside      bool                          `json:"outside,omitempty"`
+	State        string                        `json:"state"`
+	LastOutput   time.Time                     `json:"last_output,omitzero"`
+	Starter      string                        `json:"starter,omitempty"`
+	ReportsTo    string                        `json:"reports_to,omitempty"`
+	OneShot      bool                          `json:"one_shot,omitempty"`
+	Window       string                        `json:"window,omitempty"`
+	StopSprint   int64                         `json:"stop_sprint"`
+	Leased       bool                          `json:"leased"`
+	Label        string                        `json:"label,omitempty"`
+	AgentKey     string                        `json:"agent_key"`
+	Name         string                        `json:"name"`
+	Nick         string                        `json:"nick"`
+	App          string                        `json:"app"`
+	Band         int                           `json:"band,omitempty"`
+	Badge        *team.Badge                   `json:"badge,omitempty"`
+	Sprint       int64                         `json:"sprint,omitempty"`
+	Working      bool                          `json:"working"`
+	Task         string                        `json:"task,omitempty"`
+	Since        time.Time                     `json:"since,omitzero"`
+	StopState    string                        `json:"stop_state,omitempty"`
+	StopReason   string                        `json:"stop_reason,omitempty"`
+	StopReset    time.Time                     `json:"stop_reset,omitzero"`
+	StopInferred bool                          `json:"stop_inferred,omitempty"`
 }
 
 // Device reads reach this gate only after a live Team grant was verified.
@@ -237,10 +238,21 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 	}
 	var background []map[string]any
 	if s.localViewer(r, false) {
-		actions := teamctl.Actions()
+		groups := map[string]map[string]teamctl.GroupOrder{}
+		actions := teamctl.MemberActions(groups)
 		state, _ := teamrun.Load()
 		for i, m := range members {
 			members[i].Actions = actions[m.Name]
+			members[i].Groups = groups[m.Name]
+			if state.Held(m.Name) {
+				members[i].Progress = "Paused"
+				for _, p := range state.Pauses {
+					if p.Name == m.Name && !p.Ready {
+						members[i].Progress = "Pause requested"
+						break
+					}
+				}
+			}
 			if state.Named != nil && state.Named.State == teamrun.Stopping && state.Named.Target == m.Name {
 				members[i].Progress = "Stopping…"
 				members[i].Pending = true
@@ -250,7 +262,9 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			if raw, ok := s.namedResults.Load(m.Name); ok {
 				p := raw.(namedProgress)
 				if p.finished.IsZero() || time.Since(p.finished) < 5*time.Minute {
-					members[i].Progress = p.message
+					if p.finished.IsZero() || !state.Held(m.Name) {
+						members[i].Progress = p.message
+					}
 					members[i].Pending = p.finished.IsZero()
 					if members[i].Pending {
 						members[i].Actions = []string{"status"}

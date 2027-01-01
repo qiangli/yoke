@@ -261,3 +261,28 @@ func TestNamedWorkerHandoff(t *testing.T) {
 		})
 	}
 }
+
+func TestNamedPauseLease(t *testing.T) {
+	p, _ := fixture(t)
+	t.Setenv("BASHY_HOME", t.TempDir())
+	settings(t, p, `{"bindings":["ada","bob"],"vendors":{"alpha":{"max":1},"beta":{"max":1}}}`)
+	p.Agents[1].Quota.Headroom = nil
+	p.Agents[1].Band = 4
+	req := Request{Member: "bob", Repo: "app", Role: "worker", Sprint: 9}
+	_, e := teamrun.Update(func(s *teamrun.State) error {
+		s.Pauses = map[string]teamrun.PauseRequest{"session": {Name: "bob", ID: "session"}}
+		return nil
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.Lease(t.Context(), req); e == nil {
+		t.Fatal("paused binding took a lease")
+	}
+	if _, e := teamrun.Update(func(s *teamrun.State) error { s.Pauses = nil; return nil }); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.Lease(t.Context(), req); e != nil {
+		t.Fatal(e)
+	}
+}

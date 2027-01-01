@@ -78,7 +78,7 @@ type Session struct {
 }
 
 func Start(ctx context.Context, opt Options) (*Session, error) {
-	if err := teamrun.MayStart(); err != nil {
+	if err := teamrun.MayLaunch(opt.Agent, opt.ID); err != nil {
 		return nil, fmt.Errorf("foreman: %w", err)
 	}
 	id := strings.TrimSpace(opt.ID)
@@ -350,9 +350,28 @@ func (s *Session) Apply(ctx context.Context, cmd Command) error {
 		}
 		s.setStatus(StatusIdle)
 	case CommandPause:
+		if cmd.Target != "" && cmd.Message != "" {
+			st, e := teamrun.Load()
+			if e != nil {
+				return e
+			}
+			p := st.Pauses[cmd.Target]
+			if e = teamrun.Acknowledge(cmd.Target, p.Start, cmd.Message); e != nil {
+				return e
+			}
+		}
 		s.state.Paused = true
 		s.block("paused by operator")
 	case CommandResume:
+		if cmd.Target != "" && cmd.Message != "" {
+			st, e := teamrun.Load()
+			if e != nil {
+				return e
+			}
+			if p, ok := st.Pauses[cmd.Target]; ok && p.Token != cmd.Message {
+				return teamrun.ErrCancelled
+			}
+		}
 		s.state.Paused = false
 		s.setStatus(StatusIdle)
 	case CommandSkip:

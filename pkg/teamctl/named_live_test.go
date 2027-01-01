@@ -29,6 +29,15 @@ func TestNamedProcess(t *testing.T) {
 			line := scanner.Text()
 
 			fmt.Println("❯ accepted")
+			if _, after, ok := strings.Cut(line, "team pause --ack "); ok {
+				cards, e := room.PeekMembers()
+				if e != nil || len(cards) != 1 {
+					t.Fatal("expected one session")
+				}
+				if e := teamrun.Acknowledge(cards[0].ID, cards[0].HolderStart, strings.Fields(after)[0]); e != nil {
+					t.Fatal(e)
+				}
+			}
 			if strings.Contains(line, "team ready") {
 				cards, e := room.PeekMembers()
 				if e != nil || len(cards) != 1 {
@@ -96,6 +105,20 @@ func TestNamedLiveForeman(t *testing.T) {
 			t.Fatal("foreman missing")
 		}
 	}
+	for _, verb := range []string{"pause", "resume"} {
+		if out, e := runTeam(t, verb, "trial"); e != nil {
+			t.Fatal(out, e)
+		}
+		for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			st, e := foreman.NewStore("", "fixture").LoadState()
+			if e == nil && st.Paused == (verb == "pause") {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal(verb, e, st.Paused)
+			}
+		}
+	}
 	out, e := runTeam(t, "stop", "trial", "--now")
 	if e != nil || !strings.Contains(out, "ended") {
 		t.Fatal(out, e)
@@ -109,6 +132,11 @@ func TestNamedLiveForeman(t *testing.T) {
 }
 
 func TestNamedLiveChat(t *testing.T) {
+	for _, mode := range []string{"interactive", "steward", "weave"} {
+		t.Run(mode, func(t *testing.T) { livePauseTrial(t, mode) })
+	}
+}
+func livePauseTrial(t *testing.T, mode string) {
 	namedFixture(t)
 	t.Setenv("BASHY_ACP", "0")
 	t.Setenv("BASHY_FORCE_AGENT_SHELL", "0")
@@ -123,9 +151,9 @@ func TestNamedLiveChat(t *testing.T) {
 	if err := cat.SaveTool(fleet.Tool{Name: "claude", Kind: fleet.ToolKindCLI, Commands: []fleet.ToolCommand{{Name: "exit", Slash: "/exit", Mode: fleet.ToolCommandTUI}}, CLI: fleet.ToolCLI{Binary: exe, Launch: fleet.ToolLaunch{Exec: "claude {prompt}", SteerExec: "claude -test.run=^TestNamedProcess$ --"}}}); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	s, err := chat.Start(ctx, "claude", chat.SessionOptions{Mode: "interactive", Catalog: cat, Cwd: t.TempDir(), Prompt: "wait", OpeningSendOnce: true})
+	s, err := chat.Start(ctx, "claude", chat.SessionOptions{Mode: mode, Catalog: cat, Cwd: t.TempDir(), Prompt: "wait", OpeningSendOnce: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,8 +162,32 @@ func TestNamedLiveChat(t *testing.T) {
 	if !ok || c.HarnessPID <= 0 || c.HarnessPID == os.Getpid() {
 		t.Fatal("unproven child")
 	}
-	if out, e := runTeam(t, "status", s.Card()); e != nil || !strings.Contains(out, "interactive open") {
+	if out, e := runTeam(t, "status", s.Card()); e != nil || !strings.Contains(out, mode+" open") {
 		t.Fatal(out, e)
+	}
+	if out, e := runTeam(t, "pause", s.Card()); e != nil {
+		t.Fatal(out, e)
+	}
+	for deadline := time.Now().Add(16 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		st, e := teamrun.Load()
+		if e != nil {
+			t.Fatal(e)
+		}
+		if st.Pauses[c.ID].Ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("child failed to acknowledge", st.Pauses)
+		}
+	}
+	if out, e := runTeam(t, "resume", s.Card()); e != nil {
+		t.Fatal(out, e)
+	}
+	if now, ok := room.PeekMember(c.ID); !ok || now.HarnessPID != c.HarnessPID {
+		t.Fatal("session replaced")
+	}
+	if mode != "interactive" {
+		return
 	}
 	out, e := runTeam(t, "stop", s.Card(), "--time=12s")
 	if e != nil {

@@ -57,6 +57,7 @@ type WorkerRef struct {
 // Agent is one session that was active at the stop, with what a start
 // needs to bring it back.
 type Agent struct {
+	GroupID      string      `json:"group_id,omitempty"`
 	Workers      []WorkerRef `json:"workers,omitempty"`
 	Checkpoint   bool        `json:"checkpoint,omitempty"`
 	MailInstance string      `json:"mail_instance,omitempty"`
@@ -96,6 +97,11 @@ type Agent struct {
 func (a Agent) Done() bool { return a.State == Ended || a.State == Killed || a.State == Failed }
 
 type State struct {
+	Pauses       map[string]PauseRequest `json:"pauses,omitempty"`
+	Groups       map[string]Group        `json:"groups,omitempty"`
+	ClosingPID   int                     `json:"closing_pid,omitempty"`
+	ClosingStart string                  `json:"closing_start,omitempty"`
+	Closing      []string                `json:"closing,omitempty"`
 	// Named keeps the single-agent countdown independent of the launch gate.
 	Named       *State    `json:"named,omitempty"`
 	Target      string    `json:"target,omitempty"`
@@ -234,6 +240,9 @@ func MayStart() error {
 	if err != nil {
 		return fmt.Errorf("cannot tell whether the agents are stopped: %w; look with: bashy team status", err)
 	}
+	return st.canStart()
+}
+func (st State) canStart() error {
 	switch st.State {
 	case Stopping, Stopped:
 		return ErrDown

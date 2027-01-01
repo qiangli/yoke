@@ -3872,6 +3872,9 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 	admissionModel, admissionModelID, admissionAgent := "", "", ""
 	if launchSpec != nil {
 		admissionModel, admissionAgent = launchSpec.Model, launchSpec.Agent
+		if err := teamrun.MayLaunch(admissionAgent); err != nil {
+			return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave start", weavecli.ExitPrecondFail, err))
+		}
 	}
 	// A fleet agent launch knows the model under both names: the binding's
 	// registry name (what the gate reads the catalog by, and what a claim
@@ -4387,6 +4390,13 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 		// issues don't race on the queue.json write (last-write-
 		// wins would silently strand one of the items).
 		launcher, _ = bus.ProveCaller()
+		gate, e := teamrun.Load()
+		if e != nil {
+			return e
+		}
+		if gate.BlockedCaller(launcher.Session) {
+			return teamrun.ErrPaused
+		}
 		lockErr := withWeaveQueueLock(dir, func(freshQ *weaveQueue) error {
 			freshIt := findWeaveItem(freshQ, it.ID)
 			if freshIt == nil {

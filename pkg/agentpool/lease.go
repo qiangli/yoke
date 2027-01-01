@@ -217,7 +217,18 @@ func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 	}
 	var result Session
 	_, err = p.update(ctx, func(s *Status) error {
+		by, _ := proveCaller()
+		gate, e := teamrun.Load()
+		if e != nil {
+			return e
+		}
+		if gate.BlockedCaller(by.Session) {
+			return errors.New("this manager is not taking new work")
+		}
 		waiting := func(name string) bool {
+			if gate.Held(name) {
+				return true
+			}
 			manager := waitingFor[name]
 			return manager != "" && slices.Contains(s.settings.Bindings, manager)
 		}
@@ -388,7 +399,6 @@ func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 				return errors.New("supervisor needs capacity for an independent manager; retry after handback")
 			}
 		}
-		by, _ := proveCaller()
 		x.Lease, x.Holder, x.HolderStart = rand.Text(), by.Session, by.Start
 		x.LeasedAt = time.Now().UTC()
 		if r.For > 0 {

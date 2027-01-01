@@ -18,8 +18,8 @@ type namedProgress struct {
 	finished time.Time
 }
 
-func (s *server) startNamed(name, action string) (string, bool) {
-	pending := namedProgress{message: map[string]string{"stop": "Stopping…", "start": "Starting…", "restart": "Restarting…"}[action]}
+func (s *server) startNamed(name, action string, group *teamctl.GroupOrder) (string, bool) {
+	pending := namedProgress{message: map[string]string{"stop": "Stopping…", "start": "Starting…", "restart": "Restarting…", "pause": "Pausing…", "resume": "Resuming…"}[action]}
 	if old, loaded := s.namedResults.LoadOrStore(name, pending); loaded {
 		if old.(namedProgress).finished.IsZero() || !s.namedResults.CompareAndSwap(name, old, pending) {
 			return "An action is already in progress.", false
@@ -27,10 +27,19 @@ func (s *server) startNamed(name, action string) (string, bool) {
 	}
 	run := namedAction
 	go func() {
-		result, err := run(s.opts.Ctx, action, name)
+		var result teamctl.Result
+		var err error
+		if group != nil {
+			result, err = teamctl.OwnerGroup(s.opts.Ctx, *group)
+		} else {
+			result, err = run(s.opts.Ctx, action, name)
+		}
 		msg := strings.Join(result.Messages, " · ")
 		if err != nil {
-			msg = err.Error()
+			if msg != "" {
+				msg += " · "
+			}
+			msg += err.Error()
 		}
 		if msg == "" {
 			msg = "Done."
@@ -49,7 +58,10 @@ func (s *server) handleTeamNamed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	var in struct{ Name, Action string }
+	var in struct {
+		Name, Action string
+		Group        *teamctl.GroupOrder
+	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, teamMaxBody))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || !slices.Contains(teamctl.Actions()[in.Name], in.Action) {
@@ -58,7 +70,11 @@ func (s *server) handleTeamNamed(w http.ResponseWriter, r *http.Request) {
 	}
 	// Closing the page cannot abandon a countdown midway.
 	if in.Action != "status" {
-		msg, ok := s.startNamed(in.Name, in.Action)
+		if g := in.Group; g != nil && (g.Name != in.Name || g.Action != in.Action || !slices.Contains(g.Names, in.Name)) {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "Refresh Team and check the names."})
+			return
+		}
+		msg, ok := s.startNamed(in.Name, in.Action, in.Group)
 		if !ok {
 			writeJSON(w, 409, map[string]any{"ok": false, "error": msg})
 			return

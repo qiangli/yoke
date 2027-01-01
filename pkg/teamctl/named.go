@@ -76,7 +76,7 @@ func inventoryNow() (inventory, error) {
 			continue
 		}
 		for _, m := range inv.members {
-			if m.Starter != a.Name || !m.Working() || m.Session == "" || m.Name == a.Name {
+			if m.Starter != a.Name && m.Starter != a.ID || !m.Working() || m.Session == "" || m.Name == a.Name {
 				continue
 			}
 			w := teamrun.WorkerRef{Sprint: m.Sprint, Name: m.Name, ID: m.Session, Task: m.Task}
@@ -159,7 +159,15 @@ func (v inventory) selectName(raw string) (inventory, string, error) {
 }
 func (v inventory) status(name string) Result {
 	r := Result{Name: name, Windows: []Window{}}
+	st, _ := teamrun.Load()
 	for _, a := range v.live {
+		if p, ok := st.PauseFor(a); ok {
+			label := "pause requested"
+			if p.Ready {
+				label = "paused"
+			}
+			r.Messages = append(r.Messages, a.ID+" "+label)
+		}
 		activity := "unknown"
 		for _, m := range v.members {
 			if m.Session != a.ID {
@@ -266,7 +274,7 @@ var launchNamed = func(ctx context.Context, a teamrun.Agent) (string, error) {
 func runNamed(ctx context.Context, caller bus.ProvenCaller, verb, raw string, opts teamrun.Options, fromNote bool) (Result, error) {
 	var r Result
 	if verb != "status" {
-		if verb != "start" && verb != "restart" && verb != "stop" {
+		if verb != "start" && verb != "restart" && verb != "stop" && verb != "pause" && verb != "resume" {
 			return r, errors.New("unknown action")
 		}
 		release, err := teamrun.Restoring()
@@ -274,6 +282,12 @@ func runNamed(ctx context.Context, caller bus.ProvenCaller, verb, raw string, op
 			return r, err
 		}
 		defer release()
+	}
+	return runLocked(ctx, caller, verb, raw, opts, fromNote)
+}
+func runLocked(ctx context.Context, caller bus.ProvenCaller, verb, raw string, opts teamrun.Options, fromNote bool) (Result, error) {
+	var r Result
+	if verb != "status" {
 		if err := teamrun.MayStart(); err != nil {
 			return r, err
 		}
@@ -286,9 +300,28 @@ func runNamed(ctx context.Context, caller bus.ProvenCaller, verb, raw string, op
 	if err != nil {
 		return r, err
 	}
+	if opts.GroupID != "" {
+		if verb == "stop" {
+			for i := range selected.live {
+				selected.live[i].GroupID = opts.GroupID
+			}
+		}
+		if verb == "start" || verb == "resume" {
+			selected.saved = slices.DeleteFunc(selected.saved, func(a teamrun.Agent) bool { return a.GroupID != opts.GroupID })
+			if len(selected.saved) == 0 && (verb == "start" || len(selected.live) == 0) {
+				return Result{Name: name, Messages: []string{"No matching saved session."}}, nil
+			}
+		}
+	}
 	r = selected.status(name)
 	if verb == "status" {
 		return r, nil
+	}
+	if verb == "resume" && len(selected.live) == 0 && len(selected.saved) > 0 {
+		verb = "start"
+	}
+	if verb == "pause" || verb == "resume" {
+		return changePause(caller, verb, selected, r, opts.GroupID)
 	}
 	if verb == "stop" || verb == "restart" {
 		for _, a := range selected.live {
@@ -367,7 +400,15 @@ func runNamed(ctx context.Context, caller bus.ProvenCaller, verb, raw string, op
 			}
 			stopped.Agents = append(stopped.Agents, a)
 		}
-		err = retireStoppedMailboxes(stopped)
+		_, cleanupErr := teamrun.Update(func(s *teamrun.State) error {
+			for _, a := range stopped.Agents {
+				if _, ok := s.PauseFor(a); ok {
+					delete(s.Pauses, a.ID)
+				}
+			}
+			return nil
+		})
+		err = errors.Join(cleanupErr, retireStoppedMailboxes(stopped))
 		if verb == "stop" {
 			return r, err
 		}
@@ -439,11 +480,16 @@ func namedCmd(cmd *cobra.Command, name string, opts teamrun.Options, fromNote bo
 	if err != nil {
 		return err
 	}
-	r, err := runNamed(cmd.Context(), caller, cmd.Name(), name, opts, fromNote)
+	var r Result
+	if group, _ := cmd.Flags().GetBool("with-team"); group {
+		r, err = groupCommand(cmd, caller, name, opts, fromNote)
+	} else {
+		r, err = runNamed(cmd.Context(), caller, cmd.Name(), name, opts, fromNote)
+	}
 	// The first pass does no work without authority. Its restore lock
 	// has been released before the owner sees the question.
 	if errors.Is(err, errNeedsOwner) {
-		question := map[string]string{"start": "Start ", "stop": "Stop ", "restart": "Restart "}[cmd.Name()] + r.Name + "?"
+		question := map[string]string{"start": "Start ", "stop": "Stop ", "restart": "Restart ", "pause": "Pause ", "resume": "Resume "}[cmd.Name()] + r.Name + "?"
 		if opts.Now {
 			question += " End idle sessions immediately."
 		}
@@ -476,12 +522,14 @@ func namedCmd(cmd *cobra.Command, name string, opts teamrun.Options, fromNote bo
 
 // Actions takes one snapshot for all local member cards. Operations recheck
 // the actual launch when the owner confirms a choice.
-func Actions() map[string][]string {
+func Actions() map[string][]string { return MemberActions(nil) }
+func MemberActions(groups map[string]map[string]GroupOrder) map[string][]string {
 	v, err := inspectNamed()
 	if err != nil {
 		return nil
 	}
-	enabled := teamrun.MayStart() == nil
+	st, err := teamrun.Load()
+	enabled := err == nil && st.State == teamrun.Running
 	out := map[string][]string{}
 	for _, m := range v.members {
 		if !m.Bench || out[m.Name] != nil {
@@ -493,6 +541,13 @@ func Actions() map[string][]string {
 		}
 		actions := []string{"status"}
 		if enabled {
+			if len(a.live) > 0 {
+				if st.Held(n) {
+					actions = append(actions, "resume")
+				} else {
+					actions = append(actions, "pause")
+				}
+			}
 			switch {
 			case slices.ContainsFunc(a.members, func(m team.Member) bool { return m.State == "leased" }):
 			// The existing assignment control releases the lease.
@@ -503,10 +558,23 @@ func Actions() map[string][]string {
 				}
 			case len(a.saved) > 0:
 				if !slices.ContainsFunc(a.saved, func(s teamrun.Agent) bool { return s.Gated }) {
-					actions = append(actions, "start")
+					actions = append(actions, "start", "resume")
 				}
 			case !m.Working() && !m.Turn.Active(time.Now()):
 				actions = append(actions, "start")
+			}
+		}
+		if groups != nil && enabled {
+			for _, verb := range actions {
+				if verb == "status" {
+					continue
+				}
+				if plan, e := v.group(verb, n, st); e == nil && len(plan.Names) > 1 {
+					if groups[n] == nil {
+						groups[n] = map[string]GroupOrder{}
+					}
+					groups[n][verb] = plan
+				}
 			}
 		}
 		out[n] = actions

@@ -662,7 +662,7 @@
         meta.append(progress);
       }
       for (const action of m.actions || []) {
-        const label = {status:'Status', start:'Start', stop:'Stop', restart:'Restart'}[action];
+        const label = {status:'Status', start:'Start', stop:'Stop', restart:'Restart', pause:'Pause', resume:'Resume'}[action];
         if (!label) continue;
         const button = node('button', 'tm-btn', label);
         button.type = 'button';
@@ -672,6 +672,14 @@
           askConfirm(label + ' ' + who + '?', 'Yes, ' + action, run);
         });
         actions.append(button);
+        const group = m.groups && m.groups[action];
+        if (group) {
+          const together = node('button', 'tm-btn', label + ' with team');
+          together.type = 'button';
+          together.addEventListener('click', () => askConfirm(group.question, 'Yes, ' + action,
+            () => postAction('api/team/action', m.name, {action, group})));
+          actions.append(together);
+        }
       }
 
       card.append(meta, actions);

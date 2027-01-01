@@ -30,6 +30,7 @@ type Ops interface {
 }
 
 type Options struct {
+	GroupID         string
 	Named           bool
 	Target          string
 	By, Words, Kept string
@@ -544,7 +545,7 @@ func Pause(by, words string, now time.Time) error {
 		if s.Named != nil && s.Named.State == Stopping && !s.Named.cutOff() {
 			return errors.New("an individual stop is in progress")
 		}
-		*s = State{Named: s.Named, State: Paused, By: by, Words: words, Began: now, Agents: s.Agents}
+		*s = State{Named: s.Named, Pauses: s.Pauses, Groups: s.Groups, State: Paused, By: by, Words: words, Began: now, Agents: s.Agents}
 		return nil
 	})
 	return err

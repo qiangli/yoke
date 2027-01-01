@@ -34,6 +34,14 @@ var (
 type order struct{ by, words string }
 
 func (o *order) flags(cmd *cobra.Command) {
+	cmd.Flags().Bool("with-team", false, "include this agent’s team after owner confirmation")
+	cmd.PreRunE = func(c *cobra.Command, args []string) error {
+		if group, _ := c.Flags().GetBool("with-team"); group && (len(args) != 1 || args[0] == "now" || strings.HasPrefix(args[0], "+") || c.Flags().Changed("cancel") || c.Flags().Changed("ack")) {
+			return errors.New("--with-team requires NAME and a single action")
+		}
+		return nil
+	}
+
 	cmd.Flags().StringVar(&o.words, "on-instruction", "", "the person's own words, recorded with the order; the person is still asked")
 }
 
@@ -330,9 +338,24 @@ func restore(cmd *cobra.Command) error {
 
 func pauseCmd() *cobra.Command {
 	var o order
-	cmd := &cobra.Command{Use: "pause", Short: "Agents stop at a safe point and nothing new starts; their sessions stay open", Args: cobra.NoArgs, SilenceUsage: true}
+	cmd := &cobra.Command{Use: "pause [NAME]", Short: "Agents stop at a safe point and nothing new starts; their sessions stay open", Args: cobra.MaximumNArgs(1), SilenceUsage: true}
 	o.flags(cmd)
-	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+	cmd.Flags().String("ack", "", "acknowledge the current session’s pause request")
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if cmd.Flags().Changed("ack") {
+			if len(args) > 0 {
+				return errors.New("acknowledge only your own pause")
+			}
+			caller, err := proveCaller()
+			if err != nil {
+				return err
+			}
+			token, _ := cmd.Flags().GetString("ack")
+			return teamrun.Acknowledge(caller.Session, caller.Start, token)
+		}
+		if len(args) == 1 {
+			return namedCmd(cmd, args[0], teamrun.Options{}, false)
+		}
 		if err := o.allow(cmd, "pause", "Pause all agents on this computer?"); err != nil {
 			return err
 		}
@@ -352,9 +375,12 @@ func pauseCmd() *cobra.Command {
 
 func resumeCmd() *cobra.Command {
 	var o order
-	cmd := &cobra.Command{Use: "resume", Short: "Go on after bashy team pause", Args: cobra.NoArgs, SilenceUsage: true}
+	cmd := &cobra.Command{Use: "resume [NAME]", Short: "Go on after bashy team pause", Args: cobra.MaximumNArgs(1), SilenceUsage: true}
 	o.flags(cmd)
-	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if len(args) == 1 {
+			return namedCmd(cmd, args[0], teamrun.Options{}, false)
+		}
 		if err := o.allow(cmd, "resume", "Let the paused agents go on?"); err != nil {
 			return err
 		}
@@ -366,6 +392,11 @@ func resumeCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		st, e := teamrun.Load()
+		if e != nil {
+			return e
+		}
+		agents = slices.DeleteFunc(agents, func(a teamrun.Agent) bool { return st.Held(a.ID) })
 		report(cmd, agents, tellAll(agents, "The pause is over. Check the state (git status, bashy inbox) and go on with your work."), "told to go on")
 		return restore(cmd)
 	}
