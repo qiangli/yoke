@@ -58,6 +58,60 @@ func ChildEnv(environ []string, key string) []string {
 	return append(out, EpisodeEnv+"="+child, ParentEpisodeEnv+"="+parent)
 }
 
+// StartedEnv gives a session that another session starts an episode of its
+// own, as ChildEnv gives a delegate one, and records the starter's episode as
+// its parent. The started session never has its starter's episode: a holder
+// comparison that accepts an equal episode would take it for its starter.
+//
+// own names what the started session is by itself: its instance, or its own
+// agent name. The episode is a function of own alone, not of the starter, so a
+// session that is resumed or restored, by whoever starts it again, keeps the
+// episode it had. With no own the session is nobody in particular: it gets a
+// fresh episode when the starter has one, so two such sessions never share
+// one, and none when the starter has none (Self then mints one).
+func StartedEnv(environ []string, own string) []string {
+	get := func(k string) string {
+		for i := len(environ) - 1; i >= 0; i-- {
+			if v, ok := strings.CutPrefix(environ[i], k+"="); ok {
+				return v
+			}
+		}
+		return ""
+	}
+	parent := strings.TrimSpace(get(EpisodeEnv))
+	if parent == "" {
+		parent = strings.TrimSpace(get(legacyEpisodeEnv))
+	}
+	if parent == "" {
+		parent = harnessEpisodeFrom(get)
+	}
+	var child string
+	switch own = strings.TrimSpace(own); {
+	case own != "":
+		sum := sha256.Sum256([]byte("started\x00" + own))
+		child = "ep-" + hex.EncodeToString(sum[:8])
+	case parent != "":
+		child = mintEpisode()
+	}
+	out := make([]string, 0, len(environ)+2)
+	for _, kv := range environ {
+		if name, _, _ := strings.Cut(kv, "="); name == EpisodeEnv || name == ParentEpisodeEnv || name == legacyEpisodeEnv {
+			continue
+		}
+		out = append(out, kv)
+	}
+	if child != "" {
+		out = append(out, EpisodeEnv+"="+child)
+	}
+	if parent != "" {
+		out = append(out, ParentEpisodeEnv+"="+parent)
+	}
+	return out
+}
+
+// legacyEpisodeEnv is the older name the resolver still reads an episode from.
+const legacyEpisodeEnv = "WEAVE_EPISODE"
+
 // Self resolves who this process is, and MINTS an identity when there is none.
 //
 // This is the gap that made the whole failure possible, and it is worth stating

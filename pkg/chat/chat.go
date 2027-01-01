@@ -32,6 +32,7 @@ import (
 	"github.com/qiangli/yoke/pkg/kb"
 	"github.com/qiangli/yoke/pkg/llmbudget"
 	"github.com/qiangli/yoke/pkg/nativepath"
+	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/procguard"
 	"github.com/qiangli/yoke/pkg/recall"
 	"github.com/qiangli/yoke/pkg/reduce"
@@ -962,7 +963,23 @@ func withChildEnvKV(env []string, name, value string) []string {
 // interactively: the operator's own, without the name of the session that
 // starts it.
 func nativeChildEnv(instance string, notice io.Writer) []string {
-	return secrets.WorkerEnv(instance, toolPathEnv(agentlaunch.WithoutStarterName(os.Environ())), os.Environ(), nil, nil, notice)
+	env := secrets.WorkerEnv(instance, toolPathEnv(agentlaunch.WithoutStarterName(os.Environ())), os.Environ(), nil, nil, notice)
+	return startedEpisodeEnv(env, instance, Launch{})
+}
+
+// startedEpisodeEnv gives a started session an episode of its own, never its
+// starter's (coord.StartedEnv). The episode follows the session's instance,
+// else its own agent name, so a resumed session keeps it; a session with
+// neither gets a fresh one.
+func startedEpisodeEnv(env []string, instance string, l Launch) []string {
+	own := ""
+	switch {
+	case strings.TrimSpace(instance) != "":
+		own = "instance:" + strings.TrimSpace(instance)
+	case toAgentLaunch(l).Named():
+		own = "agent:" + l.Nick
+	}
+	return coord.StartedEnv(env, own)
 }
 
 // agentChildEnv builds the environment for a spawned agent process.
@@ -971,6 +988,11 @@ func agentChildEnv(ctx context.Context) []string {
 }
 
 func agentChildEnvFor(ctx context.Context, instance string, notice io.Writer) []string {
+	started, _ := LaunchFrom(ctx)
+	return startedEpisodeEnv(agentChildNamesEnv(ctx, instance, notice), instance, started)
+}
+
+func agentChildNamesEnv(ctx context.Context, instance string, notice io.Writer) []string {
 	parent := os.Environ()
 	// The child is another session: it gets its own name below, or none.
 	base := agentlaunch.WithoutStarterName(parent)
