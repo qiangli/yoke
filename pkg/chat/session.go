@@ -118,6 +118,8 @@ func (s *Session) Card() string {
 
 // SessionOptions configures a live agent session.
 type SessionOptions struct {
+	// ResumeConversation requests native restore before the steward's first task.
+	ResumeConversation string
 	// RoomID scopes a conversational process and socket to one meeting.
 	// The room supplies its own transcript. Private mail stays in the inbox.
 	RoomID  string
@@ -287,7 +289,16 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 	// change how the tool starts. Those sessions get their mail on the first
 	// Say instead, which already prepends.
 	var preparedInbox bus.PreparedPreamble
-	if opt.RoomID == "" && strings.TrimSpace(opt.Prompt) != "" {
+	brief := opt.Prompt
+	if opt.ResumeConversation != "" {
+		if opt.Mode != "steward" || opt.RoomID != "" {
+			return nil, errors.New("chat: conversation restore requires a steward session")
+		}
+		// Only the probe may reach an unverified session. Say prepares the
+		// real inbox after the tool has identified its active conversation.
+		opt.Prompt = "Restoring the steward. Run only bashy team status now to confirm the session, then answer waiting. Do no other work until the next message."
+		opt.OpeningSendOnce = true
+	} else if opt.RoomID == "" && strings.TrimSpace(opt.Prompt) != "" {
 		preparedInbox = bus.PrepareForAgent(name, opt.Prompt)
 		if err := preparedInbox.Err(); err != nil {
 			return nil, fmt.Errorf("chat: prepare opening inbox: %w", err)
@@ -333,6 +344,12 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 		}
 	}
 
+	if opt.ResumeConversation != "" {
+		argv, err = resumeArgs(argv, l.ToolName, opt.ResumeConversation)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if l.TakesPrompt && strings.TrimSpace(opt.Prompt) != "" {
 		argv = append(argv, opt.Prompt)
 	}
@@ -467,6 +484,12 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 	if opt.RoomID == "" && (mode == "foreman" || mode == "steward") {
 		tracked = trackSession(card, opt.AllowUnsafe, opt.ReadOnly, opt.Sandbox, opt.WritableRoots, os.Stderr)
 	}
+	if opt.ResumeConversation != "" {
+		// An agent can be launched by a tool of the same kind.
+		for _, key := range []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID"} {
+			cmd.Env = withChildEnvKV(cmd.Env, key, "")
+		}
+	}
 	cmd.Env = withChildEnvKV(cmd.Env, teamrun.SessionEnv, tracked)
 	cmd.Env = ownSeatEnv(cmd.Env, l, opt)
 	started := make(chan error, 1)
@@ -569,6 +592,18 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 		if err := s.openConversation(ctx, opt.Prompt, opt.OpeningSendOnce); err != nil {
 			s.abortStart()
 			return s, err
+		}
+	}
+	if opt.ResumeConversation != "" {
+		probe, cancel := context.WithTimeout(ctx, 75*time.Second)
+		defer cancel()
+		err := s.verifyResume(probe, tracked, opt.ResumeConversation)
+		if err == nil && strings.TrimSpace(brief) != "" {
+			err = s.Say(brief)
+		}
+		if err != nil {
+			s.abortStart()
+			return s, fmt.Errorf("chat: could not restore steward conversation: %w", err)
 		}
 	}
 	recordPreambleAdmission(ctx, preparedInbox)

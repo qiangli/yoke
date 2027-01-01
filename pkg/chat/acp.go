@@ -119,6 +119,10 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 		return nil, false, nil
 	}
 
+	if opt.ResumeConversation != "" {
+		return nil, true, fmt.Errorf("chat: this ACP launcher cannot restore a saved steward conversation")
+	}
+
 	// The ACP launch is its OWN template, so resolve with ACP and without Steer.
 	//
 	// Both halves matter. A tool can speak ACP and have no interactive pty launch

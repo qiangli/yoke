@@ -297,3 +297,19 @@ func TestStartGivesBackNoMoreRights(t *testing.T) {
 		t.Errorf("an agent with limits came back without them: %s / %v / %s", how, err, got)
 	}
 }
+
+func TestStewardResumeAtLaunch(t *testing.T) {
+	old := self
+	t.Cleanup(func() { self = old })
+	const thread = "12345678-abcd-4000-9000-123456789abc"
+	refused := errors.New("fixture refused launch")
+	self = func(_ string, args ...string) (string, error) {
+		if !strings.Contains(strings.Join(args, " "), "--resume-conversation "+thread) {
+			t.Errorf("steward first turn starts without saved conversation: %q", args)
+		}
+		return "", refused
+	}
+	if how, err := bringBack(teamrun.Agent{Kind: "steward", Name: "fixture", Tool: "codex", Conversation: thread}); how != "" || !errors.Is(err, refused) {
+		t.Fatal(how, err)
+	}
+}

@@ -43,6 +43,9 @@ func bringBack(a teamrun.Agent) (string, error) {
 	var err error
 	if a.Kind == "steward" {
 		args := []string{"steward", "start", "--agent", a.Name}
+		if a.Conversation != "" {
+			args = append(args, "--resume-conversation", a.Conversation)
+		}
 		if a.Unsafe {
 			args = append(args, "--yolo")
 		}
@@ -89,6 +92,23 @@ func bringBack(a teamrun.Agent) (string, error) {
 	}
 	if a.Conversation == "" {
 		return "started new, from its note", nil
+	}
+	if a.Kind == "steward" {
+		// Only the restarted program can identify the active conversation.
+		// Do not write the requested ID into its ledger or type /resume.
+		records, err := teamrun.Tracked()
+		if err != nil {
+			return "", err
+		}
+		for _, r := range records {
+			if r.Kind == "steward" && r.ID == c.ID && r.PID == c.PID && r.Start == c.HolderStart && r.Conversation == a.Conversation {
+				if _, err := chat.SteerSystem(c.ID, "bashy", welcome(a)); err != nil {
+					return "", fmt.Errorf("conversation restored but could not send the note: %w", err)
+				}
+				return "restored its conversation as " + c.ID, nil
+			}
+		}
+		return "", fmt.Errorf("could not confirm the steward's saved conversation on %s", c.ID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -146,7 +166,7 @@ var newCard = func(a teamrun.Agent, out string) (room.Card, error) {
 		}
 		for _, c := range cards {
 			// The card is there before the program: it names the program once it runs.
-			if c.CtlSock != "" && (c.HarnessPID > 0 || c.Events) && (pid != 0 && c.PID == pid || a.Kind == "steward" && c.Mode == "steward") {
+			if c.CtlSock != "" && (c.HarnessPID > 0 || c.Events) && (pid != 0 && c.PID == pid || a.Kind == "steward" && c.Mode == "steward" && (c.ID == a.ID || c.Nick == a.Name)) {
 				return c, nil
 			}
 		}

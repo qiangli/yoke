@@ -111,7 +111,7 @@ func NoteConversation(getenv func(string) string) {
 	if old, err := os.ReadFile(path); err == nil && string(old) == id {
 		return
 	}
-	_ = os.WriteFile(path, []byte(id), 0o600)
+	_ = writeWhole(path, []byte(id))
 }
 
 // KeepConversation records what a start loaded into a session, which can be
@@ -195,4 +195,22 @@ func Lost(now time.Time) ([]Agent, error) {
 		out = append(out, a)
 	}
 	return out, err
+}
+
+// ReportedConversation returns only what a command in this launch observed.
+// Track clears the sidecar before starting the tool.
+func ReportedConversation(session string) (string, error) {
+	key, _, ok := strings.Cut(session, ":")
+	if !ok || !validKey(key) {
+		return "", errors.New("missing launch record")
+	}
+	dir, err := ledgerDir()
+	if err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile(filepath.Join(dir, key+".conversation"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return string(b), err
 }
