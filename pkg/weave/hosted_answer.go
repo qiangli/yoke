@@ -119,7 +119,16 @@ func executeTodayAnswer(q TodayAnswerRequest, human string) TodayAnswerReply {
 	case "list":
 		return listTodayNeeds(now, human)
 	case "inspect":
-		snap, err := ask.InspectNeed(q.RequestID, now)
+		// An id, prefix or key names a request; it does not say who may read it.
+		// Another person's answers exactly as a missing one does.
+		req, err := ask.Find(q.RequestID)
+		if err == nil {
+			err = ask.CheckHumanDecider(req, human)
+		}
+		var snap ask.NeedSnapshot
+		if err == nil {
+			snap, err = ask.InspectNeed(req.ID, now)
+		}
 		if err != nil {
 			return TodayAnswerReply{OK: false, Op: "inspect", Code: "not_found", Error: "request not found"}
 		}
@@ -129,8 +138,11 @@ func executeTodayAnswer(q TodayAnswerRequest, human string) TodayAnswerReply {
 		if err != nil {
 			return TodayAnswerReply{OK: false, Op: "confirm", Code: "invalid", Error: "invalid expiry"}
 		}
+		// The owner check comes before Decide, whose expiry and digest
+		// refusals carry the stored decision: another person's request
+		// answers exactly as a missing one does, whatever its state.
 		req, err := ask.Find(q.RequestID)
-		if err != nil || !req.IsNeed() {
+		if err != nil || ask.CheckHumanDecider(req, human) != nil {
 			return TodayAnswerReply{OK: false, Op: "confirm", Code: "not_found", Error: "request not found"}
 		}
 		d := ask.Decision{
