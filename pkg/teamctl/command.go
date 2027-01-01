@@ -56,7 +56,7 @@ func (o *order) allow(cmd *cobra.Command, verb, question string) error {
 	}
 	who, ok := mayOrder(caller)
 	if err != nil || !ok {
-		return fmt.Errorf("only the owner, the steward, the assistant or an agent the owner works with directly may run bashy team %s\n  fix: ask your manager or the steward: bashy steward ping --body \"please order bashy team %s: WHY\"", verb, verb)
+		return refuseOrder(verb)
 	}
 	needsYes, err := approvalNeeded()
 	if err != nil {
@@ -76,6 +76,14 @@ func (o *order) allow(cmd *cobra.Command, verb, question string) error {
 	}
 	o.by = "the owner through " + who
 	return nil
+}
+
+func refuseOrder(verb string) error {
+	return fmt.Errorf(
+		"only the owner, the steward, the assistant or an agent the owner works with directly may run bashy team %s\n"+
+			"  fix: run it in a terminal window of your own session, or use the Team page (bashy app); an agent can ask its manager or the steward: bashy steward ping --body \"please order bashy team %s: WHY\"",
+		verb, verb,
+	)
 }
 
 // mayOrder names the caller's standing. A worker or a manager has none, not

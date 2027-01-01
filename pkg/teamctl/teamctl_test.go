@@ -49,29 +49,32 @@ func TestWhoMayOrder(t *testing.T) {
 	t.Cleanup(func() { proveCaller, holdsSeat, ownerYes, openedByPerson = oldP, oldS, oldY, oldO })
 	openedByPerson = func(c room.Card) bool { return c.ID == "attended" }
 	for _, tc := range []struct {
-		name   string
-		caller bus.ProvenCaller
-		seat   string
-		yes    error
-		asked  bool
-		ok     bool
+		name     string
+		caller   bus.ProvenCaller
+		proveErr error
+		seat     string
+		yes      error
+		asked    bool
+		ok       bool
 	}{
-		{"the person", bus.ProvenCaller{Person: true}, "", nil, false, true},
-		{"assistant", bus.ProvenCaller{Session: "worker"}, "assistant", nil, true, true},
-		{"steward", bus.ProvenCaller{Session: "manager"}, "steward", nil, true, true},
-		{"steward, owner says no", bus.ProvenCaller{Session: "manager"}, "steward", errors.New("no"), true, false},
-		{"agent working with the person", bus.ProvenCaller{Session: "attended"}, "", nil, true, true},
-		{"vendor window of the person", bus.ProvenCaller{Tool: "claude", Names: []string{"claude"}}, "", nil, true, true},
-		{"remote channel", bus.ProvenCaller{Tool: "mcp"}, "", nil, false, false},
-		{"session another agent opened", bus.ProvenCaller{Session: "launched"}, "", nil, false, false},
-		{"session of an unknown launcher", bus.ProvenCaller{Session: "unproven"}, "", nil, false, false},
-		{"manager", bus.ProvenCaller{Session: "manager"}, "", nil, false, false},
-		{"worker", bus.ProvenCaller{Session: "worker"}, "", nil, false, false},
-		{"unknown", bus.ProvenCaller{}, "", nil, false, false},
+		{"the person", bus.ProvenCaller{Person: true}, nil, "", nil, false, true},
+		{"assistant", bus.ProvenCaller{Session: "worker"}, nil, "assistant", nil, true, true},
+		{"steward", bus.ProvenCaller{Session: "manager"}, nil, "steward", nil, true, true},
+		{"steward, owner says no", bus.ProvenCaller{Session: "manager"}, nil, "steward", errors.New("no"), true, false},
+		{"agent working with the person", bus.ProvenCaller{Session: "attended"}, nil, "", nil, true, true},
+		{"vendor window of the person", bus.ProvenCaller{Tool: "claude", Names: []string{"claude"}}, nil, "", nil, true, true},
+		{"remote channel", bus.ProvenCaller{Tool: "mcp"}, nil, "", nil, false, false},
+		{"session another agent opened", bus.ProvenCaller{Session: "launched"}, nil, "", nil, false, false},
+		{"session of an unknown launcher", bus.ProvenCaller{Session: "unproven"}, nil, "", nil, false, false},
+		{"manager", bus.ProvenCaller{Session: "manager"}, nil, "", nil, false, false},
+		{"worker", bus.ProvenCaller{Session: "worker"}, nil, "", nil, false, false},
+		{"unknown", bus.ProvenCaller{}, nil, "", nil, false, false},
+		{"no login session", bus.ProvenCaller{}, errors.New("no login session"), "", nil, false, false},
+		{"no login session even with seat", bus.ProvenCaller{}, errors.New("no login session"), "assistant", nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			asked := false
-			proveCaller = func() (bus.ProvenCaller, error) { return tc.caller, nil }
+			proveCaller = func() (bus.ProvenCaller, error) { return tc.caller, tc.proveErr }
 			holdsSeat = func(label string) (bool, error) { return label == tc.seat, nil }
 			ownerYes = func(context.Context, string, string, func(ask.Request)) (string, error) {
 				asked = true
@@ -84,6 +87,71 @@ func TestWhoMayOrder(t *testing.T) {
 			err := o.allow(cmd, "stop", "Stop?")
 			if (err == nil) != tc.ok || asked != tc.asked {
 				t.Fatalf("err %v, asked %v", err, asked)
+			}
+			if !tc.ok && !tc.asked {
+				msg := err.Error()
+				for _, want := range []string{"terminal window of your own session", "Team page", "bashy steward ping"} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("refusal %q missing %q", msg, want)
+					}
+				}
+				if strings.Contains(msg, "BASHY_") {
+					t.Errorf("refusal must not name an environment variable: %q", msg)
+				}
+			}
+		})
+	}
+}
+
+func TestStopStartRestartRefusalNamesBothWays(t *testing.T) {
+	private(t)
+	oldP, oldS := proveCaller, holdsSeat
+	t.Cleanup(func() { proveCaller, holdsSeat = oldP, oldS })
+	holdsSeat = func(string) (bool, error) { return false, nil }
+	for _, tc := range []struct {
+		name     string
+		caller   bus.ProvenCaller
+		proveErr error
+	}{
+		{"no login session", bus.ProvenCaller{}, errors.New("the caller's identity cannot be proven")},
+		{"worker agent", bus.ProvenCaller{Session: "worker"}, nil},
+	} {
+		for _, verb := range []string{"stop", "start", "restart"} {
+			t.Run(tc.name+"/"+verb, func(t *testing.T) {
+				proveCaller = func() (bus.ProvenCaller, error) { return tc.caller, tc.proveErr }
+				_, err := runTeam(t, verb)
+				if err == nil {
+					t.Fatalf("bashy team %s succeeded without authority", verb)
+				}
+				msg := err.Error()
+				for _, want := range []string{"bashy team " + verb, "terminal window of your own session", "Team page", "bashy steward ping"} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("refusal %q missing %q", msg, want)
+					}
+				}
+				if strings.Contains(msg, "BASHY_") {
+					t.Errorf("refusal must not name an environment variable: %q", msg)
+				}
+			})
+		}
+	}
+	proveCaller = func() (bus.ProvenCaller, error) {
+		return bus.ProvenCaller{}, errors.New("the caller's identity cannot be proven")
+	}
+	for _, verb := range []string{"stop", "start", "restart"} {
+		t.Run("named no login session/"+verb, func(t *testing.T) {
+			_, err := runTeam(t, verb, "alpha")
+			if err == nil {
+				t.Fatalf("bashy team %s alpha succeeded without login session", verb)
+			}
+			msg := err.Error()
+			for _, want := range []string{"terminal window of your own session", "Team page"} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("refusal %q missing %q", msg, want)
+				}
+			}
+			if strings.Contains(msg, "BASHY_") {
+				t.Errorf("refusal must not name an environment variable: %q", msg)
 			}
 		})
 	}

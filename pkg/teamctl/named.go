@@ -547,6 +547,9 @@ func OwnerAction(ctx context.Context, verb, name string) (Result, error) {
 func namedCmd(cmd *cobra.Command, name string, opts teamrun.Options, fromNote bool) error {
 	caller, err := proveCaller()
 	if err != nil {
+		if cmd.Name() == "stop" || cmd.Name() == "start" || cmd.Name() == "restart" {
+			return fmt.Errorf("%w\n  fix: run it in a terminal window of your own session, or use the Team page (bashy app)", err)
+		}
 		return err
 	}
 	var r Result
