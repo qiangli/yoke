@@ -28,7 +28,7 @@ func TestSupervisionPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(item, false)
-	if _, err := Decide(r.ID, Decision{Verdict: VerdictAllow}, DecideOpts{Caller: Caller{Human: "owner"}}); err != nil {
+	if _, err := Decide(r.ID, Decision{Verdict: VerdictAllow}, DecideOpts{Via: ViaBoard, Caller: Caller{Human: "owner"}}); err != nil {
 		t.Fatal(err)
 	}
 	check(item, true)
@@ -46,11 +46,55 @@ func TestSupervisionPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("todo:test", false)
-	if _, err = Decide(pending.ID, Decision{Verdict: VerdictDeny}, DecideOpts{Caller: Caller{Human: "owner"}}); err != nil {
+	if _, err = Decide(pending.ID, Decision{Verdict: VerdictDeny}, DecideOpts{Via: ViaBoard, Caller: Caller{Human: "owner"}}); err != nil {
 		t.Fatal(err)
 	}
 	check("todo:test", false)
 	check("sprint:other", false)
+}
+
+// TestSupervisionTakesPageAndTerminalOnly: an item is supervised on the owner's
+// own yes given on the page or at the terminal. A yes on another way stays
+// recorded and does not start supervision.
+func TestSupervisionTakesPageAndTerminalOnly(t *testing.T) {
+	isolateApprovals(t)
+	t.Setenv("USER", "owner")
+	for _, c := range []struct {
+		item string
+		opt  DecideOpts
+		way  string
+		want bool
+	}{
+		{"sprint:page", DecideOpts{Via: ViaBoard, Caller: Caller{Human: "owner"}}, PersonWayPage, true},
+		{"sprint:terminal", DecideOpts{}, PersonWayTerminal, true},
+		{"sprint:remote", DecideOpts{Via: ViaRemote, Caller: Caller{Human: "owner"}}, PersonWayRemote, false},
+		{"sprint:chat", DecideOpts{Caller: Caller{Channel: "dm"}}, PersonWayChat, false},
+		{"sprint:other", DecideOpts{Via: "somewhere", Caller: Caller{Human: "owner"}}, "", false},
+	} {
+		r, err := RaiseNeed(NeedSpec{Kind: NeedApproval, Key: "supervise:" + c.item, Title: "Supervise " + c.item + "?"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Decide(r.ID, Decision{Verdict: VerdictAllow}, c.opt); err != nil {
+			t.Fatalf("%s: %v", c.item, err)
+		}
+		d, ok := LoadDecision(r.ID)
+		if way := ""; !ok || !d.Allowed() || d.By != "owner" || func() bool {
+			if d.Person != nil {
+				way = d.Person.Way
+			}
+			return way != c.way
+		}() {
+			t.Fatalf("%s: recorded %+v (person %+v), want the owner's yes on way %q", c.item, d, d.Person, c.way)
+		}
+		policy, err := SupervisionPolicy()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := policy(c.item); err != nil || got != c.want {
+			t.Errorf("%s: supervised=%v want %v: %v", c.item, got, c.want, err)
+		}
+	}
 }
 
 func TestSupervisionFixPolicy(t *testing.T) {

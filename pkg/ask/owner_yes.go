@@ -30,7 +30,7 @@ func OwnerYes(ctx context.Context, key, title string, asked func(Request)) (stri
 	defer cancel()
 	for {
 		if d, ok := LoadDecision(r.ID); ok {
-			if ownerDecided(d) && d.Allowed() {
+			if ownerDecided(r, d) && d.Allowed() {
 				if !freshOwnerAnswer(r, d, time.Now()) {
 					return "", ownerWaitError(r, time.Now())
 				}
@@ -64,7 +64,7 @@ func openOwnerQuestion(key, title string) (Request, error) {
 		if !r.IsNeed() || r.Approval.Need.Key != key || yesSpent(r.ID) || r.Approval.Need.Title != sanitizePrompt(title) {
 			continue
 		}
-		if d, ok := LoadDecision(r.ID); !ok && time.Now().Before(r.Expires) || ok && ownerDecided(d) && d.Allowed() && freshOwnerAnswer(r, d, time.Now()) {
+		if d, ok := LoadDecision(r.ID); !ok && time.Now().Before(r.Expires) || ok && ownerDecided(r, d) && d.Allowed() && freshOwnerAnswer(r, d, time.Now()) {
 			return r, nil
 		}
 	}
@@ -97,10 +97,9 @@ func spendYes(id string) error {
 	return f.Close()
 }
 
-// ownerDecided: the person answered it, at a terminal or on a checked page.
-func ownerDecided(d Decision) bool {
-	return d.By == needHuman() && d.OnBehalfOf == "" && d.Instruction == "" &&
-		(d.Via == ViaHuman || d.Via == ViaBoard || d.Via == ViaRemote || d.Via == ViaChat)
+// ownerDecided: the owner answered r themselves, on the page or at a terminal.
+func ownerDecided(r Request, d Decision) bool {
+	return d.By == needHuman() && PersonAnsweredOn(r, d, PersonWayPage, PersonWayTerminal)
 }
 
 func freshOwnerAnswer(r Request, d Decision, now time.Time) bool {

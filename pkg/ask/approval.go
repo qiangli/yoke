@@ -186,6 +186,21 @@ func PersonAnswered(r Request, d Decision) bool {
 		!d.At.IsZero() && !d.At.Before(r.Created) && d.At.Before(r.Expires)
 }
 
+// PersonAnsweredOn is PersonAnswered for an answer that arrived on one of the
+// named ways. A door that only the person's own yes opens names the ways it
+// accepts; with none named it accepts none.
+func PersonAnsweredOn(r Request, d Decision, ways ...string) bool {
+	if !PersonAnswered(r, d) {
+		return false
+	}
+	for _, w := range ways {
+		if d.Person.Way == w {
+			return true
+		}
+	}
+	return false
+}
+
 // Allowed reports a positive decision.
 func (d Decision) Allowed() bool { return d.Verdict == VerdictAllow }
 

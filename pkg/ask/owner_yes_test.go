@@ -3,6 +3,7 @@ package ask
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,8 @@ func TestOwnerYes(t *testing.T) {
 		}
 	}
 	owner := needHuman()
-	id, err := OwnerYes(context.Background(), "k", "Stop?", answer(Decision{Verdict: VerdictAllow, By: owner, Via: ViaBoard}))
+	page := &PersonAnswer{Name: owner, Way: PersonWayPage}
+	id, err := OwnerYes(context.Background(), "k", "Stop?", answer(Decision{Verdict: VerdictAllow, By: owner, Via: ViaBoard, Person: page}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +37,7 @@ func TestOwnerYes(t *testing.T) {
 	short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	// Another order in between does not make the first yes good again.
-	if _, err := OwnerYes(context.Background(), "k", "Go on?", answer(Decision{Verdict: VerdictAllow, By: owner, Via: ViaBoard})); err != nil {
+	if _, err := OwnerYes(context.Background(), "k", "Go on?", answer(Decision{Verdict: VerdictAllow, By: owner, Via: ViaBoard, Person: page})); err != nil {
 		t.Fatal(err)
 	}
 	if again, err := OwnerYes(short, "k", "Stop?", nil); err == nil {
@@ -48,7 +50,7 @@ func TestOwnerYes(t *testing.T) {
 		if r.Approval.Need.Title != "Cancel?" {
 			t.Errorf("the cancel got the question %q", r.Approval.Need.Title)
 		}
-		answer(Decision{Verdict: VerdictAllow, By: owner, Via: ViaBoard})(r)
+		answer(Decision{Verdict: VerdictAllow, By: owner, Via: ViaBoard, Person: page})(r)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -62,18 +64,67 @@ func TestOwnerYes(t *testing.T) {
 	if _, err := OwnerYes(late, "k", "Restart?", func(r Request) { open = r }); err == nil {
 		t.Fatal("no answer was taken as yes")
 	}
-	answer(Decision{Verdict: VerdictAllow, By: owner, Via: ViaBoard})(open)
+	answer(Decision{Verdict: VerdictAllow, By: owner, Via: ViaBoard, Person: page})(open)
 	if again, err := OwnerYes(context.Background(), "k", "Restart?", nil); err != nil || again != open.ID {
 		t.Errorf("%s %v", again, err)
 	}
 	for name, d := range map[string]Decision{
-		"no":             {Verdict: VerdictDeny, By: owner, Via: ViaBoard},
+		"no":             {Verdict: VerdictDeny, By: owner, Via: ViaBoard, Person: page},
 		"on instruction": {Verdict: VerdictAllow, By: "agent", OnBehalfOf: owner, Via: ViaInstruction, Instruction: "yes"},
 		"delegate":       {Verdict: VerdictAllow, By: "agent", OnBehalfOf: owner, Via: ViaDelegate},
 		"another agent":  {Verdict: VerdictAllow, By: "agent", Via: ViaHuman},
 	} {
 		if _, err := OwnerYes(context.Background(), "k-"+strings.ReplaceAll(name, " ", "-"), "Stop?", answer(d)); err == nil {
 			t.Errorf("%s was taken as the owner's yes", name)
+		}
+	}
+}
+
+// TestOwnerYesTakesPageAndTerminalOnly: the yes counts when the owner gave it
+// themselves on the page or at the terminal. An answer on another way, and one
+// without the record, stays as it was recorded and does not open the order.
+func TestOwnerYesTakesPageAndTerminalOnly(t *testing.T) {
+	t.Setenv("BASHY_ASK_DIR", t.TempDir())
+	t.Setenv("BASHY_HOME", t.TempDir())
+	owner := needHuman()
+	n := 0
+	try := func(d Decision) (Request, Decision, error) {
+		t.Helper()
+		n++
+		var asked Request
+		_, err := OwnerYes(context.Background(), fmt.Sprintf("way-%d", n), "Stop?", func(r Request) {
+			asked = r
+			d.Verdict, d.By, d.At = VerdictAllow, owner, time.Now()
+			if err := writeTestDecision(r.ID, d); err != nil {
+				t.Error(err)
+			}
+		})
+		kept, _ := LoadDecision(asked.ID)
+		return asked, kept, err
+	}
+	for _, c := range []struct {
+		via, way string
+	}{{ViaBoard, PersonWayPage}, {ViaHuman, PersonWayTerminal}} {
+		if _, _, err := try(Decision{Via: c.via, Person: &PersonAnswer{Name: owner, Way: c.way}}); err != nil {
+			t.Errorf("the owner's own yes on way %s was not taken: %v", c.way, err)
+		}
+	}
+	for name, d := range map[string]Decision{
+		"another host":            {Via: ViaRemote, Person: &PersonAnswer{Name: owner, Way: PersonWayRemote}},
+		"a paired chat":           {Via: ViaChat, Person: &PersonAnswer{Name: owner, Way: PersonWayChat}},
+		"no record, via board":    {Via: ViaBoard},
+		"no record, via human":    {Via: ViaHuman},
+		"no record, via remote":   {Via: ViaRemote},
+		"no record, via chat":     {Via: ViaChat},
+		"an unknown way":          {Via: ViaBoard, Person: &PersonAnswer{Name: owner, Way: "board"}},
+		"another person's record": {Via: ViaBoard, Person: &PersonAnswer{Name: "mallory", Way: PersonWayPage}},
+	} {
+		r, kept, err := try(d)
+		if err == nil {
+			t.Errorf("%s was taken as the owner's yes", name)
+		}
+		if kept.Verdict != VerdictAllow || kept.Via != d.Via || yesSpent(r.ID) {
+			t.Errorf("%s: the answer did not stay as recorded, or a yes was spent: %+v", name, kept)
 		}
 	}
 }
@@ -111,7 +162,7 @@ func TestTeamOrderQuestionLifetime(t *testing.T) {
 	if err != nil || again.ID != r.ID {
 		t.Fatal("lost still-open question", err)
 	}
-	if err := writeTestDecision(r.ID, Decision{At: time.Now().Add(-16 * time.Minute), By: needHuman(), Via: ViaBoard, Verdict: VerdictAllow}); err != nil {
+	if err := writeTestDecision(r.ID, Decision{At: time.Now().Add(-16 * time.Minute), By: needHuman(), Via: ViaBoard, Verdict: VerdictAllow, Person: &PersonAnswer{Name: needHuman(), Way: PersonWayPage}}); err != nil {
 		t.Fatal(err)
 	}
 	next, err := openOwnerQuestion("team:stop\x00Stop?", "Stop?")
@@ -123,7 +174,7 @@ func TestTeamOrderQuestionLifetime(t *testing.T) {
 	if !strings.Contains(ownerWaitError(r, time.Now()).Error(), "new question") {
 		t.Fatal("misleading expiry")
 	}
-	if err := writeTestDecision(r.ID, Decision{At: time.Now(), By: needHuman(), Via: ViaBoard, Verdict: VerdictAllow}); err != nil {
+	if err := writeTestDecision(r.ID, Decision{At: time.Now(), By: needHuman(), Via: ViaBoard, Verdict: VerdictAllow, Person: &PersonAnswer{Name: needHuman(), Way: PersonWayPage}}); err != nil {
 		t.Fatal(err)
 	}
 	next, err = openOwnerQuestion("team:stop\x00Stop?", "Stop?")

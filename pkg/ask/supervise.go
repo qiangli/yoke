@@ -109,7 +109,7 @@ func SupervisionGate() (func(item string, eligibleFix bool) (bool, error), error
 		key := "supervise:" + item
 		if r, ok := latest[key]; ok {
 			d, ok := LoadDecision(r.ID)
-			return ok && r.Approval.Need.Title == "Supervise "+item+"?" && d.Allowed() && d.By == owner && d.OnBehalfOf == "" && (d.Via == ViaHuman || d.Via == ViaBoard || d.Via == ViaRemote || d.Via == ViaChat), nil
+			return ok && r.Approval.Need.Title == "Supervise "+item+"?" && d.Allowed() && d.By == owner && PersonAnsweredOn(r, d, PersonWayPage, PersonWayTerminal), nil
 		}
 		kind, _, _ := strings.Cut(item, ":")
 		if kind != "todo" && kind != "sprint" {
