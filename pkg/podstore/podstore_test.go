@@ -123,7 +123,6 @@ func TestPickSaysItOnce(t *testing.T) {
 		t.Setenv(k, v)
 	}
 	cache, _ := os.UserCacheDir()
-	os.MkdirAll(filepath.Join(cache, "bashy"), 0o755)
 	none := filepath.Join(data, "none.conf")
 	vol := filepath.Join(data, "containers", "storage", "volumes", "v1", "_data")
 	os.MkdirAll(vol, 0o755)
@@ -143,5 +142,17 @@ func TestPickSaysItOnce(t *testing.T) {
 	}
 	if s := Pick([]string{"--root", "/x", "ps"}, none); s != nil {
 		t.Fatalf("caller's --root must win: %+v", s)
+	}
+	// Apply: store flags and file locks together, or neither.
+	conf := "# x\n[engine]\nruntime = \"crun\"\n"
+	args, got := Apply([]string{"run", "x"}, conf)
+	if want := append(Own(os.Geteuid()).Flags(), "run", "x"); strings.Join(args, " ") != strings.Join(want, " ") || got != "# x\n[engine]\nlock_type = \"file\"\nruntime = \"crun\"\n" {
+		t.Fatalf("own: %q\n%s", args, got)
+	}
+	for _, tc := range [][2]string{{"shared", conf}, {"own", "[network]\n"}} {
+		t.Setenv("BASHY_PODMAN_STORE", tc[0])
+		if args, got := Apply([]string{"ps"}, tc[1]); len(args) != 1 || got != tc[1] {
+			t.Fatalf("%s with %q must change nothing: %q %q", tc[0], tc[1], args, got)
+		}
 	}
 }

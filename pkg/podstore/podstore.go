@@ -72,6 +72,10 @@ func CallerSet(args []string, getenv func(string) string) bool {
 // names only: it opens no database and takes no lock. storageConfs are the
 // storage.conf files the engine will read; one that moves the store, or a
 // store that cannot be read, is an error ("cannot tell").
+//
+// Gap: a pod with no container at all (made with --infra=false and still
+// empty) leaves no directory; only the database knows it, and this look
+// opens no database. Such a pod alone does not keep the default store.
 func Look(uid int, storageConfs ...string) (string, error) {
 	data, _ := dirs(uid)
 	root := filepath.Join(data, "containers", "storage")
@@ -137,10 +141,29 @@ func Pick(args []string, storageConfs ...string) *Store {
 		func() (string, error) { return Look(uid, storageConfs...) })
 	if old, _ := os.ReadFile(noteFile); note != "" && string(old) != note {
 		fmt.Fprintln(os.Stderr, note)
+		_ = os.MkdirAll(filepath.Dir(noteFile), 0o755)
 		_ = os.WriteFile(noteFile, []byte(note), 0o644)
 	}
 	if !own {
 		return nil
 	}
 	return &s
+}
+
+// Apply is the one call for every place that starts the pinned engine (yoke's
+// engine package and bashy's two podman adapters), so that they all choose the
+// same store on one computer. args are the caller's podman words, conf the
+// containers.conf override that place would write. With the own store it
+// returns the store flags before args and conf with file locks; otherwise both
+// unchanged. Call it before the process sets any CONTAINERS_* variable itself.
+func Apply(args []string, conf string) ([]string, string) {
+	const engine = "[engine]\n"
+	if !strings.Contains(conf, engine) {
+		return args, conf // no place for the lock type: no own store either
+	}
+	s := Pick(args)
+	if s == nil {
+		return args, conf
+	}
+	return append(s.Flags(), args...), strings.Replace(conf, engine, engine+"lock_type = \"file\"\n", 1)
 }
