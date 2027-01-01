@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/teamrun"
@@ -15,9 +16,19 @@ import (
 
 // mayStart is asked by every way an agent starts: a stopped or paused team
 // stays so until the person opens it again.
-func mayStart() error {
-	if err := teamrun.MayStart(); err != nil {
+func mayStart(agent string) error {
+	if err := teamrun.MayLaunch(agent); err != nil {
 		return fmt.Errorf("chat: %w", err)
+	}
+	st, e := teamrun.Load()
+	if e != nil {
+		return e
+	}
+	if len(st.Pauses) > 0 || len(st.Closing) > 0 {
+		by, _ := bus.ProveCaller()
+		if st.BlockedCaller(by.Session) {
+			return st.BlockReason(by.Session)
+		}
 	}
 	return nil
 }

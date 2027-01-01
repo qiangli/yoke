@@ -23,6 +23,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
+	"github.com/qiangli/yoke/pkg/teamctl"
 )
 
 // teamPoolReal is the console's own way to open the pool, for the test that
@@ -513,4 +514,92 @@ func TestBackgroundWindowLocalOnly(t *testing.T) {
 			t.Fatal("background window offered to phone")
 		}
 	}
+}
+
+func TestTeamNamedActions(t *testing.T) {
+	h, s, owner, p := setupTeamTestEnv(t)
+	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
+		t.Fatal(err)
+	}
+	_, phone := phoneTeamWriteCookie(t, s, "team", scopeTeamWrite, "today")
+	const host = "127.0.0.1:8080"
+	const path = "/api/team/action"
+	const body = `{"name":"yara-tm","action":"status"}`
+	for _, tc := range []struct {
+		cookie       *http.Cookie
+		origin, body string
+		code         int
+	}{
+		{owner, "http://" + host, body, 200},
+		{owner, "https://other.example", body, 403},
+		{nil, "http://" + host, body, 403},
+		{owner, "http://" + host, `{"name":"","action":"stop"}`, 400},
+		{owner, "http://" + host, `{"name":"yara-tm","action":"restart"}`, 400},
+	} {
+		r := httptest.NewRequest("POST", "http://"+host+path, strings.NewReader(tc.body))
+		r.RemoteAddr = "127.0.0.1:44444"
+		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080}))
+		r.Header.Set("Origin", tc.origin)
+		r.Header.Set("Content-Type", "application/json")
+		if tc.cookie != nil {
+			r.AddCookie(tc.cookie)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.code {
+			t.Errorf("%s %d wanted %d: %s", tc.origin, w.Code, tc.code, w.Body.String())
+		}
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, managedPhoneReq("POST", path, body, phone))
+	if w.Code != 403 {
+		t.Fatal("phone action", w.Code)
+	}
+}
+
+func TestNamedActionReturnsBeforeCompletion(t *testing.T) {
+	h, _, owner, p := setupTeamTestEnv(t)
+	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
+		t.Fatal(err)
+	}
+	old := namedAction
+	defer func() { namedAction = old }()
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	namedAction = func(ctx context.Context, verb, name string) (teamctl.Result, error) {
+		defer close(finished)
+		select {
+		case <-release:
+		case <-time.After(time.Second):
+		}
+		return teamctl.Result{Messages: []string{"fixture complete"}}, nil
+	}
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://127.0.0.1:8080"+path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:44444"
+		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080}))
+		r.Header.Set("Origin", "http://127.0.0.1:8080")
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(owner)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	w := request("POST", "/api/team/action", `{"name":"yara-tm","action":"start"}`)
+	pending := request("GET", "/api/team", "").Body.String()
+	close(release)
+	if w.Code != 202 || !strings.Contains(pending, "Starting") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("missing action")
+	}
+	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if strings.Contains(request("GET", "/api/team", "").Body.String(), "fixture complete") {
+			return
+		}
+	}
+	t.Fatal("result not visible")
 }

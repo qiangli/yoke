@@ -10,6 +10,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/teamrun"
 )
 
 // RequestSprint resolves the explicit sprint or the sprint of the calling run.
@@ -243,15 +244,20 @@ func ClimbRequest(r *RequestRoute, scope RequestScope, created, now time.Time) (
 		}
 		deadline = created.Add(timeout)
 	}
-	if now.Before(deadline) {
-		return false, nil
-	}
 	g, err := requestGraph(scope, now)
 	if err != nil {
 		return false, err
 	}
 	previous := r.CurrentLink
-	if err := r.land(g, r.Chain[current+1:], scope, now, "climbed-timeout"); err != nil {
+	reason := "climbed-timeout"
+	if now.Before(deadline) {
+		l := g[previous]
+		if !l.away && !((previous == "steward" || previous == "assistant") && (l.Liveness == role.LivenessVacant || l.Liveness == role.LivenessLapsed)) {
+			return false, nil
+		}
+		reason = "climbed-away"
+	}
+	if err := r.land(g, r.Chain[current+1:], scope, now, reason); err != nil {
 		return false, err
 	}
 	return previous != r.CurrentLink, nil
@@ -277,12 +283,43 @@ func requestGraph(scope RequestScope, now time.Time) (graph, error) {
 		steward.Decides = scope.Delegation
 	}
 	g["steward"] = steward
+	st, e := teamrun.Load()
+	if e != nil {
+		return nil, e
+	}
+	if st.State == teamrun.Running {
+		// Without a stop, a lost session or an absence timer there is
+		// nothing for a live card to override. An ordinary timeout must
+		// still save its route when the room is unavailable for delivery.
+		checkOpen := len(st.Away) > 0 || len(st.Back()) > 0 || st.Named != nil && len(st.Named.Back()) > 0
+		present, e := readPresence(now, checkOpen)
+		if e != nil {
+			return nil, e
+		}
+		for _, label := range []string{"steward", "assistant"} {
+			entry := g[label]
+			// Keep the existing reason for a vacant or expired office.
+			entry.away = entry.seatSkip() == "" && present.officerAway(st, entry)
+			g[label] = entry
+		}
+		for id, a := range st.Away {
+			label := fmt.Sprintf("conductor:%d", id)
+			entry, ok := g[label]
+			if ok && !entry.ended && entry.Holder == a.Holder && entry.instance == a.Instance && a.Elapsed >= managerGrace && present.absent(st, entry.Liveness, a.Holder) {
+				entry.away = true
+				g[label] = entry
+			}
+		}
+	}
 	return g, nil
 }
 
 func (entry Link) skipReason(scope RequestScope, now time.Time) string {
 	if entry.Label == "owner" {
 		return ""
+	}
+	if entry.away {
+		return "skipped-away"
 	}
 	if reason := entry.seatSkip(); reason != "" {
 		return reason

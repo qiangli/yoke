@@ -44,25 +44,38 @@ const (
 	Failed = "failed" // still there although it was ended
 )
 
+// WorkerRef identifies one independent assignment at the time of a named stop.
+type WorkerRef struct {
+	Sprint  int64  `json:"sprint,omitempty"`
+	Name    string `json:"name"`
+	ID      string `json:"id"`
+	Session string `json:"session"`
+	Foreman string `json:"foreman,omitempty"`
+	Task    string `json:"task,omitempty"`
+}
+
 // Agent is one session that was active at the stop, with what a start
 // needs to bring it back.
 type Agent struct {
-	MailInstance string `json:"mail_instance,omitempty"`
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Rank         int    `json:"rank"`
-	Kind         string `json:"kind"` // interactive, foreman, steward, oneshot, ...
-	Tool         string `json:"tool,omitempty"`
-	Binding      string `json:"binding,omitempty"`
-	Task         string `json:"task,omitempty"`
-	Cwd          string `json:"cwd,omitempty"`
-	Foreman      string `json:"foreman,omitempty"`
-	Log          string `json:"log,omitempty"`
-	PID          int    `json:"pid"`
-	Session      string `json:"session,omitempty"` // the live session itself: a name can be taken again
-	Start        string `json:"start,omitempty"`   // the process's start time: the pid alone can be another process later
-	Conversation string `json:"conversation,omitempty"`
-	Note         string `json:"note,omitempty"`
+	GroupID      string      `json:"group_id,omitempty"`
+	Workers      []WorkerRef `json:"workers,omitempty"`
+	Checkpoint   bool        `json:"checkpoint,omitempty"`
+	MailInstance string      `json:"mail_instance,omitempty"`
+	ID           string      `json:"id"`
+	Name         string      `json:"name"`
+	Rank         int         `json:"rank"`
+	Kind         string      `json:"kind"` // interactive, foreman, steward, oneshot, ...
+	Tool         string      `json:"tool,omitempty"`
+	Binding      string      `json:"binding,omitempty"`
+	Task         string      `json:"task,omitempty"`
+	Cwd          string      `json:"cwd,omitempty"`
+	Foreman      string      `json:"foreman,omitempty"`
+	Log          string      `json:"log,omitempty"`
+	PID          int         `json:"pid"`
+	Session      string      `json:"session,omitempty"` // the live session itself: a name can be taken again
+	Start        string      `json:"start,omitempty"`   // the process's start time: the pid alone can be another process later
+	Conversation string      `json:"conversation,omitempty"`
+	Note         string      `json:"note,omitempty"`
 	// What the session was allowed; a start gives it back, never more.
 	Began    time.Time `json:"began,omitzero"`
 	Attended bool      `json:"attended,omitempty"` // the person opened it
@@ -83,7 +96,23 @@ type Agent struct {
 
 func (a Agent) Done() bool { return a.State == Ended || a.State == Killed || a.State == Failed }
 
+// ManagerAbsence records temporary help, never ownership of a sprint.
+type ManagerAbsence struct {
+	Holder, Instance, Key, Recipient string
+	Last, Elapsed                    time.Duration
+	Notified                         bool
+}
 type State struct {
+	Away         map[int64]ManagerAbsence `json:"manager_absence,omitempty"`
+	Pauses       map[string]PauseRequest  `json:"pauses,omitempty"`
+	Groups       map[string]Group         `json:"groups,omitempty"`
+	ClosingPID   int                      `json:"closing_pid,omitempty"`
+	ClosingStart string                   `json:"closing_start,omitempty"`
+	Closing      []string                 `json:"closing,omitempty"`
+	// Named keeps the single-agent countdown independent of the launch gate.
+	Named       *State    `json:"named,omitempty"`
+	Target      string    `json:"target,omitempty"`
+	Scoped      bool      `json:"scoped,omitempty"`
 	State       string    `json:"state"`
 	By          string    `json:"by,omitempty"`
 	Words       string    `json:"words,omitempty"`
@@ -158,7 +187,7 @@ func Restoring() (release func(), err error) {
 	}
 	l, err := lockfile.AcquireWithin(filepath.Join(filepath.Dir(path), "start.lock"), 5*time.Second, lockfile.Holder{Intent: "team start"})
 	if err != nil {
-		return nil, fmt.Errorf("another start is bringing the agents back; look with: bashy team status: %w", err)
+		return nil, fmt.Errorf("another team order is running; look with: bashy team status: %w", err)
 	}
 	return func() { _ = l.Release() }, nil
 }
@@ -182,8 +211,16 @@ func Update(change func(*State) error) (State, error) {
 	if err != nil {
 		return st, err
 	}
+	before := st.State
 	if err := change(&st); err != nil {
 		return st, err
+	}
+	if st.State != before {
+		// No interval crossing a computer-wide stop or pause is chargeable.
+		for id, absence := range st.Away {
+			absence.Last = 0
+			st.Away[id] = absence
+		}
 	}
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
@@ -218,6 +255,9 @@ func MayStart() error {
 	if err != nil {
 		return fmt.Errorf("cannot tell whether the agents are stopped: %w; look with: bashy team status", err)
 	}
+	return st.canStart()
+}
+func (st State) canStart() error {
 	switch st.State {
 	case Stopping, Stopped:
 		return ErrDown

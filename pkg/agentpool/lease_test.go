@@ -8,7 +8,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/teamrun"
 	"github.com/spf13/cobra"
+	"time"
 )
 
 func TestPoolExclusiveLease(t *testing.T) {
@@ -185,5 +188,101 @@ func TestPoolVendorWithoutEnabledBindingRefuses(t *testing.T) {
 	}
 	if b.started != 0 {
 		t.Fatalf("started %d processes on refused triage vendor lease", b.started)
+	}
+}
+
+func TestNamedWorkerWaitsForManager(t *testing.T) {
+	p, _ := fixture(t)
+	t.Setenv("BASHY_HOME", t.TempDir())
+	settings(t, p, `{"bindings":["ada","bob"],"vendors":{"alpha":{"max":1},"beta":{"max":1}}}`)
+	old := role.SprintSeats
+	defer func() { role.SprintSeats = old }()
+	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
+		return []role.SprintSeat{{Number: 9, Open: true, Holder: "ada"}}, nil
+	}
+	req := Request{Member: "bob", Repo: "app", Role: "worker", Sprint: 9}
+	p.Agents[1].Quota.Headroom = nil
+	p.Agents[1].Band = 4
+	a := teamrun.Agent{Name: "ada", ID: "a", Kind: "foreman", State: teamrun.Ended, Workers: []teamrun.WorkerRef{{Name: "bob"}}}
+	_, e := teamrun.Update(func(s *teamrun.State) error {
+		s.Named = &teamrun.State{Scoped: true, State: teamrun.Stopped, Agents: []teamrun.Agent{a}}
+		return nil
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.Lease(t.Context(), req); e == nil || !strings.Contains(e.Error(), "waiting for its manager") {
+		t.Fatal(e)
+	}
+	if e := teamrun.NamedReturn(a, "back"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.Lease(t.Context(), req); e != nil {
+		t.Fatal(e)
+	}
+}
+
+func TestNamedWorkerHandoff(t *testing.T) {
+	for _, kind := range []string{"other", "handoff", "removed"} {
+		t.Run(kind, func(t *testing.T) {
+			p, _ := fixture(t)
+			t.Setenv("BASHY_HOME", t.TempDir())
+			settings(t, p, `{"bindings":["ada","bob"],"vendors":{"alpha":{"max":1},"beta":{"max":1}}}`)
+			p.Agents[1].Quota.Headroom = nil
+			p.Agents[1].Band = 4
+			old := role.SprintSeats
+			defer func() { role.SprintSeats = old }()
+			holder := "ada"
+			role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
+				return []role.SprintSeat{{Number: 9, Open: true, Holder: holder}, {Number: 10, Open: true, Holder: "other"}}, nil
+			}
+			a := teamrun.Agent{Name: "ada", ID: "a", Kind: "foreman", State: teamrun.Ended, Workers: []teamrun.WorkerRef{{Name: "bob"}}}
+			if _, e := teamrun.Update(func(s *teamrun.State) error {
+				s.Named = &teamrun.State{Scoped: true, State: teamrun.Stopped, Agents: []teamrun.Agent{a}}
+				return nil
+			}); e != nil {
+				t.Fatal(e)
+			}
+			req := Request{Member: "bob", Repo: "app", Role: "worker", Sprint: 9}
+			if _, e := p.Lease(t.Context(), req); e == nil || !strings.Contains(e.Error(), "waiting for its manager") {
+				t.Fatal(e)
+			}
+			switch kind {
+			case "other":
+				req.Sprint = 10
+			case "handoff":
+				holder = "new"
+			case "removed":
+				settings(t, p, `{"bindings":["bob"],"vendors":{"beta":{"max":1}}}`)
+			}
+			if _, e := p.Lease(t.Context(), req); e != nil {
+				t.Fatal(e)
+			}
+		})
+	}
+}
+
+func TestNamedPauseLease(t *testing.T) {
+	p, _ := fixture(t)
+	t.Setenv("BASHY_HOME", t.TempDir())
+	settings(t, p, `{"bindings":["ada","bob"],"vendors":{"alpha":{"max":1},"beta":{"max":1}}}`)
+	p.Agents[1].Quota.Headroom = nil
+	p.Agents[1].Band = 4
+	req := Request{Member: "bob", Repo: "app", Role: "worker", Sprint: 9}
+	_, e := teamrun.Update(func(s *teamrun.State) error {
+		s.Pauses = map[string]teamrun.PauseRequest{"session": {Name: "bob", ID: "session"}}
+		return nil
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.Lease(t.Context(), req); e == nil {
+		t.Fatal("paused binding took a lease")
+	}
+	if _, e := teamrun.Update(func(s *teamrun.State) error { s.Pauses = nil; return nil }); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.Lease(t.Context(), req); e != nil {
+		t.Fatal(e)
 	}
 }

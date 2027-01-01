@@ -90,7 +90,7 @@
         setStatus((data && data.error) || 'Could not finish that right now.');
         return;
       }
-      setStatus(data.message || 'Done.');
+      setStatus(res.status === 202 ? '' : data.message || 'Done.');
       pickerEl.hidden = true;
       openRole = '';
       await loadTeam();
@@ -625,11 +625,11 @@
       const actions = document.createElement('div');
       actions.className = 'tm-actions';
       const who = m.nick || m.name;
-      if (m.leased ?? m.working) { // a session the team did not start cannot be ended here
+      if (m.leased ?? m.working) {
         const stopBtn = document.createElement('button');
         stopBtn.type = 'button';
         stopBtn.className = 'tm-btn';
-        stopBtn.textContent = m.stop_state ? 'End the work' : 'Stop';
+        stopBtn.textContent = m.stop_state ? 'End the work' : m.actions ? 'End assignment' : 'Stop';
         stopBtn.addEventListener('click', function () {
           if (m.stop_state) {
             const then = stateKey === 'limit' ? ' can start something new when the limit is reset.' : ' can start something new when its app has closed.';
@@ -655,7 +655,32 @@
           return postAction('api/team/remove', m.name);
         });
       });
-      actions.append(removeBtn);
+      if (!m.pending) actions.append(removeBtn);
+      if (m.progress) {
+        const progress = node('span','tm-state',m.progress);
+        progress.setAttribute('role','status');
+        meta.append(progress);
+      }
+      for (const action of m.actions || []) {
+        const label = {status:'Status', start:'Start', stop:'Stop', restart:'Restart', pause:'Pause', resume:'Resume'}[action];
+        if (!label) continue;
+        const button = node('button', 'tm-btn', label);
+        button.type = 'button';
+        const run = () => postAction('api/team/action', m.name, {action});
+        button.addEventListener('click', () => {
+          if (action === 'status') return run();
+          askConfirm(label + ' ' + who + '?', 'Yes, ' + action, run);
+        });
+        actions.append(button);
+        const group = m.groups && m.groups[action];
+        if (group) {
+          const together = node('button', 'tm-btn', label + ' with team');
+          together.type = 'button';
+          together.addEventListener('click', () => askConfirm(group.question, 'Yes, ' + action,
+            () => postAction('api/team/action', m.name, {action, group})));
+          actions.append(together);
+        }
+      }
 
       card.append(meta, actions);
       listEl.append(card);

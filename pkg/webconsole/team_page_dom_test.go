@@ -174,3 +174,28 @@ func TestTeamPageEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected remove confirm: %q", confirmQ)
 	}
 }
+
+func TestTeamNamedButtons(t *testing.T) {
+	h, _, owner, p := setupTeamTestEnv(t)
+	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	alloc, stop := chromedp.NewExecAllocator(t.Context(), browserOpts()...)
+	defer stop()
+	ctx, cancel := chromedp.NewContext(alloc)
+	defer cancel()
+	ctx, timeout := context.WithTimeout(ctx, 12*time.Second)
+	defer timeout()
+	if err := chromedp.Run(ctx,
+		network.SetCookie(sessionCookie, owner.Value).WithURL(srv.URL).WithPath("/"),
+		chromedp.Navigate(srv.URL+"/team/"),
+		chromedp.Click(`[data-view="members"]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`//*[@data-member="yara-tm"]//button[normalize-space(.)="Start"]`, chromedp.BySearch),
+		chromedp.Click(`//*[@data-member="yara-tm"]//button[normalize-space(.)="Status"]`, chromedp.BySearch),
+		chromedp.Poll(`document.body.innerText.includes("No open or saved sessions.")`, nil),
+	); err != nil {
+		t.Fatal(err)
+	}
+}

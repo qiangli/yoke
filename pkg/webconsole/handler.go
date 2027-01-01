@@ -177,6 +177,7 @@ func (o Options) disabled(p Panel) bool {
 }
 
 type server struct {
+	namedResults   sync.Map // local owner only, member name to namedProgress
 	viewers        viewerSlots
 	stewardWindow  bool // standalone Meet mux, where loopback alone never authorizes answers
 	profileReads   profilepage.Reads
@@ -575,6 +576,7 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		mux.Handle("GET /team", redirectTo("/team/"))
 		mux.HandleFunc("POST /api/team/add", s.handleTeamAdd)
 		mux.HandleFunc("POST /api/team/stop", s.handleTeamStop)
+		mux.HandleFunc("POST /api/team/action", s.handleTeamNamed)
 		mux.HandleFunc("POST /api/team/remove", s.handleTeamRemove)
 		mux.HandleFunc("GET /api/team/role", s.handleTeamRoleOptions)
 		mux.HandleFunc("POST /api/team/role", s.handleTeamRoleChange)

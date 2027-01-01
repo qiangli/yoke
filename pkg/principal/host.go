@@ -101,6 +101,9 @@ func DefaultEnv() Env {
 	}
 	// The owning packages honor these overrides when they write; reading the
 	// stores they redirected means following the same variables.
+	if root := strings.TrimSpace(os.Getenv("BASHY_HOME")); root != "" {
+		e.BoardDir = filepath.Join(root, "mb")
+	}
 	if d := strings.TrimSpace(os.Getenv("BASHY_MB_DIR")); d != "" {
 		e.BoardDir = d
 	}

@@ -27,6 +27,9 @@ func (l leftToOwner) Error() string { return string(l) }
 // bringBack starts one agent and puts its old conversation into the new
 // session. Without a conversation it goes on from its note.
 func bringBack(a teamrun.Agent) (string, error) {
+	return restoreLaunch(a, "bashy team start --steward-from-note")
+}
+func restoreLaunch(a teamrun.Agent, recovery string) (string, error) {
 	if a.Gated {
 		// A background session has nobody to ask, and must not get more rights.
 		where := ""
@@ -75,7 +78,7 @@ func bringBack(a teamrun.Agent) (string, error) {
 	}
 	if err != nil {
 		if a.Kind == "steward" && a.Conversation != "" {
-			return "", fmt.Errorf("steward conversation was not restored: %w: %s. If it is gone, run bashy team start --steward-from-note to start the team with a new steward conversation", err, strings.TrimSpace(out))
+			return "", fmt.Errorf("steward conversation was not restored: %w: %s. If it is gone, run %s to start a new steward conversation", err, strings.TrimSpace(out), recovery)
 		}
 		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(out))
 	}
@@ -139,6 +142,9 @@ func bringBack(a teamrun.Agent) (string, error) {
 
 func welcome(a teamrun.Agent) string {
 	text := "You are back after bashy team stop, as " + a.Name + ". Subagents and background jobs of before are gone; start again only what is still needed. Check the state first (git status, claims, bashy inbox), then go on with your own work where you stopped; without any, wait"
+	if len(a.Workers) > 0 {
+		text = "You are back as " + a.Name + ". Check the worker report and your inbox before proceeding. Do not repeat completed work."
+	}
 	if a.Task != "" {
 		text += ". You worked on: " + room.Brief(a.Task, 300)
 	}
