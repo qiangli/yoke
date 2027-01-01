@@ -28,9 +28,10 @@ type Window struct {
 	Task     string `json:"task,omitempty"`
 }
 type Result struct {
-	Name     string   `json:"name"`
-	Windows  []Window `json:"windows"`
-	Messages []string `json:"messages,omitempty"`
+	Name     string            `json:"name"`
+	Windows  []Window          `json:"windows"`
+	Messages []string          `json:"messages,omitempty"`
+	LastHeal *teamrun.HealStep `json:"last_heal,omitempty"`
 }
 type inventory struct {
 	live, saved []teamrun.Agent
@@ -178,6 +179,8 @@ func (v inventory) status(name string) Result {
 				activity = "running"
 			case "quiet", "idle":
 				activity = "idle"
+			case "free":
+				activity = "free"
 			case "waiting_owner", "waiting_member", "requires_action":
 				activity = "requires_action"
 			}
@@ -192,6 +195,16 @@ func (v inventory) status(name string) Result {
 	}
 	for _, a := range v.saved {
 		r.Windows = append(r.Windows, Window{a.ID, a.Kind, "saved", "unknown", a.Task})
+	}
+	if states, err := teamrun.LoadHealSessions(); err == nil {
+		for _, hs := range states {
+			if (strings.EqualFold(hs.Member, name) || strings.EqualFold(hs.Session, name)) && hs.LastStep != nil {
+				if r.LastHeal == nil || hs.LastStep.At.After(r.LastHeal.At) {
+					cp := *hs.LastStep
+					r.LastHeal = &cp
+				}
+			}
+		}
 	}
 	return r
 }

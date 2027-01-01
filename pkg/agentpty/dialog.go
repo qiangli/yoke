@@ -188,6 +188,9 @@ func (g *DialogGuard) controlLineHeld(pty io.Writer, line string, typing *typing
 }
 
 func (g *DialogGuard) controlLine(pty io.Writer, line string) error {
+	if payload, ok := parseVerifiedEnterFrame(line); ok {
+		return g.SendVerifiedEnter(pty, payload)
+	}
 	if line+"\n" == EnterFrame(false) {
 		return g.SendEnter(pty, false)
 	}

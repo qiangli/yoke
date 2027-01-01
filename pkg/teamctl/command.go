@@ -130,7 +130,66 @@ func approvalNeeded() (bool, error) {
 
 // Commands are added to `bashy team`.
 func Commands() []*cobra.Command {
-	return []*cobra.Command{stopCmd(false), stopCmd(true), startCmd(), pauseCmd(), resumeCmd(), statusCmd(), readyCmd(), memberCmd()}
+	return []*cobra.Command{stopCmd(false), stopCmd(true), startCmd(), pauseCmd(), resumeCmd(), statusCmd(), readyCmd(), memberCmd(), healCmd()}
+}
+
+func healCmd() *cobra.Command {
+	var o order
+	var session string
+	cmd := &cobra.Command{
+		Use:       "heal [on|off]",
+		Short:     "Show or set automatic waking and free-agent reporting for live sessions",
+		Args:      cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs),
+		ValidArgs: []string{"on", "off"},
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			session = strings.TrimSpace(session)
+			if len(args) == 1 {
+				on := args[0] == "on"
+				target := "all live sessions"
+				if session != "" {
+					target = session
+				}
+				if err := o.allow(cmd, "heal", fmt.Sprintf("Turn team auto-heal %s for %s?", args[0], target)); err != nil {
+					return err
+				}
+				var err error
+				if session != "" {
+					_, err = teamrun.SetHealSetting(nil, session, &on)
+				} else {
+					_, err = teamrun.SetHealSetting(&on, "", nil)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			cfg, err := teamrun.ReadHealSettings()
+			if err != nil {
+				return err
+			}
+			if asJSON(cmd) {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetIndent("", "  ")
+				return enc.Encode(cfg)
+			}
+			word := "off"
+			if cfg.On {
+				word = "on"
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "auto-heal: %s\n", word)
+			for k, v := range cfg.Sessions {
+				sw := "off"
+				if v {
+					sw = "on"
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "  %s: %s\n", k, sw)
+			}
+			return nil
+		},
+	}
+	o.flags(cmd)
+	cmd.Flags().StringVar(&session, "session", "", "set the switch for one session or member name")
+	return cmd
 }
 
 func stopCmd(restart bool) *cobra.Command {
@@ -536,6 +595,9 @@ func write(out io.Writer, st teamrun.State) {
 	fmt.Fprintln(out, line)
 	if st.Kept != "" {
 		fmt.Fprintf(out, "  %s gave the order and stays\n", st.Kept)
+	}
+	if st.LastHeal != nil {
+		fmt.Fprintf(out, "  last heal: %s %s %s (%s)\n", st.LastHeal.At.UTC().Format(time.RFC3339), st.LastHeal.Session, st.LastHeal.Action, room.Brief(st.LastHeal.Reason, 160))
 	}
 	agents := slices.Clone(st.Agents)
 	slices.SortStableFunc(agents, func(a, b teamrun.Agent) int { return b.Rank - a.Rank })

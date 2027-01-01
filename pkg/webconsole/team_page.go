@@ -42,6 +42,7 @@ type teamMemberView struct {
 	Outside      bool                          `json:"outside,omitempty"`
 	State        string                        `json:"state"`
 	LastOutput   time.Time                     `json:"last_output,omitzero"`
+	FreeSince    time.Time                     `json:"free_since,omitzero"`
 	Starter      string                        `json:"starter,omitempty"`
 	ReportsTo    string                        `json:"reports_to,omitempty"`
 	OneShot      bool                          `json:"one_shot,omitempty"`
@@ -186,6 +187,7 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			Todo:       m.Todo,
 			State:      m.Activity,
 			LastOutput: m.LastOutput,
+			FreeSince:  m.FreeSince,
 			Starter:    target.Starter,
 			ReportsTo:  cmp.Or(target.ReportsTo, m.ReportsTo),
 			OneShot:    target.OneShot,

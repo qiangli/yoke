@@ -16,6 +16,7 @@ import (
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
+	"github.com/qiangli/yoke/pkg/teamrun"
 )
 
 // Terminal waits appear in Needs you and chat. Only the terminal accepts answers.
@@ -401,6 +402,9 @@ func (s *server) seatWaits(seats []meet.TodaySeat, now time.Time) []needView {
 			continue
 		}
 		if still < waitQuietFor || agentpty.IsComposerScreen(tail) {
+			continue
+		}
+		if hs, ok := teamrun.LookupHealSession(card.ID, card.PID, card.HolderStart); ok && (hs.Unknown || !hs.FreeSince.IsZero()) {
 			continue
 		}
 		minutes := int(still / time.Minute)

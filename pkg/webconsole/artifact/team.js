@@ -39,6 +39,7 @@
 
   // When the work in hand began, or 0 when nobody knows.
   function startOf(m) {
+    if (m.state === 'free' || m.state === 'unknown') return 0;
     return m.working && m.since && new Date(m.since).getTime() || 0;
   }
   function workedText(m) {
@@ -191,6 +192,11 @@
 
   function details(meta, m, showTask, chain) {
     if (!m?.working || !m.state) return;
+    if (m.state === 'free' && m.free_since) {
+      meta.append(node('span', 'tm-state', 'Free since ' + (formatSince(m.free_since) || 'unknown')));
+      return;
+    }
+    if (m.state === 'unknown') return;
     if (showTask) meta.append(node('span', 'tm-state', taskText(m, chain)));
     const when = formatSince(m.since) || 'unknown';
     const last = formatSince(m.last_output) || 'unknown';
@@ -303,9 +309,13 @@
       const name = node('div');
       name.append(nameLine(node('strong','',m.nick || m.name), m.badge));
       if (m.sessions > 1) name.append(node('small','',m.sessions + ' sessions'));
-      const since = node('span','tm-since',formatSince(m.since) || (m.working ? 'Unknown' : '—'));
-      if (workedText(m)) since.append(node('small','', workedText(m) + ' so far'));
-      if (m.working) since.append(node('small','', 'Last output ' + (formatSince(m.last_output) || 'unknown')));
+      const since = node('span','tm-since',formatSince(row.dataset.state === 'free' && m.free_since ? m.free_since : m.since) || (m.working && row.dataset.state !== 'free' ? 'Unknown' : '—'));
+      if (row.dataset.state === 'free' && m.free_since) {
+        since.append(node('small','', 'Free since ' + (formatSince(m.free_since) || 'unknown')));
+      } else {
+        if (workedText(m)) since.append(node('small','', workedText(m) + ' so far'));
+        if (m.working && row.dataset.state !== 'unknown') since.append(node('small','', 'Last output ' + (formatSince(m.last_output) || 'unknown')));
+      }
       const duty = hostDuty(m, chain);
       const scope = m.sprint ? 'Sprint #' + m.sprint : duty?.label || (m.working ? 'Sprint unknown' : '—');
       const task = node('span','',m.working || duty ? taskText(m, chain) : '—');
@@ -585,7 +595,11 @@
       const stateText = document.createElement('div');
       stateText.className = 'tm-state';
       const duty = hostDuty(m, chain);
-      if (duty && !m.stop_state && m.state !== 'stopped' && taskText(m, chain) === duty.task) {
+      if (stateKey === 'free' && m.free_since) {
+        stateText.textContent = 'Free since ' + (formatSince(m.free_since) || 'unknown');
+      } else if (stateKey === 'unknown') {
+        stateText.textContent = 'Activity unknown';
+      } else if (duty && !m.stop_state && m.state !== 'stopped' && taskText(m, chain) === duty.task) {
         stateText.textContent = [m.sprint && 'Sprint #' + m.sprint, duty.task].filter(Boolean).join(' · ');
       } else if (m.state && m.working && m.state !== 'stopped') {
         stateText.textContent = [m.sprint && 'Sprint #' + m.sprint, (m.state === 'working' ? 'Working on: ' : '') + taskText(m, chain)].filter(Boolean).join(' · ');

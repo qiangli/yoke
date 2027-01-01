@@ -64,7 +64,7 @@ var errHeldBeforeWrite = errors.New("held before write: the person is typing")
 // bytes (chat interrupt, explicit Enter, approval keys) rather than text
 // to type. Verbatim frames are never held behind the person's line.
 func isVerbatimFrame(line string) bool {
-	return strings.HasPrefix(line, "\x00R") || strings.HasPrefix(line, "\x00F")
+	return strings.HasPrefix(line, "\x00R") || strings.HasPrefix(line, "\x00F") || strings.HasPrefix(line, "\x00E")
 }
 
 func writePTYControlLine(ptmx io.Writer, line string) error {
@@ -77,6 +77,18 @@ func writePTYControlLine(ptmx io.Writer, line string) error {
 func writePTYControlLineHeld(ptmx io.Writer, line string, typing *typingState) error {
 	if line == "" {
 		return nil
+	}
+	if _, ok := parseVerifiedEnterFrame(line); ok {
+		if typing != nil && typing.blocked() {
+			return ErrHeldTyping
+		}
+		release, ok := typing.beginText()
+		if !ok {
+			return ErrHeldTyping
+		}
+		defer release()
+		_, err := ptmx.Write([]byte{'\r'})
+		return err
 	}
 	// Verbatim frame: \x00R<base64> (or forced \x00F<base64>) — decoded bytes
 	// written to PTY exactly as-is (no trailing \r).

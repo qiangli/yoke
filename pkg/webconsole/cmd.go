@@ -309,6 +309,9 @@ func runServe(ctx context.Context, out io.Writer, opts Options, bind string, por
 	if WaitNotice != nil && port == DefaultPort {
 		go console.watchWaits(ctx, out)
 	}
+	if port == DefaultPort {
+		go console.watchTeamHeal(ctx, out)
+	}
 
 	h := hostguard.Wrap(guardOptions(opts.Names), raw)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}

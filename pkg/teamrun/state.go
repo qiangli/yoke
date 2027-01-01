@@ -103,6 +103,7 @@ type ManagerAbsence struct {
 	Notified                         bool
 }
 type State struct {
+	LastHeal     *HealStep                `json:"last_heal,omitempty"`
 	Away         map[int64]ManagerAbsence `json:"manager_absence,omitempty"`
 	Pauses       map[string]PauseRequest  `json:"pauses,omitempty"`
 	Groups       map[string]Group         `json:"groups,omitempty"`

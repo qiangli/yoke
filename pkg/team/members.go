@@ -23,6 +23,7 @@ type Member struct {
 	Joined       time.Time      `json:"-"`
 	Activity     string         `json:"activity"`
 	LastOutput   time.Time      `json:"last_output,omitzero"`
+	FreeSince    time.Time      `json:"free_since,omitzero"`
 	Starter      string         `json:"starter,omitempty"`
 	ReportsTo    string         `json:"reports_to,omitempty"`
 	AssignedBoss string         `json:"assigned_boss,omitempty"`

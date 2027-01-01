@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/teamrun"
 	"os"
 	"slices"
 	"time"
@@ -81,6 +82,18 @@ func (m *Member) applyActivity(c room.Card, waits map[string]string, now time.Ti
 	// A live control channel by itself is presence, not a task.
 	if m.Activity == "working" && m.State == "live" && c.ID != "" && c.Mode != "oneshot" && c.Mode != "weave" && c.Mode != "external" && m.Task == "" && m.Todo == "" && c.AssignmentStart.IsZero() && m.LastOutput.IsZero() {
 		m.Activity = "idle"
+	}
+	if c.ID != "" && m.Working() && m.Activity != "stopped" && m.Activity != "waiting_owner" && !m.OneShot {
+		if hs, ok := teamrun.LookupHealSession(c.ID, c.PID, c.HolderStart); ok {
+			switch {
+			case hs.Unknown:
+				m.Activity = "unknown"
+				m.FreeSince = time.Time{}
+			case !hs.FreeSince.IsZero() && m.Task == "" && m.Todo == "":
+				m.Activity = "free"
+				m.FreeSince = hs.FreeSince
+			}
+		}
 	}
 	for _, key := range []string{m.Session, m.Name, m.Nick} {
 		if key == "" || !m.Working() {
