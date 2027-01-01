@@ -23,6 +23,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/llmbudget"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/userprefs"
 )
 
 // A REAL END OF TURN, from the tool, over a protocol.
@@ -161,6 +162,9 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 	}
 	var preparedInbox bus.PreparedPreamble
 	if opt.RoomID == "" && strings.TrimSpace(opt.Prompt) != "" {
+		if !strings.EqualFold(strings.TrimSpace(os.Getenv("BASHY_CHAT_INBOX")), "off") {
+			opt.Prompt = userprefs.PrependOnce(opt.Prompt)
+		}
 		preparedInbox = bus.PrepareForAgent(name, opt.Prompt)
 		if err := preparedInbox.Err(); err != nil {
 			return nil, true, fmt.Errorf("chat: prepare opening inbox: %w", err)

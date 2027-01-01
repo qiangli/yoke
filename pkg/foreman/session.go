@@ -11,6 +11,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/teamrun"
+	"github.com/qiangli/yoke/pkg/userprefs"
 )
 
 type Options struct {
@@ -410,6 +411,10 @@ func (s *Session) Apply(ctx context.Context, cmd Command) error {
 // goal + kb + message + at most ContinuationBudget, on turn 3 and on turn 300.
 func (s *Session) composePrompt(msg string, prepared ...string) string {
 	var b strings.Builder
+	if prefs := userprefs.StartText(); prefs != "" {
+		b.WriteString(prefs)
+		b.WriteString("\n\n")
+	}
 	fmt.Fprintf(&b, "Goal:\n%s\n\n", s.state.Goal)
 	if note := s.kbPreamble(); note != "" {
 		b.WriteString(note)

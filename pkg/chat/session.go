@@ -22,6 +22,7 @@ import (
 	"github.com/qiangli/yoke/pkg/llmbudget"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/teamrun"
+	"github.com/qiangli/yoke/pkg/userprefs"
 )
 
 // A Session is a live agent you can talk to.
@@ -300,6 +301,9 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 		opt.Prompt = "Restoring the steward. Run only bashy team status now to confirm the session, then answer waiting. Do no other work until the next message."
 		opt.OpeningSendOnce = true
 	} else if opt.RoomID == "" && strings.TrimSpace(opt.Prompt) != "" {
+		if !strings.EqualFold(strings.TrimSpace(os.Getenv("BASHY_CHAT_INBOX")), "off") {
+			opt.Prompt = userprefs.PrependOnce(opt.Prompt)
+		}
 		preparedInbox = bus.PrepareForAgent(name, opt.Prompt)
 		if err := preparedInbox.Err(); err != nil {
 			return nil, fmt.Errorf("chat: prepare opening inbox: %w", err)

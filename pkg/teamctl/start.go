@@ -19,6 +19,7 @@ import (
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/teamrun"
+	"github.com/qiangli/yoke/pkg/userprefs"
 )
 
 const waitGoal = "This session is being restored. Do nothing and answer only: waiting. The next message tells you what to do."
@@ -181,9 +182,9 @@ func resumeBrief(a teamrun.Agent, text string) string {
 	}
 	assistant, _ := team.CurrentAssistant()
 	if holds(assistant) || holds(team.RunningSteward()) {
-		return "Verify your current role before acting. If still assistant or steward, follow these rules.\n" + role.DeliveryBrief + text
+		return userprefs.PrependOnce("Verify your current role before acting. If still assistant or steward, follow these rules.\n" + role.DeliveryBrief + text)
 	}
-	return text
+	return userprefs.PrependOnce(text)
 }
 
 // tell waits for the new service to listen: foreman start returns before that.

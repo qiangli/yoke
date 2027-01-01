@@ -1440,6 +1440,7 @@ func init() {
 		Web: &WebSurface{Label: "Inbox", Mount: "inbox", Mode: WebInProcess, DefaultOn: true,
 			Tip: "every agent's waiting mail, read-only", Views: []string{WebViewBeside, WebViewFull}}})
 	addVerb("notify", Entry{Stage: StageCross, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON}})
+	addVerb("prefs", Entry{Stage: StageCross, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON}})
 	// handoff/resume: pause a live session and pass the work on -- to another
 	// agentic tool, a scheduler, or tomorrow. CROSS, because you hand off work
 	// at any stage: a half-finished plan, a half-finished refactor, a half-run
@@ -1803,7 +1804,7 @@ func init() {
 		"ast", "graph", "browser", "fetch",
 		// verbs that read stores / remote state
 		"capability", "leaderboard", "stats", "meet", "mb", "messages", "ping", "inbox", "bus", "agent", "tool", "model", "person", "whois",
-		"kb", "skill", "lexicon", "claim", "db", "git", "web", "rclone", "kopia", "commands", "context",
+		"kb", "skill", "lexicon", "claim", "db", "git", "web", "rclone", "kopia", "commands", "context", "prefs",
 		// craft READS the attestation ledger skills writes; it never writes it.
 		"craft", "define",
 		"doctor", "otel", "audit", "check", "sprint", "account",
@@ -1859,7 +1860,7 @@ func init() {
 		"commands",
 		// src fetch WRITES the pinned OSS checkout under $BASHY_HOME/src.
 		"src",
-		"rclone", "meet", "mb", "messages", "ping", "inbox", "bus", "notify",
+		"rclone", "meet", "mb", "messages", "ping", "inbox", "bus", "notify", "prefs",
 		// llm WRITES its bearer token, the endpoint record of a running
 		// server, and a usage.jsonl line per routing decision and per
 		// served request.
@@ -2115,7 +2116,7 @@ func init() {
 		// durable message buses, history-rewriting forges, registry deletions
 		"weave", "agentic", "lens-script", "dag", "sdlc", "chat", "invoke", "delegate", "fix",
 		"genie", "ycode", "coach", "meet", "supervise", "mb", "messages", "src",
-		"ping", "inbox", "notify", "bus", "herald", "tool", "model", "agent",
+		"ping", "inbox", "notify", "bus", "herald", "tool", "model", "agent", "prefs",
 		"schedule", "act", "act-runner", "mirror", "mcp", "skill", "oci",
 		"podman", "docker", "sandbox", "ollama", "llm", "peer", "git",
 		"git-scm", "gh", "loom", "app", "curl", "rclone", "zot", "seaweedfs",
@@ -2174,7 +2175,7 @@ func init() {
 		"lexicon", "sota", "check", "conform", "verify", "run", "podman", "docker", "self",
 		"bootstrap", "upgrade", "web",
 		// v1.0.0 list, consumer or envelope still missing on the bar
-		"ping", "bus", "notify", "app", "share", "model", "tool", "chat", "invoke",
+		"ping", "bus", "notify", "app", "share", "model", "tool", "chat", "invoke", "prefs",
 		"llm", "kb", "graph", "craft", "ask", "oci", "sandbox", "loom", "ycode", "feed",
 		// orchestration / knowledge / fleet verbs outside the v1.0.0 table
 		"agentic", "capability", "claim", "coach", "define", "delegate", "fix", "director", "dks", "db",

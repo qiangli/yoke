@@ -24,6 +24,7 @@ import (
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/userprefs"
 )
 
 type relayDM struct {
@@ -101,9 +102,9 @@ func (d relayDM) promptAt(request string, text string) func() (string, error) {
 		}
 		brief, err := agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
 		if d.Agent == "assistant" {
-			brief = assistantBrief + assistantNote(nowFn()) + openUpdateBrief(events) + brief
+			brief = assistantBrief + userprefs.StartText() + "\n" + assistantNote(nowFn()) + openUpdateBrief(events) + brief
 		} else {
-			brief += role.DeliveryBrief
+			brief += userprefs.StartText() + "\n" + role.DeliveryBrief
 		}
 		return brief + text, err
 	}

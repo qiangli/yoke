@@ -149,6 +149,7 @@ var packages = map[string]Package{
 	"bus":        cmdPkg("bus"),
 	"capability": cmdPkg("capability"),
 	"feed":       cmdPkg("feed"),
+	"userprefs":  cmdPkg("prefs"),
 	"standing":   cmdPkg("standing"),
 	"stats":      cmdPkg("stats"),
 	"chat":       cmdPkg("chat"),

@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/qiangli/yoke/pkg/toolcmd"
+	"github.com/qiangli/yoke/pkg/userprefs"
 )
 
 const (
@@ -60,6 +61,12 @@ func (c Channel) Prefs() (DeliveryPrefs, error) {
 			return p, fmt.Errorf("feed: channel %q: %w", c.Name, err)
 		}
 		p.QuietStart, p.QuietEnd = s, e
+	} else if qw, _, err := userprefs.EffectiveQuietWindow(""); err == nil {
+		if qw.Off {
+			p.QuietStart, p.QuietEnd = quietOff, quietOff
+		} else {
+			p.QuietStart, p.QuietEnd = qw.StartMin, qw.EndMin
+		}
 	}
 	p.Immediate = c.Immediate
 	p.Off = c.Off

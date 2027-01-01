@@ -12,6 +12,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentmem"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/userprefs"
 	// Register the host steward role when Meet runs as a standalone adapter.
 	_ "github.com/qiangli/yoke/pkg/steward"
 )
@@ -256,7 +257,7 @@ func briefRoleDMInbox(id, reader string, events []Event, directed []UnreadRecord
 		if err != nil {
 			return err
 		}
-		r.Event.Text = brief + role.DeliveryBrief + r.Event.Text
+		r.Event.Text = brief + userprefs.StartText() + "\n" + role.DeliveryBrief + r.Event.Text
 	}
 	return nil
 }
