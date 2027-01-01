@@ -266,13 +266,18 @@
   if (window.bashyBoard) legend.append(window.bashyBoard.badgeLegend());
   const work = document.getElementById('team-work');
   const workRows = document.getElementById('team-work-rows');
+  const workRolesBtn = document.querySelector('#team-work .tm-change-roles');
+  const membersRolesBtn = document.getElementById('team-members-roles');
+  let canChangeRoles = false;
   let selected = '';
   function switchView(value) {
     selected = value;
     for (const b of views.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed', String(b.dataset.view === value));
     chainEl.hidden = value !== 'chain';
     work.hidden = value !== 'work';
-    membersTitleEl.hidden = listEl.hidden = document.getElementById('team-members-roles').hidden = value !== 'members';
+    membersTitleEl.hidden = listEl.hidden = value !== 'members';
+    if (workRolesBtn) workRolesBtn.hidden = !canChangeRoles;
+    if (membersRolesBtn) membersRolesBtn.hidden = value !== 'members' || !canChangeRoles;
     sortEl.parentElement.hidden = value === 'chain'; // the tree has its own order
     if (value !== 'members') pickerEl.hidden = true;
     if (value !== 'chain') closeChoices();
@@ -431,6 +436,7 @@
         const meta = node('div', 'tm-meta');
         meta.append(nameLine(node('span', 'tm-name', agentName(o.badge, o.label)), o.badge));
         if (o.reason) meta.append(node('span', 'tm-state', o.reason));
+        else if (o.warning) meta.append(node('span', 'tm-state', o.warning));
         item.append(meta);
         if (!o.reason) {
           const pick = node('button', 'tm-btn primary', 'Choose');
@@ -458,6 +464,7 @@
     } else if (r.kind === 'manager') {
       question = 'Make ' + o.label + ' the manager of Sprint ' + r.sprint + '? It starts now and uses its plan while it runs.';
     }
+    if (o.warning) question = o.warning + ' ' + question;
     askConfirm(question, 'Yes, change', function () {
       setStatus('Changing…');
       return postAction('api/team/role', o.name, { role: r.role, confirm: numberInput.value.trim() });
@@ -706,6 +713,9 @@
           renderChain([], []);
           workRows.replaceChildren();
           views.hidden = work.hidden = legend.hidden = true;
+          canChangeRoles = false;
+          if (workRolesBtn) workRolesBtn.hidden = true;
+          if (membersRolesBtn) membersRolesBtn.hidden = true;
           return;
         }
         setStatus((data && data.error) || 'Could not load your team right now.');
@@ -721,6 +731,7 @@
       }
       lastAddable = Array.isArray(data.addable) ? data.addable : [];
       lastMembers = data.members || [];
+      canChangeRoles = (data.chain || []).some(r => r.can_change);
       renderChain(data.chain || [], lastMembers);
       const members = data.members || [];
       drawLists = function () {

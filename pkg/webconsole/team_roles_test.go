@@ -228,7 +228,7 @@ func TestTeamChangeManager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if why := e.reason(t, "conductor:12", "yara-tm"); why != "Busy with other work: Write notes." {
+	if why := e.reason(t, "conductor:12", "yara-tm"); why != "Busy with other work: Write notes. End its work under Members first, or wait until it finishes." {
 		t.Fatal(why)
 	}
 	teamSprintReview = func(int64) (string, string, error) { return "", "", weave.ErrSprintNoReviewer }
@@ -247,6 +247,7 @@ func TestTeamChangeManager(t *testing.T) {
 		{fmt.Errorf("%w but steer failed", weave.ErrHandoffRecorded), http.StatusOK, "is now the manager of Sprint 12 but did not get the message"},
 		{weave.ErrSprintManagerChanged, http.StatusConflict, "another manager in the meantime"},
 		{weave.ErrCoordinatorManager, http.StatusConflict, "Choose another member"},
+		{fmt.Errorf("member yara-tm is already leased as sess-1"), http.StatusConflict, "End its work under Members first"},
 	} {
 		teamHandoffSprint = func(context.Context, func(context.Context) (*agentpool.Pool, error), string, int64, string) error {
 			return tc.err
@@ -404,5 +405,82 @@ func TestTeamChangeOneShot(t *testing.T) {
 	join("live-fern", "interactive")
 	if why := e.reason(t, "conductor:12", "yara-tm"); why != "" {
 		t.Fatalf("interactive session blocked: %s", why)
+	}
+}
+
+func TestTeamChangeBusyWarning(t *testing.T) {
+	e := setupTeamRoles(t)
+	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	e.steward.status.Members = map[string]string{"yara-tm": meet.StewardMemberOK, "silas-tm": meet.StewardMemberOK}
+	option := func(roleName, member string) teamRoleOption {
+		t.Helper()
+		var got struct {
+			Options []teamRoleOption `json:"options"`
+		}
+		if code := e.get(t, "/api/team/role?role="+url.QueryEscape(roleName), e.owner, &got); code != http.StatusOK {
+			t.Fatalf("%s: %d", roleName, code)
+		}
+		for _, o := range got.Options {
+			if o.Name == member {
+				return o
+			}
+		}
+		t.Fatalf("%s missing for %s", member, roleName)
+		return teamRoleOption{}
+	}
+
+	leased, err := e.pool.Lease(t.Context(), agentpool.Request{Member: "yara-tm", Role: "worker", Repo: t.TempDir(), Task: "Write notes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A pool-leased member cannot be handed a sprint by HandoffFromConsole, so
+	// manager keeps the refusal and tells the owner what to do.
+	if o := option("conductor:12", "yara-tm"); o.Warning != "" || o.Reason != "Busy with other work: Write notes. End its work under Members first, or wait until it finishes." {
+		t.Fatalf("leased manager option = %+v", o)
+	}
+	if code, body := e.change(`{"role":"conductor:12","name":"yara-tm"}`, e.owner); code != http.StatusConflict || !strings.Contains(body, "End its work under Members first") {
+		t.Fatalf("leased manager change: %d %s", code, body)
+	}
+	// Assistant and steward can still choose a busy member after a plain warning
+	// that names its current work.
+	for _, roleName := range []string{"assistant", "steward"} {
+		if o := option(roleName, "yara-tm"); o.Reason != "" || o.Warning != "Currently working on Write notes." {
+			t.Fatalf("%s option = %+v", roleName, o)
+		}
+	}
+	if code, body := e.change(`{"role":"assistant","name":"yara-tm"}`, e.owner); code != http.StatusOK {
+		t.Fatalf("busy assistant change: %d %s", code, body)
+	}
+	if code, body := e.change(`{"role":"steward","name":"yara-tm","confirm":"4"}`, e.owner); code != http.StatusOK {
+		t.Fatalf("busy steward change: %d %s", code, body)
+	}
+	if err := e.pool.Release(t.Context(), leased.Lease); err != nil {
+		t.Fatal(err)
+	}
+
+	// An idle open chat session carries no busy warning.
+	if err := room.Join(room.Card{ID: "live-idle", Member: "yara-tm", Nick: "Yara", PID: os.Getpid(), Mode: "interactive"}); err != nil {
+		t.Fatal(err)
+	}
+	if o := option("conductor:12", "yara-tm"); o.Reason != "" || o.Warning != "" {
+		t.Fatalf("idle live option = %+v", o)
+	}
+	room.Leave("live-idle")
+
+	// A non-leased live session actively working on a task can take a sprint
+	// with a plain warning naming its current work.
+	logPath := filepath.Join(t.TempDir(), "live.log")
+	if err := os.WriteFile(logPath, []byte("working"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := room.Join(room.Card{ID: "live-busy", Member: "yara-tm", Nick: "Yara", PID: os.Getpid(), Mode: "interactive", Task: "Check garden", LogPath: logPath}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { room.Leave("live-busy") })
+	if o := option("conductor:12", "yara-tm"); o.Reason != "" || o.Warning != "Currently working on Check garden." {
+		t.Fatalf("live busy manager option = %+v", o)
+	}
+	if code, body := e.change(`{"role":"conductor:12","name":"yara-tm"}`, e.owner); code != http.StatusOK {
+		t.Fatalf("live busy manager change: %d %s", code, body)
 	}
 }

@@ -29,13 +29,16 @@ type teamChainRow struct {
 }
 
 // teamRoleOption is one member in the list behind Change. Reason says in plain
-// words why a member cannot be chosen; without one the member can be.
+// words why a member cannot be chosen; without one the member can be. Warning
+// names work the member already has in hand so the confirmation can tell the
+// owner before changing the role.
 type teamRoleOption struct {
 	Reuse   bool        `json:"reuse,omitempty"`
 	Name    string      `json:"name"`
 	Label   string      `json:"label"`
 	Current bool        `json:"current,omitempty"`
 	Reason  string      `json:"reason,omitempty"`
+	Warning string      `json:"warning,omitempty"`
 	Badge   *team.Badge `json:"badge,omitempty"`
 }
 
@@ -159,21 +162,23 @@ func (s *server) teamRoleOptions(r *http.Request, role string) (options []teamRo
 		case role != "steward" && m.OneShot && bus.CheckRoleSession(m.Name) != nil:
 			o.Reason = "This background task cannot take messages. Open a conversation with this member first."
 		case isManager && m.State == "leased":
-			o.Reason = "Busy with other work"
-			if m.Task != "" {
-				o.Reason += ": " + m.Task
-			} else if m.Sprint > 0 {
-				o.Reason += fmt.Sprintf(": Sprint %d", m.Sprint)
-			}
-			o.Reason += "."
+			o.Reason = busyManagerRefusal(m)
 		case isManager && m.Turn.Active(now):
 			o.Reason = "Stopped for now: the plan's limit is used up or the agent ran into a problem."
+		}
+		if o.Reason == "" && memberIsBusy(m) {
+			o.Warning = busyMemberWarning(m)
 		}
 		// A member with several sessions has one row for each. One reason is
 		// enough to refuse it.
 		if at, ok := seen[m.Name]; ok {
 			if options[at].Reason == "" {
 				options[at].Reason = o.Reason
+				if o.Reason != "" {
+					options[at].Warning = ""
+				} else if options[at].Warning == "" {
+					options[at].Warning = o.Warning
+				}
 			}
 			continue
 		}
@@ -181,6 +186,38 @@ func (s *server) teamRoleOptions(r *http.Request, role string) (options []teamRo
 		options = append(options, o)
 	}
 	return options, confirm, nil
+}
+
+func busyWorkLabel(m team.Member) string {
+	if task := strings.TrimSpace(m.Task); task != "" && !strings.EqualFold(task, "Task unknown") {
+		return task
+	}
+	if m.Sprint > 0 {
+		return fmt.Sprintf("Sprint %d", m.Sprint)
+	}
+	return ""
+}
+
+func memberIsBusy(m team.Member) bool {
+	if m.State == "leased" {
+		return true
+	}
+	return m.Working() && m.Activity != "idle" && m.Activity != "free" && m.Activity != "stopped"
+}
+
+func busyManagerRefusal(m team.Member) string {
+	reason := "Busy with other work"
+	if work := busyWorkLabel(m); work != "" {
+		reason += ": " + work
+	}
+	return reason + ". End its work under Members first, or wait until it finishes."
+}
+
+func busyMemberWarning(m team.Member) string {
+	if work := busyWorkLabel(m); work != "" {
+		return "Currently working on " + work + "."
+	}
+	return "Currently working on another task."
 }
 
 func stewardRefusal(st meet.StewardStatus, name string) string {
@@ -223,6 +260,8 @@ func teamRoleError(role, nick string, err error) (int, string) {
 		return http.StatusConflict, "This sprint got another manager in the meantime. Reload the page."
 	case errors.Is(err, weave.ErrSprintNoFolder):
 		return http.StatusConflict, "This sprint's folder is missing, so a new manager cannot start."
+	case strings.Contains(err.Error(), "already leased"):
+		return http.StatusConflict, nick + " is busy with other work. End its work under Members first, or wait until it finishes."
 	case strings.Contains(err.Error(), "unanswered message"):
 		return http.StatusConflict, "The current manager has unread messages. Ask them to read those first, then try again."
 	case strings.Contains(err.Error(), "capacity"):
