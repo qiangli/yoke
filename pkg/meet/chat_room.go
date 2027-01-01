@@ -296,7 +296,7 @@ func chatTimeoutNote(names []string) string {
 // taken.
 func chatCcRefusal(st *State, who string) error {
 	return wrongModeError{cause: fmt.Errorf(
-		"meet: %s is in Cc (reads only) in room %s — its answers are not taken",
+		"meet: %s is in Cc (no answer) in room %s — its answers are not taken",
 		who, st.roomRef())}
 }
 

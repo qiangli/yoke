@@ -1026,6 +1026,7 @@
   // Local rooms (Chatmail first cut: local owner only, never hosted or phone).
   const DAY_MS = 24 * 60 * 60 * 1000;
   const freshGroupNoticeText = 'Agents start fresh here and do not get your private 1:1 chats. Agents here read and answer. To have work done, write to one agent.';
+  const ccChipTitle = 'Gets the conversation when you add it under To';
   const roomStorageKey = () => 'today.room.' + account;
   let roomMode = ''; // '' | 'compose' | 'room'
   let composeTo = [], composeCc = [];
@@ -1371,11 +1372,13 @@
   }
 
   function participantChip(name, cc) {
-    const chip = el('span', {
+    const attrs = {
       class: 'tc-chip ' + (cc ? 'tc-chip-cc' : 'tc-chip-to'),
       'data-member': name
-    }, participantButton(name));
-    if (cc) chip.append(' (reads only)');
+    };
+    if (cc) attrs.title = ccChipTitle;
+    const chip = el('span', attrs, participantButton(name));
+    if (cc) chip.append(' (no answer)');
     return chip;
   }
 
@@ -1436,7 +1439,7 @@
         const nick = teamDisplayName(name);
         const rm = el('button', {type: 'button', 'aria-label': 'Remove ' + nick + ' from Cc'}, '×');
         rm.onclick = () => updateComposeRoster(composeTo, composeCc.filter(n => n !== name));
-        ccRow.append(el('span', {class: 'tc-chip tc-chip-cc', 'data-member': name}, nick + ' (reads only)', rm));
+        ccRow.append(el('span', {class: 'tc-chip tc-chip-cc', 'data-member': name, title: ccChipTitle}, nick + ' (no answer)', rm));
       }
       const ccOptions = allMembers.filter(m => !toSet.has(m.name.toLowerCase()) && !ccSet.has(m.name.toLowerCase()));
       if (ccOptions.length) {

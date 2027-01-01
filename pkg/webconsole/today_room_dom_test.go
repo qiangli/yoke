@@ -652,7 +652,8 @@ func TestRoomForAdditionalReaderHasExactRoster(t *testing.T) {
 				toChips.map(chipLabel).join(',')==='Ada,Biba'&&
 				ccChips.map(c=>c.dataset.member).join(',')==='cai'&&
 				ccChips.every(c=>c.classList.contains('tc-chip-cc'))&&
-				ccChips.map(chipLabel).join(',')==='Cai (reads only)'&&
+				ccChips.map(chipLabel).join(',')==='Cai (no answer)'&&
+				ccChips.every(c=>c.getAttribute('title')==='Gets the conversation when you add it under To')&&
 				!allChips.some(c=>(c.dataset.member||'').toLowerCase()==='dora'||c.textContent.includes('Dora'))&&
 				hasUnselected(addTo,'dora','Dora')&&
 				hasUnselected(addCc,'dora','Dora');
@@ -672,8 +673,11 @@ func TestRoomForAdditionalReaderHasExactRoster(t *testing.T) {
 			const btn=document.querySelector('#today-chat-recipients-toggle');
 			const toRow=document.querySelector('#today-chat-recipients [data-rcpt="to"]');
 			const ccRow=document.querySelector('#today-chat-recipients [data-rcpt="cc"]');
+			const ccChip=ccRow?.querySelector('.tc-chip-cc');
 			return btn?.getAttribute('aria-expanded')==='true'&&!!toRow&&!!ccRow&&
-				toRow.textContent.includes('Ada')&&toRow.textContent.includes('Biba')&&ccRow.textContent.includes('Cai');
+				toRow.textContent.includes('Ada')&&toRow.textContent.includes('Biba')&&
+				ccChip?.textContent.includes('Cai (no answer)')&&
+				ccChip?.getAttribute('title')==='Gets the conversation when you add it under To';
 		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		clickStill("#today-chat-recipients-toggle"),
 		chromedp.Poll(`document.querySelector('#today-chat-recipients-toggle')?.getAttribute('aria-expanded')==='false'&&!document.querySelector('#today-chat-recipients [data-rcpt="to"]')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
@@ -726,7 +730,7 @@ func TestRoomCcNeverAnswers(t *testing.T) {
 		clickStill("#today-chat-new-message"),
 		chromedp.WaitVisible("#today-chat-add-cc", chromedp.ByQuery),
 		selectOption("#today-chat-add-cc", "cai"),
-		chromedp.Poll(`!document.querySelector('#today-chat-readers')&&document.querySelector('[data-rcpt="cc"] .tc-chip-cc')?.textContent.includes('reads only')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`!document.querySelector('#today-chat-readers')&&document.querySelector('[data-rcpt="cc"] .tc-chip-cc')?.textContent.includes('(no answer)')&&document.querySelector('[data-rcpt="cc"] .tc-chip-cc')?.getAttribute('title')==='Gets the conversation when you add it under To'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		typeChat("Only Ada should answer"),
 		clickStill("#today-chat-send"),
 		seeChat("Ada official answer"),
@@ -1278,7 +1282,8 @@ func TestGroupParticipantTerminal(t *testing.T) {
 				toBtns.map(b=>b.textContent.trim()).join(',')==='Ada,Biba'&&
 				ccBtns.map(b=>b.textContent.trim()).join(',')==='Cai,Dora'&&
 				toChips.every((c,i)=>c.textContent.trim()===toBtns[i].textContent.trim())&&
-				ccChips.every((c,i)=>c.textContent.trim()===ccBtns[i].textContent.trim()+' (reads only)')&&
+				ccChips.every((c,i)=>c.textContent.trim()===ccBtns[i].textContent.trim()+' (no answer)')&&
+				ccChips.every(c=>c.getAttribute('title')==='Gets the conversation when you add it under To')&&
 				toBtns.every((b,i)=>(b.getAttribute('aria-label')||'').includes(toBtns[i].textContent.trim()))&&
 				ccBtns.every((b,i)=>(b.getAttribute('aria-label')||'').includes(ccBtns[i].textContent.trim()))&&
 				['Ada','Biba','Cai','Dora'].every(once)&&
