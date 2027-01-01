@@ -589,7 +589,17 @@ func DependencyDigest(dir string) (string, error) {
 		if !dependencyManifests[d.Name()] {
 			return nil
 		}
-		data, rerr := os.ReadFile(p)
+		// A link is what it names, never followed: it could point outside
+		// the clone, or nowhere.
+		var data []byte
+		var rerr error
+		if d.Type()&fs.ModeSymlink != 0 {
+			var target string
+			target, rerr = os.Readlink(p)
+			data = []byte("link " + target)
+		} else {
+			data, rerr = os.ReadFile(p)
+		}
 		if rerr != nil {
 			return rerr
 		}
