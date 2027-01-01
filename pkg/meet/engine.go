@@ -255,6 +255,7 @@ func invokeAgent(ctx context.Context, st *State, name, role, instruction, questi
 		// $BASHY_MEET_READONLY, which puts it back host-wide.
 		ReadOnly:         turnReadOnly,
 		AllowUnsafe:      turnAllowUnsafe,
+		NoTrust:          groupStrict,
 		KillOnParentExit: true,
 	}, runner)
 
@@ -936,7 +937,7 @@ func converge(ctx context.Context, st *State, runner chat.Runner) (*Synthesis, e
 			"name one with `bashy meet amend %s --secretary AGENT`", st.ID, st.ID)
 	}
 	events, _ := readTranscript(st.ID)
-	secretaryReadOnly, secretaryAllowUnsafe, _ := turnAuthorityFor(st)
+	secretaryReadOnly, secretaryAllowUnsafe, groupStrict := turnAuthorityFor(st)
 	res, err := invokeTurnChat(ctx, chat.Options{
 		// Full: the synthesis is parsed whole and filed as the record; a
 		// reduced elision marker would parse as an empty synthesis.
@@ -946,7 +947,7 @@ func converge(ctx context.Context, st *State, runner chat.Runner) (*Synthesis, e
 		// The secretary writes the minutes, and under a manager seat it also
 		// files what the room decided. Same authority as every other seat — see
 		// turnAuthority.
-		ReadOnly: secretaryReadOnly, AllowUnsafe: secretaryAllowUnsafe,
+		ReadOnly: secretaryReadOnly, AllowUnsafe: secretaryAllowUnsafe, NoTrust: groupStrict,
 	}, runner)
 	if err != nil {
 		return nil, fmt.Errorf("meet: secretary %s failed: %w", st.Secretary, err)

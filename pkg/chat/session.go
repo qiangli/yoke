@@ -55,6 +55,7 @@ import (
 // everything it had already said.
 type Session struct {
 	closing       atomic.Bool // bashy ends it, so it is not a crash
+	permBlocked   atomic.Bool // stopped on a trust/permission prompt under NoTrust
 	budgetMu      sync.Mutex
 	budgetWorks   []*budgetWork
 	budgetClosed  bool
@@ -196,6 +197,11 @@ type SessionOptions struct {
 	// unsteerable duplicate behind.
 	KillOnParentExit bool
 
+	// NoTrust skips automatic vendor trust preseed and automatic approval of
+	// trust/permission prompts, stopping the turn with ErrPermissionRequired
+	// instead (used by read-only group chat turns).
+	NoTrust bool
+
 	// Mode labels this instance on its host-room card (foreman | meet | coach | …).
 	// Empty defaults to "session". It is how `bashy chat sessions` shows WHAT a
 	// member is doing, not just that it exists.
@@ -226,6 +232,7 @@ func (o SessionOptions) launchOptions() Options {
 		// asking to keep them, so "read-only and unsafe" is not a state that
 		// should be reachable by setting two fields.
 		AllowUnsafe: o.AllowUnsafe && !o.ReadOnly,
+		NoTrust:     o.NoTrust,
 		Steer:       true, // the interactive launch, never the one-shot
 	}
 }
@@ -387,8 +394,12 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 
 	// Prevention before cure: seed the tool's own config so its trust prompt never
 	// appears. agentpty's gate classifier is the backstop for the ones it misses.
-	if p, ok := agentctl.ProfileFor(l.ToolName); ok && p.Preseed != "" {
-		_ = agentctl.ApplyTrustPreseed(cmd.Dir, p.Preseed)
+	// Read-only group turns (NoTrust) deliberately skip preseed so no vendor trust
+	// or permission file is created or modified.
+	if !opt.NoTrust {
+		if p, ok := agentctl.ProfileFor(l.ToolName); ok && p.Preseed != "" {
+			_ = agentctl.ApplyTrustPreseed(cmd.Dir, p.Preseed)
+		}
 	}
 
 	s := &Session{
@@ -546,10 +557,23 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 				endWatch()
 			}
 		}()
-		exit, killed, err := agentpty.Run(cmd, io.MultiWriter(output, watch), agentpty.Options{
+		var dialogs *agentpty.DialogGuard
+		var ptySink io.Writer = io.MultiWriter(output, watch)
+		if opt.NoTrust {
+			// Disable automatic trust-prompt clearing and block automated input
+			// into any dialog; permWatch ends the turn immediately on a prompt.
+			dialogs = agentpty.NewDialogGuard(nil)
+			permWatch := newPermissionPromptWatcher(func() {
+				s.permBlocked.Store(true)
+				cancel()
+			})
+			ptySink = permWatch.wrap(ptySink)
+		}
+		exit, killed, err := agentpty.Run(cmd, ptySink, agentpty.Options{
 			OnGateRouted:     onGate,
 			OnResize:         publishGeometry(card),
 			CtlSock:          sock,
+			Dialogs:          dialogs,
 			Capture:          true, // the caller records this; the human watches via observe
 			MaxRuntime:       opt.Timeout,
 			KillOnParentExit: opt.KillOnParentExit,
@@ -594,7 +618,12 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 		if cmd.Process == nil {
 			_ = budgetWork.abort()
 		}
-		s.err = errors.Join(s.err, s.finishBudgetWorks(s.buf.String(), budgetCompletionError(cmd)))
+		finishErr := s.finishBudgetWorks(s.buf.String(), budgetCompletionError(cmd))
+		if s.permBlocked.Load() {
+			s.err = errors.Join(ErrPermissionRequired, finishErr)
+		} else {
+			s.err = errors.Join(s.err, finishErr)
+		}
 		s.mu.Unlock()
 	}()
 
@@ -632,11 +661,22 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 		s.abortStart()
 		return s, fmt.Errorf("chat: opening prompt was delivered but its inbox acknowledgement failed: %w", err)
 	}
+	if err := s.permissionErr(); err != nil {
+		s.abortStart()
+		return s, err
+	}
 	openingDelivered.Store(true)
 	if opt.RoomID == "" {
 		s.startInboxRelay(ctx)
 	}
 	return s, nil
+}
+
+func (s *Session) permissionErr() error {
+	if s != nil && s.permBlocked.Load() {
+		return ErrPermissionRequired
+	}
+	return nil
 }
 
 func prepareSessionSocket(path string) error {
@@ -680,6 +720,9 @@ func (s *Session) openConversation(ctx context.Context, prompt string, sendOnce 
 
 	// Unmetered: Start already gated and will record this opening prompt.
 	if err := s.say(prompt); err != nil {
+		if perr := s.permissionErr(); perr != nil {
+			return perr
+		}
 		return fmt.Errorf("chat: could not open the conversation with %s: %w", s.Nick, err)
 	}
 	if sendOnce {
@@ -709,6 +752,9 @@ func (s *Session) openConversation(ctx context.Context, prompt string, sendOnce 
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-s.done:
+			if perr := s.permissionErr(); perr != nil {
+				return perr
+			}
 			return fmt.Errorf("chat: %s exited before it could be asked anything", s.Nick)
 		case <-poll.C:
 		}
@@ -729,6 +775,9 @@ func (s *Session) openConversation(ctx context.Context, prompt string, sendOnce 
 		// Not begun yet — the startup most likely ate the last send. Resend on backoff.
 		if sends < openingSendCap(sendOnce) && time.Now().After(nextResend) {
 			if err := s.say(prompt); err != nil {
+				if perr := s.permissionErr(); perr != nil {
+					return perr
+				}
 				return fmt.Errorf("chat: could not re-open the conversation with %s: %w", s.Nick, err)
 			}
 			sends++
@@ -988,6 +1037,10 @@ func (s *Session) WaitIdle(ctx context.Context, quiet time.Duration) error {
 		}()
 	}
 
+	if err := s.permissionErr(); err != nil {
+		return err
+	}
+
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -996,6 +1049,9 @@ func (s *Session) WaitIdle(ctx context.Context, quiet time.Duration) error {
 			return ctx.Err()
 
 		case <-s.done:
+			if perr := s.permissionErr(); perr != nil {
+				return perr
+			}
 			return nil // it exited; that IS a boundary
 
 		case text, ok := <-events:
@@ -1238,6 +1294,9 @@ func (s *Session) waitReady(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-s.done:
+			if perr := s.permissionErr(); perr != nil {
+				return perr
+			}
 			return fmt.Errorf("chat: %s exited before its session was ready", s.Nick)
 		case <-time.After(200 * time.Millisecond):
 		}
@@ -1258,6 +1317,9 @@ func (s *Session) waitReady(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-s.done:
+			if perr := s.permissionErr(); perr != nil {
+				return perr
+			}
 			return fmt.Errorf("chat: %s exited before its session was ready", s.Nick)
 		case <-time.After(200 * time.Millisecond):
 		}

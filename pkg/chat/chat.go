@@ -116,7 +116,11 @@ type Options struct {
 	// so it outranks containment, the environment and a tool's own default
 	// (agentlaunch.Options.DenyUnsafe).
 	DenyUnsafe bool
-	shaping    bool
+	// NoTrust skips automatic vendor trust preseed and automatic approval of
+	// trust/permission prompts, stopping the turn with ErrPermissionRequired
+	// instead (used by read-only group chat turns).
+	NoTrust bool
+	shaping bool
 	// AllowPremium is the explicit human override for urgent work that may cross
 	// LLM budget or subscription exhaustion bounds.
 	AllowPremium bool
@@ -476,6 +480,7 @@ type execRunner struct {
 	pty              bool
 	ctlSock          string
 	killOnParentExit bool
+	noTrust          bool
 	catalog          *fleet.Catalog
 }
 
@@ -565,26 +570,39 @@ func recordDispatch(ctx context.Context, cmd *exec.Cmd) error {
 	return card.RecordDispatch(cmd.Process.Pid, card.Nick)
 }
 
-func (r execRunner) runPTY(ctx context.Context, cmd *exec.Cmd, agent string) (string, int, error) {
+func (r execRunner) runPTY(ctx context.Context, cmd *exec.Cmd, agent string, permWatch *permissionPromptWatcher) (string, int, error) {
 	var buf bytes.Buffer
 	sink := captureOutput(ctx, &buf)
+	var dialogs *agentpty.DialogGuard
+	if r.noTrust {
+		// Disable trustClearTap and block automated keystrokes into any dialog;
+		// permWatch terminates the turn as soon as a trust/permission prompt appears.
+		dialogs = agentpty.NewDialogGuard(nil)
+	}
 	// Reflex coach (P2a): a pty invoke/delegate HAS a control socket, so this is
 	// the full detect+steer path — the same protection weave gets. Off with
-	// BASHY_NO_COACH.
+	// BASHY_NO_COACH. Disabled under NoTrust so no automated steers fire.
 	var coach *Coach
-	if ReflexEnabled() {
+	if ReflexEnabled() && !r.noTrust {
 		coach = newPTYCoach(agent, r.ctlSock, r.catalog)
 		sink = io.MultiWriter(sink, coach)
+	}
+	if permWatch != nil {
+		sink = permWatch.wrap(sink)
 	}
 	exit, killReason, err := agentpty.Run(cmd, sink, agentpty.Options{
 		OnStart:          func(string) error { return recordDispatch(ctx, cmd) },
 		CtlSock:          r.ctlSock,
+		Dialogs:          dialogs,
 		KillOnParentExit: r.killOnParentExit,
 		// Always capture. The caller records this turn; the human, if there is
 		// one, is watching through an observer rather than typing at the agent.
 		Capture: true,
 	})
 	NoteCoach(coach, nil)
+	if permWatch != nil && permWatch.Triggered() {
+		return "", 1, ErrPermissionRequired
+	}
 	out := buf.String()
 	if err != nil {
 		return out, exit, err
@@ -650,7 +668,15 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 			return "", 1, err
 		}
 	}
-	cmd := agentCommand(ctx, agent, args, cwd)
+	var permWatch *permissionPromptWatcher
+	runCtx := ctx
+	if r.noTrust {
+		var cancelRun context.CancelFunc
+		runCtx, cancelRun = context.WithCancel(ctx)
+		defer cancelRun()
+		permWatch = newPermissionPromptWatcher(cancelRun)
+	}
+	cmd := agentCommand(runCtx, agent, args, cwd)
 	defer func() { observeBudgetProcess(ctx, cmd) }()
 
 	// Attach to a PTY once the command — and above all its environment — is
@@ -666,10 +692,14 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 		//
 		// Best-effort: an unwritable config is a reason to fall back on clearing
 		// the prompt, never a reason to refuse to launch the agent.
-		if p, ok := agentctl.ProfileFor(profile); ok && p.Preseed != "" {
-			_ = agentctl.ApplyTrustPreseed(cmd.Dir, p.Preseed)
+		// Read-only group turns (NoTrust) deliberately skip preseed so no vendor
+		// trust or permission file is created or modified.
+		if !r.noTrust {
+			if p, ok := agentctl.ProfileFor(profile); ok && p.Preseed != "" {
+				_ = agentctl.ApplyTrustPreseed(cmd.Dir, p.Preseed)
+			}
 		}
-		return judgeToolFailure(launch, hasLaunch)(r.runPTY(ctx, cmd, profile))
+		return judgeToolFailure(launch, hasLaunch)(r.runPTY(runCtx, cmd, profile, permWatch))
 	}
 
 	// Own process group, so cancelling this turn can reach the agent's CHILDREN.
@@ -721,13 +751,17 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 			return "", 127, err
 		}
 	}
-	cmd.Stdout = captureOutput(ctx, cmd.Stdout)
-	cmd.Stderr = captureOutput(ctx, cmd.Stderr)
+	cmd.Stdout = captureOutput(runCtx, cmd.Stdout)
+	cmd.Stderr = captureOutput(runCtx, cmd.Stderr)
+	if permWatch != nil {
+		cmd.Stdout = permWatch.wrap(cmd.Stdout)
+		cmd.Stderr = permWatch.wrap(cmd.Stderr)
+	}
 	var idleStarted chan struct{}
-	if g := delegation(ctx); g != nil && g.idle > 0 {
+	if g := delegation(runCtx); g != nil && g.idle > 0 {
 		idleStarted = make(chan struct{})
 		var stop func()
-		ctx, cmd.Stdout, cmd.Stderr, stop = watchDelegateIdle(ctx, cmd.Stdout, cmd.Stderr, g.idle, idleStarted)
+		runCtx, cmd.Stdout, cmd.Stderr, stop = watchDelegateIdle(runCtx, cmd.Stdout, cmd.Stderr, g.idle, idleStarted)
 		defer stop()
 	}
 	startErr := cmd.Start()
@@ -740,7 +774,7 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 	if startErr != nil {
 		return "", 127, startErr
 	}
-	if err := recordDispatch(ctx, cmd); err != nil {
+	if err := recordDispatch(runCtx, cmd); err != nil {
 		_ = killProcessTree(cmd)
 		_ = cmd.Wait()
 		if parentGuard != nil {
@@ -749,17 +783,20 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 		return "", 127, err
 	}
 	started := time.Now()
-	err := waitForProcessTree(ctx, cmd, func() error { return killProcessTree(cmd) })
-	if g := delegation(ctx); g != nil {
+	err := waitForProcessTree(runCtx, cmd, func() error { return killProcessTree(cmd) })
+	if g := delegation(runCtx); g != nil {
 		g.duration = max(time.Nanosecond, time.Since(started))
 	}
 	if parentGuard != nil {
 		parentGuard.Disarm()
 	}
 	NoteCoach(coach, nil)
+	if permWatch != nil && permWatch.Triggered() {
+		return "", 1, ErrPermissionRequired
+	}
 	out := stdout.String()
-	if ctx.Err() != nil {
-		err = errors.Join(context.Cause(ctx), err)
+	if runCtx.Err() != nil {
+		err = errors.Join(context.Cause(runCtx), err)
 		return appendStderr(out, stderr.String()), 124, err
 	}
 	if err == nil {
@@ -1605,7 +1642,7 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 		if opt.Full {
 			observe = opt.OnOutputLine
 		}
-		runner = execRunner{onOutputLine: observe, pty: opt.PTY, ctlSock: opt.CtlSock, killOnParentExit: opt.KillOnParentExit, catalog: opt.Catalog}
+		runner = execRunner{onOutputLine: observe, pty: opt.PTY, ctlSock: opt.CtlSock, killOnParentExit: opt.KillOnParentExit, noTrust: opt.NoTrust, catalog: opt.Catalog}
 	}
 	name, err := ResolveAgent(opt.Agent, opt.Role)
 	if err != nil {

@@ -64,13 +64,14 @@ type acpDriver struct {
 	// signalling, would be a poor trade for a real protocol.
 	end chan acpTurn
 
-	mu      sync.Mutex
-	turn    strings.Builder // the current turn's streamed message chunks
-	thought strings.Builder // reasoning chunks not yet recorded as one event
-	active  bool            // exactly one ACP prompt may be in flight
-	next    []string        // corrections that wait for the stopped turn to end
-	turnCtx context.Context // done when the running turn is stopped
-	stopped context.CancelFunc
+	mu          sync.Mutex
+	turn        strings.Builder // the current turn's streamed message chunks
+	thought     strings.Builder // reasoning chunks not yet recorded as one event
+	active      bool            // exactly one ACP prompt may be in flight
+	permBlocked bool            // current turn stopped on a permission prompt under NoTrust
+	next        []string        // corrections that wait for the stopped turn to end
+	turnCtx     context.Context // done when the running turn is stopped
+	stopped     context.CancelFunc
 
 	// card and principal are the identity every timeline event carries: the
 	// room card is the same session key the approval queue settles by, so an
@@ -218,10 +219,14 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 
 	// Same trust preseed as the pty path: an ACP agent that stops to ask about
 	// trust on stdio would deadlock the protocol rather than merely stall a TUI.
+	// Read-only group turns (NoTrust) deliberately skip preseed so no vendor trust
+	// or permission file is created or modified.
 	cmd := agentCommand(withLaunch(ctx, l), l.Tool, l.Args, cwd)
 	cmd.Env = ownSeatEnv(cmd.Env, l, opt)
-	if p, ok := agentctl.ProfileFor(l.ToolName); ok && p.Preseed != "" {
-		_ = agentctl.ApplyTrustPreseed(cmd.Dir, p.Preseed)
+	if !opt.NoTrust {
+		if p, ok := agentctl.ProfileFor(l.ToolName); ok && p.Preseed != "" {
+			_ = agentctl.ApplyTrustPreseed(cmd.Dir, p.Preseed)
+		}
 	}
 
 	setProcessGroup(cmd)
@@ -233,6 +238,7 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 	s.budgetWorks = append(s.budgetWorks, budgetWork)
 	handler := newACPHandler(drv, agentPermission(name, catalog))
 	handler.readOnly = opt.ReadOnly
+	handler.noTrust = opt.NoTrust
 	client, err := acp.NewClient(ctx, handler, cmd)
 	if err != nil {
 		if cmd.Process == nil {
@@ -375,10 +381,26 @@ func (d *acpDriver) prompt(text string) error {
 
 func (d *acpDriver) beginLocked() {
 	d.turn.Reset()
+	d.permBlocked = false
 	if d.stopped != nil {
 		d.stopped()
 	}
 	d.turnCtx, d.stopped = context.WithCancel(d.ctx)
+}
+
+func (d *acpDriver) markPermissionBlocked() {
+	d.mu.Lock()
+	d.permBlocked = true
+	d.next = nil
+	if d.stopped != nil {
+		d.stopped()
+	}
+	session := d.session
+	client := d.client
+	d.mu.Unlock()
+	if client != nil && session != "" {
+		go func() { _ = client.Cancel(context.Background(), session) }()
+	}
 }
 
 // run sends the prompt, and after it every correction that arrived meanwhile.
@@ -389,8 +411,14 @@ func (d *acpDriver) run(text string) {
 		d.flushThought()
 		d.mu.Lock()
 		said := d.turn.String()
+		permBlocked := d.permBlocked
 		corrections := d.next
 		d.next = nil
+		if permBlocked {
+			said = ""
+			err = ErrPermissionRequired
+			corrections = nil
+		}
 		// Also after an error: some agents answer a cancelled turn with one. If
 		// the agent is gone, the next prompt says so.
 		again := len(corrections) > 0
@@ -562,6 +590,9 @@ type acpHandler struct {
 	approvals acp.Handler
 	// readOnly refuses every request that is not to read, whatever the mode.
 	readOnly bool
+	// noTrust refuses and cancels EVERY permission prompt without auto-approval
+	// and ends the turn with ErrPermissionRequired (group chat turns).
+	noTrust bool
 }
 
 // newACPHandler wires a driver to the approval queue for permission mode perm.
@@ -588,7 +619,12 @@ func (h *acpHandler) RequestPermission(ctx context.Context, req acp.PermissionRe
 		defer release()
 		ctx = turn
 	}
-	if h.readOnly && req.ToolCall.Kind != "read" && req.ToolCall.Kind != "search" {
+	if h.noTrust {
+		resp = acp.PermissionResponse{Cancelled: true}
+		if h.d != nil {
+			h.d.markPermissionBlocked()
+		}
+	} else if h.readOnly && req.ToolCall.Kind != "read" && req.ToolCall.Kind != "search" {
 		resp, err = (&acp.ApprovalHandler{Mode: acp.PermissionModeDeny}).RequestPermission(ctx, req)
 	} else if h.approvals != nil {
 		resp, err = h.approvals.RequestPermission(ctx, req)

@@ -2,6 +2,7 @@ package meet
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 
@@ -81,6 +82,7 @@ func answerPost(st *State, ev Event) func() {
 		}
 		var mu sync.Mutex
 		var failed []string
+		var permFailed []string
 		var replies sync.WaitGroup
 		for _, name := range targets {
 			if _, ok := resolveParticipantSeat(current, name); !ok {
@@ -96,10 +98,15 @@ func answerPost(st *State, ev Event) func() {
 					}
 					return runner()
 				})
-				// A-243: an addressee whose turn stopped is named in ONE
-				// room note after the others finish, without the failure's
-				// private details.
-				if isChat && (aerr != nil || answer.Status == statusError || answer.Status == statusTimeout) {
+				// A-256: an addressee that stopped at a trust/permission prompt
+				// gets its own clean room note without duplicating A-243's note.
+				// A-243: any other stopped addressee is named in ONE room note
+				// after the others finish, without the failure's private details.
+				if isChat && errors.Is(aerr, chat.ErrPermissionRequired) {
+					mu.Lock()
+					permFailed = append(permFailed, name)
+					mu.Unlock()
+				} else if isChat && (aerr != nil || answer.Status == statusError || answer.Status == statusTimeout) {
 					mu.Lock()
 					failed = append(failed, name)
 					mu.Unlock()
@@ -109,8 +116,12 @@ func answerPost(st *State, ev Event) func() {
 		replies.Wait()
 		if isChat {
 			mu.Lock()
+			permNames := append([]string(nil), permFailed...)
 			names := append([]string(nil), failed...)
 			mu.Unlock()
+			if len(permNames) > 0 {
+				_, _ = record(current, "note", otelServiceName, "", chatPermissionNote(permNames))
+			}
 			if len(names) > 0 {
 				_, _ = record(current, "note", otelServiceName, "", chatFailedNote(names))
 			}

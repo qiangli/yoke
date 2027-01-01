@@ -2,6 +2,7 @@ package meet
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/chat"
@@ -97,6 +98,7 @@ func sessionTurn(ctx context.Context, st *State, name, role, instruction, questi
 		// turnAuthority for what this grants and how to restore read-only.
 		ReadOnly:    steerReadOnly,
 		AllowUnsafe: steerAllowUnsafe,
+		NoTrust:     groupStrict,
 		Mode:        "meet",
 	})
 	if err != nil {
@@ -112,7 +114,11 @@ func sessionTurn(ctx context.Context, st *State, name, role, instruction, questi
 	live.setCtlSock(sess.CtlSock)
 
 	if err := sess.WaitIdle(ctx, turnQuiet); err != nil {
-		ev := classifyTurn(st, name, question, sess.Output(), 124, err, time.Since(start), budget)
+		out, code := sess.Output(), 124
+		if errors.Is(err, chat.ErrPermissionRequired) {
+			out, code = "", 1
+		}
+		ev := classifyTurn(st, name, question, out, code, err, time.Since(start), budget)
 		live.close(persistThenStatus(ev, persist))
 		return ev, err
 	}

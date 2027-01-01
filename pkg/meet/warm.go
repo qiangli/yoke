@@ -16,13 +16,13 @@ type roomQuestion struct{}
 
 type seatKey struct{ room, member string }
 type warmSeat struct {
-	mu               sync.Mutex
-	session          *chat.Session
-	cancel           context.CancelFunc
-	stream           seatStream
-	created          time.Time
-	binding          string
-	readOnly, unsafe bool
+	mu                        sync.Mutex
+	session                   *chat.Session
+	cancel                    context.CancelFunc
+	stream                    seatStream
+	created                   time.Time
+	binding                   string
+	readOnly, unsafe, noTrust bool
 }
 
 var warmSeats sync.Map // seatKey -> *warmSeat
@@ -93,20 +93,20 @@ func warmTurn(ctx context.Context, st *State, name, prompt string, live *liveWri
 	if a, ok := fleet.New().Agent(name); ok {
 		binding = a.MatrixKey()
 	}
-	if seat.session != nil && (!seat.session.Live() || seat.binding != binding || seat.readOnly != readOnly || seat.unsafe != unsafe || !seat.created.Equal(st.Created)) {
+	if seat.session != nil && (!seat.session.Live() || seat.binding != binding || seat.readOnly != readOnly || seat.unsafe != unsafe || seat.noTrust != groupStrict || !seat.created.Equal(st.Created)) {
 		seat.stop()
 	}
 	turn, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	var err error
 	if seat.session == nil {
-		seat.created, seat.binding, seat.readOnly, seat.unsafe = st.Created, binding, readOnly, unsafe
+		seat.created, seat.binding, seat.readOnly, seat.unsafe, seat.noTrust = st.Created, binding, readOnly, unsafe, groupStrict
 		// The request owns startup and this turn, never the following turn.
 		lifetime, stop := context.WithCancel(context.WithoutCancel(ctx))
 		seat.cancel = stop
 		abort := context.AfterFunc(turn, stop)
 		seat.session, err = startTurnSession(lifetime, name, chat.SessionOptions{
-			RoomID: st.ID, Mode: "meet-room", Task: st.ID, Prompt: prompt, Cwd: st.Cwd, Stream: &seat.stream, ReadOnly: readOnly, AllowUnsafe: unsafe, KillOnParentExit: true, OpeningSendOnce: true,
+			RoomID: st.ID, Mode: "meet-room", Task: st.ID, Prompt: prompt, Cwd: st.Cwd, Stream: &seat.stream, ReadOnly: readOnly, AllowUnsafe: unsafe, NoTrust: groupStrict, KillOnParentExit: true, OpeningSendOnce: true,
 		})
 		abort()
 	} else {

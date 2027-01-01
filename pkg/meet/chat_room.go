@@ -271,6 +271,14 @@ func chatFailedNote(failed []string) string {
 	return strings.Join(failed, ", ") + " did not answer this message: its turn stopped."
 }
 
+// chatPermissionNote is the room note recorded when a group participant stops
+// because the tool asked for workspace trust or another permission (A-256) —
+// without any sensitive details from the prompt or environment.
+func chatPermissionNote(names []string) string {
+	sort.Strings(names)
+	return strings.Join(names, ", ") + " did not answer (needs your permission first)"
+}
+
 // chatCcRefusal is the refusal returned when a Cc reader tries to answer in a
 // chat room (A-236, A-242): Cc agents are not asked and their answers are not
 // taken.
