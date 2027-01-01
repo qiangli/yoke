@@ -34,9 +34,8 @@ func saveToolCooldowns(queueDir string, tc toolCooldowns) error {
 	return throttle.Save(queueDir, weaveCooldownFile, tc)
 }
 
-// recordToolCooldown marks tool unavailable until `until`. A later reset
-// for the same tool overwrites an earlier one (a re-throttle extends the
-// cooldown). Concurrency-safe: read-modify-write under the cooldown lock.
+// recordToolCooldown marks tool unavailable until `until`. The newest
+// report for a tool replaces the one before it. Concurrency-safe: read-modify-write under the cooldown lock.
 func recordToolCooldown(queueDir, tool string, until time.Time) error {
 	return recordToolCooldownCause(queueDir, tool, until, "")
 }
@@ -51,7 +50,17 @@ func recordToolCooldownCause(queueDir, tool string, until time.Time, cause strin
 		return nil
 	}
 	return withWeaveCooldownLock(queueDir, func(tc *toolCooldowns) error {
-		throttle.Extend(tc, tool, until, cause)
+		// The newest report counts, also when it ends earlier. (A named
+		// one-shot's pause in throttle.Record is only ever extended.)
+		tc.Tools[tool] = until.UTC().Format(time.RFC3339)
+		if tc.Causes == nil {
+			tc.Causes = map[string]string{}
+		}
+		if cause == "" {
+			delete(tc.Causes, tool)
+		} else {
+			tc.Causes[tool] = cause
+		}
 		return nil
 	})
 }
