@@ -81,7 +81,14 @@ func warmTurn(ctx context.Context, st *State, name, prompt string, live *liveWri
 	defer seat.mu.Unlock()
 	seat.stream.attach(live)
 	defer seat.stream.attach(nil)
-	readOnly, unsafe := turnAuthority()
+	readOnly, unsafe, groupStrict := turnAuthorityFor(st)
+	if groupStrict {
+		if err := verifyGroupReadOnlyLaunch(name, true); err != nil {
+			seat.stop()
+			warmSeats.CompareAndDelete(key, seat)
+			return "", err
+		}
+	}
 	binding := name
 	if a, ok := fleet.New().Agent(name); ok {
 		binding = a.MatrixKey()
@@ -98,7 +105,7 @@ func warmTurn(ctx context.Context, st *State, name, prompt string, live *liveWri
 		lifetime, stop := context.WithCancel(context.WithoutCancel(ctx))
 		seat.cancel = stop
 		abort := context.AfterFunc(turn, stop)
-		seat.session, err = chat.Start(lifetime, name, chat.SessionOptions{
+		seat.session, err = startTurnSession(lifetime, name, chat.SessionOptions{
 			RoomID: st.ID, Mode: "meet-room", Task: st.ID, Prompt: prompt, Cwd: st.Cwd, Stream: &seat.stream, ReadOnly: readOnly, AllowUnsafe: unsafe, KillOnParentExit: true, OpeningSendOnce: true,
 		})
 		abort()

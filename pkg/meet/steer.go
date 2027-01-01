@@ -78,8 +78,15 @@ func sessionTurn(ctx context.Context, st *State, name, role, instruction, questi
 		live.close(persistThenStatus(ev, persist))
 		return ev, err
 	}
-	steerReadOnly, steerAllowUnsafe := turnAuthority()
-	sess, err := chat.Start(ctx, name, chat.SessionOptions{
+	steerReadOnly, steerAllowUnsafe, groupStrict := turnAuthorityFor(st)
+	if groupStrict {
+		if err := verifyGroupReadOnlyLaunch(name, true); err != nil {
+			ev := classifyTurn(st, name, question, "", 2, err, time.Since(start), budget)
+			live.close(persistThenStatus(ev, persist))
+			return ev, err
+		}
+	}
+	sess, err := startTurnSession(ctx, name, chat.SessionOptions{
 		Prompt:  prompt,
 		Cwd:     st.Cwd,
 		Timeout: budget,

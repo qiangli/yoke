@@ -207,7 +207,14 @@ func invokeAgent(ctx context.Context, st *State, name, role, instruction, questi
 	// make `meet say` address an agent that is long gone. close is once-only, so
 	// the explicit close still wins.
 	defer live.close(statusError)
-	turnReadOnly, turnAllowUnsafe := turnAuthority()
+	turnReadOnly, turnAllowUnsafe, groupStrict := turnAuthorityFor(st)
+	if groupStrict && runner == nil {
+		if err := verifyGroupReadOnlyLaunch(name, false); err != nil {
+			ev := classifyTurn(st, name, question, "", 2, err, time.Since(start), budget)
+			live.close(persistThenStatus(ev, persist))
+			return ev, err
+		}
+	}
 	// Legacy rooms may hold a relative --context path; resolve it against
 	// the room's cwd (where the room was opened), not the caller's cwd.
 	files := make([]string, len(st.Context))
@@ -217,7 +224,7 @@ func invokeAgent(ctx context.Context, st *State, name, role, instruction, questi
 		}
 		files[i] = f
 	}
-	res, err := chat.Invoke(ctx, chat.Options{
+	res, err := invokeTurnChat(ctx, chat.Options{
 		Agent: name,
 		// A meet turn is recorded in the transcript, which is the room's
 		// record: skip the reader-budget reduction (Full) so a long reply is
@@ -929,8 +936,8 @@ func converge(ctx context.Context, st *State, runner chat.Runner) (*Synthesis, e
 			"name one with `bashy meet amend %s --secretary AGENT`", st.ID, st.ID)
 	}
 	events, _ := readTranscript(st.ID)
-	secretaryReadOnly, secretaryAllowUnsafe := turnAuthority()
-	res, err := chat.Invoke(ctx, chat.Options{
+	secretaryReadOnly, secretaryAllowUnsafe, _ := turnAuthorityFor(st)
+	res, err := invokeTurnChat(ctx, chat.Options{
 		// Full: the synthesis is parsed whole and filed as the record; a
 		// reduced elision marker would parse as an empty synthesis.
 		Full:  true,

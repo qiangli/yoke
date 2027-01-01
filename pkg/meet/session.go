@@ -265,6 +265,12 @@ type State struct {
 	Schema string `json:"schema"`
 	ID     string `json:"id"`
 
+	// Kind records an explicit stored room kind when present. A readable
+	// legacy state.json with an empty Kind and no ChatTo/ChatCc is an older
+	// explicit meeting or sprint room and keeps its existing authority; an
+	// unknown explicit Kind or unreadable record fails closed to read-only.
+	Kind string `json:"kind,omitempty"`
+
 	// Name is the stable, human-facing name of a room that belongs to another
 	// durable object (for example "sprint 99"), or the host-local address of a
 	// configured permanent room. Ordinary ad-hoc meetings have no name: their
