@@ -151,8 +151,11 @@ not answer by --time is killed. No agent can start until: bashy team start`,
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if len(args) == 1 {
 			if args[0] != "now" && !strings.HasPrefix(args[0], "+") {
+				if cancel && !now {
+					return cancelNamed(cmd, args[0])
+				}
 				if cancel || !halt && !restart || limit <= 0 || longest <= 0 {
-					return errors.New("invalid options for a named stop")
+					return fmt.Errorf("choose one action: bashy team stop %s or bashy team stop %s --cancel", args[0], args[0])
 				}
 				return namedCmd(cmd, args[0], teamrun.Options{Limit: limit, Max: longest, Now: now}, false)
 			}

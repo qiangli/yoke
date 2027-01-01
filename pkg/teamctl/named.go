@@ -79,7 +79,7 @@ func inventoryNow() (inventory, error) {
 			if m.Starter != a.Name || !m.Working() || m.Session == "" || m.Name == a.Name {
 				continue
 			}
-			w := teamrun.WorkerRef{Name: m.Name, ID: m.Session, Task: m.Task}
+			w := teamrun.WorkerRef{Sprint: m.Sprint, Name: m.Name, ID: m.Session, Task: m.Task}
 			if c, ok := room.PeekMember(m.Session); ok {
 				w.Session = sessionOf(c)
 			}
@@ -115,7 +115,7 @@ func (v inventory) selectName(raw string) (inventory, string, error) {
 	match := func(key, alias string) error {
 		if key != "" && (strings.EqualFold(raw, key) || strings.EqualFold(raw, alias)) {
 			if name != "" && name != key {
-				return fmt.Errorf("ambiguous agent %q", raw)
+				return fmt.Errorf("ambiguous agent %q: try bashy team status %s or bashy team status %s", raw, name, key)
 			}
 			name = key
 		}
@@ -188,11 +188,13 @@ func (v inventory) status(name string) Result {
 	return r
 }
 
+var errNeedsOwner = errors.New("this action requires the owner’s approval")
+
 func authorized(caller bus.ProvenCaller, a teamrun.Agent, open bool) error {
 	if caller.Person {
 		return nil
 	}
-	denied := fmt.Errorf("only %s, its superior or the owner may control this agent", a.Name)
+	denied := errNeedsOwner
 	if caller.Session == "" || caller.Start == "" {
 		return denied
 	}
@@ -288,11 +290,18 @@ func runNamed(ctx context.Context, caller bus.ProvenCaller, verb, raw string, op
 	if verb == "status" {
 		return r, nil
 	}
+	if verb == "stop" || verb == "restart" {
+		for _, a := range selected.live {
+			if caller.Session != "" && caller.Session == a.ID {
+				return r, fmt.Errorf("this session cannot finish its own countdown. From another terminal run: bashy team %s %s", verb, name)
+			}
+		}
+	}
 	if verb == "restart" {
 		// A restart may restore only the launches whose stop was authorized.
 		// Earlier saved windows can belong to a different supervisor.
 		if len(selected.saved) > 0 {
-			return r, errors.New("this agent also has saved sessions. Stop it first and inspect its status before starting")
+			return r, fmt.Errorf("this agent also has saved sessions. Run bashy team stop %s and check bashy team status %s before starting", name, name)
 		}
 	}
 	if verb != "start" {
@@ -324,7 +333,7 @@ func runNamed(ctx context.Context, caller bus.ProvenCaller, verb, raw string, op
 			return r, e
 		}
 		if len(selected.live) == 0 {
-			return r, errors.New("no open session to stop")
+			return r, fmt.Errorf("no open session to stop. Check bashy team status %s", name)
 		}
 		for i, a := range selected.live {
 			if err := authorized(caller, a, true); err != nil {
@@ -334,10 +343,11 @@ func runNamed(ctx context.Context, caller bus.ProvenCaller, verb, raw string, op
 				selected.live[i].Checkpoint = true
 			}
 			if verb == "restart" && cannotRestart(a) {
-				return r, errors.New("cannot safely restart this launch automatically")
+				return r, fmt.Errorf("this launch requires a manual start. Inspect bashy team status %s before running bashy team stop %s", name, name)
 			}
 		}
 		opts.Named = true
+		opts.Target = name
 		opts.By = caller.String()
 		opts.Say = func(s string) { r.Messages = append(r.Messages, s) }
 		st, e := teamrun.Stop(ctx, scopedOps{live{caller}, ctx}, func() ([]teamrun.Agent, error) { return selected.live, nil }, opts)
@@ -430,6 +440,24 @@ func namedCmd(cmd *cobra.Command, name string, opts teamrun.Options, fromNote bo
 		return err
 	}
 	r, err := runNamed(cmd.Context(), caller, cmd.Name(), name, opts, fromNote)
+	// The first pass does no work without authority. Its restore lock
+	// has been released before the owner sees the question.
+	if errors.Is(err, errNeedsOwner) {
+		question := map[string]string{"start": "Start ", "stop": "Stop ", "restart": "Restart "}[cmd.Name()] + r.Name + "?"
+		if opts.Now {
+			question += " End idle sessions immediately."
+		}
+		if fromNote {
+			question += " Start a fresh steward conversation from the note."
+		}
+		o := order{}
+		o.words, _ = cmd.Flags().GetString("on-instruction")
+		if e := o.allow(cmd, cmd.Name()+" "+r.Name, question); e != nil {
+			return e
+		}
+		caller.Person = true
+		r, err = runNamed(cmd.Context(), caller, cmd.Name(), r.Name, opts, fromNote)
+	}
 	out := cmd.OutOrStdout()
 	if asJSON(cmd) {
 		return errors.Join(err, json.NewEncoder(out).Encode(r))
@@ -507,4 +535,46 @@ func workerReport(w teamrun.WorkerRef, v inventory) string {
 		}
 	}
 	return fmt.Sprintf("Worker %s: %s. %s", w.Name, outcome, room.Brief(w.Task, 200))
+}
+
+func cancelNamed(cmd *cobra.Command, raw string) error {
+	st, err := teamrun.Load()
+	if err != nil {
+		return err
+	}
+	if st.Named == nil || st.Named.State != teamrun.Stopping || st.State != teamrun.Running {
+		return fmt.Errorf("no individual stop is counting down. Check bashy team status %s", raw)
+	}
+	caller, err := proveCaller()
+	if err != nil {
+		return err
+	}
+	var pending inventory
+	for _, a := range st.Named.Agents {
+		if !a.Done() {
+			pending.live = append(pending.live, a)
+		}
+	}
+	selected, name, err := pending.selectName(raw)
+	if err != nil {
+		return err
+	}
+	for _, a := range selected.live {
+		if e := authorized(caller, a, true); e != nil {
+			if !errors.Is(e, errNeedsOwner) {
+				return e
+			}
+			if e := new(order).allow(cmd, "stop "+name+" --cancel", "Cancel the stop of "+name+"?"); e != nil {
+				return e
+			}
+			break
+		}
+	}
+	agents, err := teamrun.CancelNamed(name, st.Named.Began)
+	if err != nil {
+		return err
+	}
+	tellAll(agents, "Your individual stop was cancelled. Continue your work.")
+	fmt.Fprintln(cmd.OutOrStdout(), "Cancelled the stop of", name)
+	return nil
 }

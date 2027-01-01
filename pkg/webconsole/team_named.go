@@ -2,14 +2,43 @@ package webconsole
 
 import (
 	"encoding/json"
-	"github.com/qiangli/yoke/pkg/teamctl"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/teamctl"
 )
 
 var namedAction = teamctl.OwnerAction
+
+type namedProgress struct {
+	message  string
+	finished time.Time
+}
+
+func (s *server) startNamed(name, action string) (string, bool) {
+	pending := namedProgress{message: map[string]string{"stop": "Stopping…", "start": "Starting…", "restart": "Restarting…"}[action]}
+	if old, loaded := s.namedResults.LoadOrStore(name, pending); loaded {
+		if old.(namedProgress).finished.IsZero() || !s.namedResults.CompareAndSwap(name, old, pending) {
+			return "An action is already in progress.", false
+		}
+	}
+	run := namedAction
+	go func() {
+		result, err := run(s.opts.Ctx, action, name)
+		msg := strings.Join(result.Messages, " · ")
+		if err != nil {
+			msg = err.Error()
+		}
+		if msg == "" {
+			msg = "Done."
+		}
+		s.namedResults.Store(name, namedProgress{message: msg, finished: time.Now()})
+	}()
+	return pending.message, true
+}
 
 func (s *server) handleTeamNamed(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.teamRoleOwner(w, r, true); !ok {
@@ -28,19 +57,26 @@ func (s *server) handleTeamNamed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Closing the page cannot abandon a countdown midway.
+	if in.Action != "status" {
+		msg, ok := s.startNamed(in.Name, in.Action)
+		if !ok {
+			writeJSON(w, 409, map[string]any{"ok": false, "error": msg})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "message": msg})
+		return
+	}
 	result, err := namedAction(s.opts.Ctx, in.Action, in.Name)
 	if err != nil {
 		writeJSON(w, 409, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	lines := result.Messages
-	if in.Action == "status" {
-		if len(result.Windows) == 0 {
-			lines = append(lines, "No open or saved sessions.")
-		}
-		for _, win := range result.Windows {
-			lines = append(lines, strings.TrimSpace(win.Kind+" · "+win.State+" · "+win.Activity+" "+win.Task))
-		}
+	if len(result.Windows) == 0 {
+		lines = append(lines, "No open or saved sessions.")
+	}
+	for _, win := range result.Windows {
+		lines = append(lines, strings.TrimSpace(win.Kind+" · "+win.State+" · "+win.Activity+" "+win.Task))
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "message": strings.Join(lines, " · ")})
 }

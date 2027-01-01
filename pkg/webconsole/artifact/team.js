@@ -90,7 +90,7 @@
         setStatus((data && data.error) || 'Could not finish that right now.');
         return;
       }
-      setStatus(data.message || 'Done.');
+      setStatus(res.status === 202 ? '' : data.message || 'Done.');
       pickerEl.hidden = true;
       openRole = '';
       await loadTeam();
@@ -629,7 +629,7 @@
         const stopBtn = document.createElement('button');
         stopBtn.type = 'button';
         stopBtn.className = 'tm-btn';
-        stopBtn.textContent = m.stop_state ? 'End the work' : 'Stop';
+        stopBtn.textContent = m.stop_state ? 'End the work' : m.actions ? 'End assignment' : 'Stop';
         stopBtn.addEventListener('click', function () {
           if (m.stop_state) {
             const then = stateKey === 'limit' ? ' can start something new when the limit is reset.' : ' can start something new when its app has closed.';
@@ -655,7 +655,12 @@
           return postAction('api/team/remove', m.name);
         });
       });
-      actions.append(removeBtn);
+      if (!m.pending) actions.append(removeBtn);
+      if (m.progress) {
+        const progress = node('span','tm-state',m.progress);
+        progress.setAttribute('role','status');
+        meta.append(progress);
+      }
       for (const action of m.actions || []) {
         const label = {status:'Status', start:'Start', stop:'Stop', restart:'Restart'}[action];
         if (!label) continue;

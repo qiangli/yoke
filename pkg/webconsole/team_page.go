@@ -20,6 +20,7 @@ import (
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/teamctl"
+	"github.com/qiangli/yoke/pkg/teamrun"
 )
 
 const teamMaxBody = 16 * 1024
@@ -32,6 +33,8 @@ var teamPoolOpen = resources.OpenAgentPool
 // teamMemberView is the public Team page record for one member. It carries no
 // session token, lease token, model identifier or internal id.
 type teamMemberView struct {
+	Progress     string      `json:"progress,omitempty"`
+	Pending      bool        `json:"pending,omitempty"`
 	Actions      []string    `json:"actions,omitempty"`
 	Sessions     int         `json:"sessions,omitempty"`
 	Todo         string      `json:"todo,omitempty"`
@@ -235,8 +238,27 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 	var background []map[string]any
 	if s.localViewer(r, false) {
 		actions := teamctl.Actions()
+		state, _ := teamrun.Load()
 		for i, m := range members {
 			members[i].Actions = actions[m.Name]
+			if state.Named != nil && state.Named.State == teamrun.Stopping && state.Named.Target == m.Name {
+				members[i].Progress = "Stopping…"
+				members[i].Pending = true
+				members[i].Actions = []string{"status"}
+				continue
+			}
+			if raw, ok := s.namedResults.Load(m.Name); ok {
+				p := raw.(namedProgress)
+				if p.finished.IsZero() || time.Since(p.finished) < 5*time.Minute {
+					members[i].Progress = p.message
+					members[i].Pending = p.finished.IsZero()
+					if members[i].Pending {
+						members[i].Actions = []string{"status"}
+					}
+				} else {
+					s.namedResults.CompareAndDelete(m.Name, raw)
+				}
+			}
 		}
 		for _, m := range current {
 			if c, ok := backgroundWindow(m); ok {

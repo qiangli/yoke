@@ -31,6 +31,7 @@ type Ops interface {
 
 type Options struct {
 	Named           bool
+	Target          string
 	By, Words, Kept string
 	Limit, Max      time.Duration
 	Now             bool
@@ -47,13 +48,10 @@ var ErrCancelled = errors.New("the stop was cancelled")
 func (o Options) update(change func(*State) error) (State, error) {
 	st, err := Update(func(s *State) error {
 		if !o.Named {
-			if s.Named != nil && s.Named.State == Stopping && !s.Named.cutOff() {
-				return errors.New("an individual stop is in progress")
-			}
 			return change(s)
 		}
 		if s.State != Running {
-			return ErrDown
+			return ErrCancelled
 		}
 		if s.Named == nil {
 			s.Named = &State{State: Running, Scoped: true}
@@ -90,6 +88,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 	}
 	began := o.Clock()
 	var previous, waiting State
+	var inherited []Agent
 	// Close the door before looking who is inside: an agent that starts in
 	// between would be missed.
 	st, err := o.update(func(s *State) error {
@@ -104,7 +103,26 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 			waiting.endCutOff()
 		}
 		waiting.Agents = waiting.Back()
-		*s = State{Named: s.Named, Scoped: o.Named, Agents: waiting.Agents, State: Stopping, By: o.By, Words: o.Words, Kept: o.Kept, Now: o.Now, Began: began, Max: began.Add(o.Max), Driver: os.Getpid()}
+		// Take over an individual countdown atomically. Its earlier saved
+		// agents are independent and remain stopped after a computer restart.
+		if !o.Named && s.Named != nil && s.Named.State == Stopping {
+			old := *s.Named
+			old.Agents = nil
+			old.State = Running
+			for _, a := range s.Named.Agents {
+				if a.Done() && (s.Named.Target == "" || a.Name != s.Named.Target) {
+					old.Agents = append(old.Agents, a)
+					continue
+				}
+				if a.Done() {
+					waiting.Agents = append(waiting.Agents, a)
+					continue
+				}
+				inherited = append(inherited, a)
+			}
+			s.Named = &old
+		}
+		*s = State{Named: s.Named, Scoped: o.Named, Target: o.Target, Agents: waiting.Agents, State: Stopping, By: o.By, Words: o.Words, Kept: o.Kept, Now: o.Now, Began: began, Max: began.Add(o.Max), Driver: os.Getpid()}
 		s.DriverStart, _ = room.PIDStart(s.Driver)
 		return nil
 	})
@@ -117,6 +135,27 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 		return previous, errors.Join(fmt.Errorf("nothing was ended: cannot list the agents: %w", err), undo)
 	}
 
+	// Keep the verified launch from the new inventory and the note
+	// from that same session. A reused name cannot inherit another note.
+	for _, old := range inherited {
+		found := false
+		for i, a := range agents {
+			if a.ID == old.ID && a.Session == old.Session {
+				agents[i].Note = old.Note
+				if old.Conversation != "" {
+					agents[i].Conversation = old.Conversation
+				}
+				if old.State == Ready {
+					agents[i].State = Ready
+				}
+				found = true
+				break
+			}
+		}
+		if !found && old.ID != o.Kept {
+			agents = append(agents, old)
+		}
+	}
 	var asking sync.WaitGroup
 	defer asking.Wait()
 	add := func(agents []Agent) error {
@@ -132,7 +171,10 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 						w.Back = "started again during the stop" // one entry of it comes back, not two
 					}
 				}
-				a.State, a.Until = Asked, o.Clock().Add(o.Limit)
+				if a.State != Ready {
+					a.State = Asked
+				}
+				a.Until = o.Clock().Add(o.Limit)
 				if a.Rank == Steward || a.Until.After(s.Max) {
 					a.Until = s.Max // it is asked by its own stop, when its turn comes
 				}
@@ -144,7 +186,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 			return err
 		}
 		for n, a := range agents {
-			if a.Checkpoint || a.Empty || o.Now && a.Idle || a.Rank == Steward {
+			if a.State == Ready || a.Checkpoint || a.Empty || o.Now && a.Idle || a.Rank == Steward {
 				continue // an idle agent ends at once; the steward's own stop asks
 			}
 			asking.Go(func() {
@@ -257,7 +299,10 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 // counting loads the record while the stop that began then still counts.
 func (o Options) counting(began time.Time) (State, error) {
 	st, err := Load()
-	if o.Named && st.Named != nil {
+	if o.Named && err == nil {
+		if st.State != Running || st.Named == nil {
+			return State{}, ErrCancelled
+		}
 		st = *st.Named
 	}
 	if err == nil && (st.State != Stopping || !st.Began.Equal(began)) {
@@ -517,4 +562,32 @@ func Resume() error {
 		return fmt.Errorf("the agents are not paused (%s); see: bashy team status", s.State)
 	})
 	return err
+}
+
+// CancelNamed compares the generation the caller authorized. Leave earlier
+// saved sessions and any sessions that have already ended on the restart list.
+func CancelNamed(name string, began time.Time) ([]Agent, error) {
+	var pending []Agent
+	_, err := Update(func(s *State) error {
+		n := s.Named
+		if s.State != Running || n == nil || n.State != Stopping || !n.Began.Equal(began) {
+			return ErrCancelled
+		}
+		for _, a := range n.Agents {
+			if a.Done() {
+				continue
+			}
+			if a.Name != name {
+				return errors.New("another agent is stopping")
+			}
+			pending = append(pending, a)
+		}
+		if len(pending) == 0 {
+			return errors.New("no session left to cancel")
+		}
+		n.Agents = slices.DeleteFunc(n.Agents, func(a Agent) bool { return !a.Done() })
+		n.State, n.Finished = Running, time.Now()
+		return nil
+	})
+	return pending, err
 }

@@ -177,6 +177,7 @@ func (o Options) disabled(p Panel) bool {
 }
 
 type server struct {
+	namedResults   sync.Map // local owner only, member name to namedProgress
 	viewers        viewerSlots
 	stewardWindow  bool // standalone Meet mux, where loopback alone never authorizes answers
 	profileReads   profilepage.Reads

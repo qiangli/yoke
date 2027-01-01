@@ -13,6 +13,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/dispatch"
+	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/teamrun"
 	"golang.org/x/term"
@@ -208,8 +209,21 @@ func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 	if r.Band < 1 || r.Band > 5 || r.Repo == "" || (r.Role != "manager" && r.Role != "worker" && r.Role != "triage" && !(r.Role == "supervisor" && r.Item != "")) {
 		return Session{}, errors.New("lease requires band L1-L5, repository and manager, worker, triage or item-bound supervisor role")
 	}
+	// Read the board before taking the pool lock. Seat resolution can
+	// itself consult the pool.
+	waitingFor, err := waitingForManager(r.Sprint)
+	if err != nil {
+		return Session{}, err
+	}
 	var result Session
-	_, err := p.update(ctx, func(s *Status) error {
+	_, err = p.update(ctx, func(s *Status) error {
+		waiting := func(name string) bool {
+			manager := waitingFor[name]
+			return manager != "" && slices.Contains(s.settings.Bindings, manager)
+		}
+		if waiting(r.Binding) {
+			return fmt.Errorf("%s is waiting for its manager to return", r.Binding)
+		}
 		if !r.Today && !s.settings.Yolo && unattendedCaller() {
 			settingsPath := filepath.Join(p.Dir, "settings.json")
 			return fmt.Errorf(`agent pool: refused to start a seat that would wait at an approval prompt: this caller is unattended and approvals are off; rerun the same command with --yolo (for example bashy sprint handoff N --to band:L4 --yolo), or set "yolo": true in %s`, settingsPath)
@@ -264,13 +278,6 @@ func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 		} else if err := p.reconcile(ctx, s); err != nil {
 			return fmt.Errorf("pool health: %w; check bashy fleet pool status", err)
 		}
-		waiting, err := teamrun.WaitingMembers()
-		if err != nil {
-			return err
-		}
-		if waiting[r.Binding] {
-			return fmt.Errorf("%s is waiting for its manager to return", r.Binding)
-		}
 		var warm []dispatch.Agent
 		for _, x := range s.Sessions {
 			if x.Lease == "" && r.Workspace == "" {
@@ -286,7 +293,7 @@ func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 			for _, options := range [][]dispatch.Agent{warm, p.candidates(s)} {
 				var candidates []dispatch.Agent
 				for _, a := range options {
-					if waiting[a.Name] {
+					if waiting(a.Name) {
 						continue
 					}
 					if r.Role == "triage" && (a.Band >= 4 || pass == 0 && slices.Contains(r.AvoidTools, a.Tool)) {
@@ -593,4 +600,38 @@ type projectKey struct{}
 func TodayProject(ctx context.Context) string {
 	root, _ := ctx.Value(projectKey{}).(string)
 	return root
+}
+
+// A stopped manager can hold a worker only for the sprint it still
+// manages. A vacant, transferred or ended seat cannot hold up a lease.
+func waitingForManager(sprint int64) (map[string]string, error) {
+	if sprint <= 0 || role.SprintSeats == nil {
+		return nil, nil
+	}
+	st, err := teamrun.Load()
+	if err != nil || st.Named == nil {
+		return nil, err
+	}
+	seats, err := role.SprintSeats(time.Now())
+	if err != nil {
+		return nil, err
+	}
+	for _, seat := range seats {
+		if seat.Number != sprint || !seat.Open || seat.Ended || seat.Holder == "" {
+			continue
+		}
+		waiting := map[string]string{}
+		for _, a := range st.Named.Agents {
+			if a.Back != "" || a.State == teamrun.Failed || seat.Holder != a.Name && seat.Holder != a.ID {
+				continue
+			}
+			for _, w := range a.Workers {
+				if w.Sprint == 0 || w.Sprint == sprint {
+					waiting[w.Name] = a.Name
+				}
+			}
+		}
+		return waiting, nil
+	}
+	return nil, nil
 }

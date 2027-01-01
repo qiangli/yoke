@@ -23,6 +23,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
+	"github.com/qiangli/yoke/pkg/teamctl"
 )
 
 // teamPoolReal is the console's own way to open the pool, for the test that
@@ -554,4 +555,51 @@ func TestTeamNamedActions(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatal("phone action", w.Code)
 	}
+}
+
+func TestNamedActionReturnsBeforeCompletion(t *testing.T) {
+	h, _, owner, p := setupTeamTestEnv(t)
+	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
+		t.Fatal(err)
+	}
+	old := namedAction
+	defer func() { namedAction = old }()
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	namedAction = func(ctx context.Context, verb, name string) (teamctl.Result, error) {
+		defer close(finished)
+		select {
+		case <-release:
+		case <-time.After(time.Second):
+		}
+		return teamctl.Result{Messages: []string{"fixture complete"}}, nil
+	}
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://127.0.0.1:8080"+path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:44444"
+		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080}))
+		r.Header.Set("Origin", "http://127.0.0.1:8080")
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(owner)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	w := request("POST", "/api/team/action", `{"name":"yara-tm","action":"start"}`)
+	pending := request("GET", "/api/team", "").Body.String()
+	close(release)
+	if w.Code != 202 || !strings.Contains(pending, "Starting") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("missing action")
+	}
+	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if strings.Contains(request("GET", "/api/team", "").Body.String(), "fixture complete") {
+			return
+		}
+	}
+	t.Fatal("result not visible")
 }

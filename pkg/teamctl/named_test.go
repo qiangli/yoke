@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/teamrun"
+	"os"
 	"strings"
 	"testing"
 )
@@ -164,5 +166,93 @@ func TestTeamRoleCommands(t *testing.T) {
 	proveCaller = func() (bus.ProvenCaller, error) { return bus.ProvenCaller{Session: "peer"}, nil }
 	if _, e := runTeam(t, "assign", "steward", "--to", "alpha"); e == nil || len(calls) != 3 {
 		t.Fatal(calls)
+	}
+}
+
+func TestNamedOwnerThroughChat(t *testing.T) {
+	namedFixture(t)
+	join(t, room.Card{ID: "direct", Mode: "interactive"})
+	oldYes, oldOpened, oldHeld := ownerYes, openedByPerson, holdsSeat
+	t.Cleanup(func() { ownerYes, openedByPerson, holdsSeat = oldYes, oldOpened, oldHeld })
+	openedByPerson = func(c room.Card) bool { return c.ID == "direct" }
+	holdsSeat = func(string) (bool, error) { return false, nil }
+	c, _ := room.PeekMember("direct")
+	proveCaller = func() (bus.ProvenCaller, error) { return bus.ProvenCaller{Session: c.ID, Start: c.HolderStart}, nil }
+	var questions []string
+	approved := true
+	ownerYes = func(_ context.Context, _, title string, _ func(ask.Request)) (string, error) {
+		// The owner may answer tomorrow. Do not hold the computer's restoration lock.
+		release, e := teamrun.Restoring()
+		if e != nil {
+			t.Fatal(e)
+		}
+		release()
+		questions = append(questions, title)
+		if !approved {
+			return "", errors.New("declined")
+		}
+		return "yes", nil
+	}
+	actions := 0
+	assignRole = func(context.Context, string, string, string, int64) (string, error) { actions++; return "ok", nil }
+	editMembership = func(context.Context, string, string) error { actions++; return nil }
+	inspectNamed = func() (inventory, error) {
+		return inventory{saved: []teamrun.Agent{{Name: "alpha", ID: "first"}, {Name: "alpha", ID: "second"}}}, nil
+	}
+	launchNamed = func(context.Context, teamrun.Agent) (string, error) { actions++; return "started", nil }
+	for _, order := range []struct{ args, who, what string }{{"member add beta", "beta", "add"}, {"member rm alpha", "alpha", "remove"}, {"assign steward --to alpha", "alpha", "steward"}, {"assign assistant --to alpha", "alpha", "assistant"}, {"assign conductor:123 --to alpha", "alpha", "123"}, {"start alpha", "alpha", "start"}} {
+		before := len(questions)
+		if out, e := runTeam(t, strings.Fields(order.args)...); e != nil {
+			t.Errorf("%s: %s %v", order.args, out, e)
+			continue
+		}
+		if len(questions) != before+1 || !strings.Contains(questions[before], order.who) || !strings.Contains(strings.ToLower(questions[before]), order.what) {
+			t.Fatal(questions)
+		}
+	}
+	approved = false
+	if _, e := runTeam(t, "member", "rm", "alpha"); e == nil || actions != 7 || len(questions) != 7 {
+		t.Fatal(actions, questions, e)
+	}
+}
+
+func TestNamedSelf(t *testing.T) {
+	for _, kind := range []string{"foreman", "interactive"} {
+		for _, verb := range []string{"stop", "restart"} {
+			t.Run(kind+verb, func(t *testing.T) {
+				namedFixture(t)
+				join(t, room.Card{ID: "myself", Mode: kind})
+				c, _ := room.PeekMember("myself")
+				proveCaller = func() (bus.ProvenCaller, error) { return bus.ProvenCaller{Session: c.ID, Start: c.HolderStart}, nil }
+				inspectNamed = func() (inventory, error) {
+					return inventory{live: []teamrun.Agent{{Name: "alpha", Kind: kind, ID: c.ID, Session: sessionOf(c), PID: 1 << 30, Start: "gone"}}}, nil
+				}
+				_, err := runTeam(t, verb, "alpha", "--time=1ms")
+				st, _ := teamrun.Load()
+				if err == nil || !strings.Contains(err.Error(), "another terminal") || !strings.Contains(err.Error(), "bashy team "+verb+" alpha") || st.Named != nil {
+					t.Fatal(err, st.Named)
+				}
+			})
+		}
+	}
+}
+func TestNamedCancel(t *testing.T) {
+	namedFixture(t)
+	_, e := teamrun.Update(func(s *teamrun.State) error {
+		s.Named = &teamrun.State{Scoped: true, Driver: os.Getpid(), State: teamrun.Stopping, Agents: []teamrun.Agent{{ID: "win", Name: "alpha", State: teamrun.Asked}}}
+		return nil
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := runTeam(t, "stop", "beta", "--cancel"); e == nil {
+		t.Fatal("wrong target")
+	}
+	if _, e := runTeam(t, "stop", "alpha", "--cancel"); e != nil {
+		t.Fatal(e)
+	}
+	st, _ := teamrun.Load()
+	if st.Named.State == teamrun.Stopping || st.State != teamrun.Running {
+		t.Fatal(st)
 	}
 }

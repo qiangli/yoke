@@ -16,14 +16,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func ownerOnly() error {
-	caller, err := proveCaller()
-	if err != nil || !caller.Person {
-		return errors.New("only the owner at this computer can change membership or roles")
-	}
-	return nil
-}
-
 var listMembers = team.TeamMemberList
 var editMembership = func(ctx context.Context, verb, name string) error {
 	pool, err := resources.OpenAgentPool(ctx)
@@ -42,9 +34,6 @@ func memberCmd() *cobra.Command {
 	root := &cobra.Command{Use: "member", Short: "Add or remove a member of this team"}
 	for _, verb := range []string{"add", "rm"} {
 		root.AddCommand(&cobra.Command{Use: verb + " NAME", Args: cobra.ExactArgs(1), SilenceUsage: true, RunE: func(cmd *cobra.Command, args []string) error {
-			if err := ownerOnly(); err != nil {
-				return err
-			}
 			name := args[0]
 			members, available, err := listMembers()
 			if err != nil {
@@ -56,6 +45,13 @@ func memberCmd() *cobra.Command {
 				}
 			} else if !slices.ContainsFunc(members, func(m team.Member) bool { return m.Bench && m.Name == name }) {
 				return errors.New("that member is not on this team")
+			}
+			question := "Add " + name + " to the team?"
+			if verb == "rm" {
+				question = "Remove " + name + " from the team?"
+			}
+			if err := new(order).allow(cmd, "member "+verb+" "+name, question); err != nil {
+				return err
 			}
 			if err := editMembership(cmd.Context(), verb, name); err != nil {
 				return err
@@ -83,9 +79,6 @@ func Register(root *cobra.Command) {
 			if !manager && role != "assistant" && role != "steward" {
 				return original(cmd, args)
 			}
-			if err := ownerOnly(); err != nil {
-				return err
-			}
 			name, _ := cmd.Flags().GetString("to")
 			confirm, _ := cmd.Flags().GetString("confirm")
 			var sprint int64
@@ -112,6 +105,13 @@ func Register(root *cobra.Command) {
 			}
 			if name == "" || !found {
 				return errors.New("choose a team member with --to NAME")
+			}
+			question := "Make " + name + " the " + role + "?"
+			if manager {
+				question = fmt.Sprintf("Make %s the manager of Sprint %d?", name, sprint)
+			}
+			if err := new(order).allow(cmd, "assign "+role+" --to "+name, question); err != nil {
+				return err
 			}
 			how, err := assignRole(cmd.Context(), role, name, confirm, sprint)
 			if err != nil {

@@ -497,3 +497,19 @@ func TestNamedCountdown(t *testing.T) {
 		t.Fatal("restored twice")
 	}
 }
+
+func TestWholeStopWins(t *testing.T) {
+	c := newComputer(t)
+	a := Agent{ID: "alpha", Name: "agent", Session: "live", Kind: "interactive", Rank: Manager, State: Ready, Note: "saved work", Conversation: "thread"}
+	_, e := Update(func(s *State) error {
+		s.Named = &State{Scoped: true, Driver: os.Getpid(), State: Stopping, Agents: []Agent{a}}
+		return nil
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	st, e := c.run(t, Options{Now: true}, Agent{ID: a.ID, Name: a.Name, Kind: a.Kind, Rank: a.Rank, Session: a.Session})
+	if e != nil || st.State != Stopped || len(st.Back()) != 1 || st.Back()[0].Note != a.Note || st.Back()[0].Conversation != "thread" || c.gone[a.ID] != "exit" {
+		t.Fatal(st, e)
+	}
+}

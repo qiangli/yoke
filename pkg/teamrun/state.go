@@ -46,6 +46,7 @@ const (
 
 // WorkerRef identifies one independent assignment at the time of a named stop.
 type WorkerRef struct {
+	Sprint  int64  `json:"sprint,omitempty"`
 	Name    string `json:"name"`
 	ID      string `json:"id"`
 	Session string `json:"session"`
@@ -97,6 +98,7 @@ func (a Agent) Done() bool { return a.State == Ended || a.State == Killed || a.S
 type State struct {
 	// Named keeps the single-agent countdown independent of the launch gate.
 	Named       *State    `json:"named,omitempty"`
+	Target      string    `json:"target,omitempty"`
 	Scoped      bool      `json:"scoped,omitempty"`
 	State       string    `json:"state"`
 	By          string    `json:"by,omitempty"`
@@ -239,28 +241,4 @@ func MayStart() error {
 		return ErrPaused
 	}
 	return nil
-}
-
-// WaitingMembers are independent workers whose manager stopped. Finish an
-// existing assignment but do not lease another until the manager returns.
-func WaitingMembers() (map[string]bool, error) {
-	st, err := Load()
-	if err != nil {
-		return nil, err
-	}
-	var waiting map[string]bool
-	if st.Named != nil {
-		for _, a := range st.Named.Agents {
-			if a.Back != "" || a.State == Failed {
-				continue
-			}
-			for _, w := range a.Workers {
-				if waiting == nil {
-					waiting = map[string]bool{}
-				}
-				waiting[w.Name] = true
-			}
-		}
-	}
-	return waiting, nil
 }
