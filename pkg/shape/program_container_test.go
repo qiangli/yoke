@@ -183,3 +183,29 @@ func TestProgramServiceTransitionStopsActualImageBeforeChangingDeclaration(t *te
 		t.Fatal("declaration changed after failed stop", r.calls)
 	}
 }
+
+// The release revision is read with the engine that runs the unit: an image
+// of the system's podman is not in a store bashy's engine keeps for itself.
+func TestReleaseRevisionUsesTheUnitsEngine(t *testing.T) {
+	const rev = "0123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct{ exec, want []string }{
+		{[]string{"podman", "run", "{settings.image}"}, []string{"podman", "image", "inspect", "img:1"}},
+		{[]string{"/usr/bin/podman", "run", "{settings.image}"}, []string{"/usr/bin/podman", "image", "inspect", "img:1"}},
+		{[]string{"bashy", "oci", "run", "{settings.image}"}, []string{"oci", "image", "inspect", "img:1"}},
+		{[]string{"bashy", "podman", "run", "{settings.image}"}, []string{"oci", "image", "inspect", "img:1"}},
+	} {
+		var got []string
+		r := BashyServiceRuntime{Bashy: "controller", run: func(_ context.Context, exe string, args ...string) ([]byte, error) {
+			got = append([]string{exe}, args...)
+			return []byte(`[{"Labels":{"org.opencontainers.image.revision":"` + rev + `"}}]`), nil
+		}}
+		u := fleet.Service{Exec: tc.exec, Settings: map[string]string{"image": "img:1"}}
+		out, err := r.ReleaseRevision(context.Background(), u)
+		if tc.exec[0] == "bashy" && len(got) > 0 {
+			got = got[1:] // the controller's own bashy, whatever its path
+		}
+		if err != nil || out != rev || strings.Join(got, " ") != strings.Join(tc.want, " ") {
+			t.Errorf("%q: ran %q, want %q; revision %q, %v", tc.exec, got, tc.want, out, err)
+		}
+	}
+}

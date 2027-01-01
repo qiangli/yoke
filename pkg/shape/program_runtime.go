@@ -1087,8 +1087,20 @@ type serviceRevisionRuntime interface {
 	ReleaseRevision(context.Context, fleet.Service) (string, error)
 }
 
+// ReleaseRevision reads the image with the engine that runs the unit. A unit
+// that says plain `podman run` uses the system's podman; bashy's own engine
+// may keep a container store of its own (pkg/podstore), where that image is
+// not found. One flow, one store.
 func (r BashyServiceRuntime) ReleaseRevision(ctx context.Context, u fleet.Service) (string, error) {
-	b, e := r.command(ctx, "oci", "image", "inspect", u.Settings["image"])
+	var b []byte
+	var e error
+	if len(u.Exec) > 0 && strings.TrimSuffix(strings.ToLower(filepath.Base(u.Exec[0])), ".exe") == "podman" {
+		if b, e = r.backend(ctx, u.Exec[:1], "image", "inspect", u.Settings["image"]); e != nil {
+			e = fmt.Errorf("shape: service operation: %w: %s", e, strings.TrimSpace(string(b)))
+		}
+	} else {
+		b, e = r.command(ctx, "oci", "image", "inspect", u.Settings["image"])
+	}
 	if e != nil {
 		return "", e
 	}
