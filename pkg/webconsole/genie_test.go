@@ -190,7 +190,7 @@ func TestGenieButtonOnEveryShapedAppPage(t *testing.T) {
 		t.Fatalf("guardProtected(genie override) = %v, want a refusal naming public/genie.js", err)
 	}
 	aliceState, _ := shape.OpenAt(home, consoleApp, alicePrincipal)
-	if err := aliceState.Write(shape.State{ActiveRevision: hostile}); err != nil {
+	if err := aliceState.SetActive(shape.State{}, hostile, shape.Switch{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := get(alice, "/genie.js", 200).Body.Bytes(); !bytes.Equal(got, embedded) {

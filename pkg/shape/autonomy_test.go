@@ -68,7 +68,7 @@ func newAutoFixture(t *testing.T, level string, effects ...string) *autoFixture 
 		if e != nil {
 			return e
 		}
-		return st.Write(state.State{ActiveRevision: req.CandidateRev, LastKnownGood: req.BaseRev})
+		return st.SetActive(state.State{LastKnownGood: req.BaseRev}, req.CandidateRev, state.Switch{Repo: req.CandidateDir, Accepted: req.DatabaseAcceptance})
 	}
 	// The owner sets the level as a person.
 	if level != "" {

@@ -270,7 +270,9 @@ type ActivateOptions struct {
 	Agent         string
 	Trigger       string // incident ID for a verified repair
 	Author        string // version author when distinct from Principal (a scoped member)
-	When          time.Time
+	// Accepted is the person's acceptance of this revision's database change.
+	Accepted *state.DatabaseAcceptance
+	When     time.Time
 }
 
 // oneLineRequest collapses request text to one trailer-safe line.
@@ -371,6 +373,11 @@ func activateUnlocked(home, app, rev, principal string, opts ActivateOptions) (A
 	if opts.ExpectedBase != "" && opts.ExpectedBase != gateBase {
 		return out, fmt.Errorf("%w: expected %s, current %s", ErrStaleBase, shortSHA(opts.ExpectedBase), shortSHA(gateBase))
 	}
+	// Ask the boundary before the gate runs or the line records anything.
+	change := state.Switch{Repo: dir, Base: gateBase, Accepted: opts.Accepted}
+	if err := store.CheckActive(revSHA, change); err != nil {
+		return out, fmt.Errorf("src: activate refused: %w", err)
+	}
 	verdict, err := opts.Gate.Check(revSHA, gateBase, principal)
 	if err != nil {
 		return out, fmt.Errorf("src: activate refused: %w", err)
@@ -431,7 +438,7 @@ func activateUnlocked(home, app, rev, principal string, opts ActivateOptions) (A
 	if previous != "" && previous != revSHA {
 		st.LastKnownGood = previous
 	}
-	st.ActiveRevision = revSHA
+	st.ActiveRevision = revSHA // this copy only; SetActive below writes it
 	if opts.GenieIdea != nil {
 		if err := st.StartGenie(revSHA, *opts.GenieIdea, opts.Request, false); err != nil {
 			return out, err
@@ -444,7 +451,7 @@ func activateUnlocked(home, app, rev, principal string, opts ActivateOptions) (A
 	if schema, err := dataSchemaOf(dir, revSHA); err == nil && schema != 0 {
 		st.DataSchema = schema
 	}
-	if err := store.Write(st); err != nil {
+	if err := store.SetActive(st, revSHA, change); err != nil {
 		return out, err
 	}
 	return out, nil

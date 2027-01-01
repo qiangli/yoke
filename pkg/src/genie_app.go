@@ -29,9 +29,8 @@ func undoGenieApp(home, app, p string, s *state.Store, st state.State, retire bo
 		outcome = "retired"
 	}
 	out := ActivateResult{Removed: true, Previous: st.ActiveRevision, App: app, Principal: p}
-	st.ActiveRevision = ""
 	st.FinishGenie(outcome)
-	if err := s.Write(st); err != nil {
+	if err := s.SetActive(st, "", state.Switch{Repo: a.Source}); err != nil {
 		return out, err
 	}
 	out.RevertNS = time.Since(start).Nanoseconds()

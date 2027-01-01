@@ -87,7 +87,7 @@ func (e *incidentCaptureEnv) pinActive(principal, rev string) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if err := st.Write(shape.State{ActiveRevision: rev, LastKnownGood: rev}); err != nil {
+	if err := st.SetActive(shape.State{LastKnownGood: rev}, rev, shape.Switch{}); err != nil {
 		e.t.Fatal(err)
 	}
 }

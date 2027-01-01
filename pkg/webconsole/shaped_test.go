@@ -248,7 +248,7 @@ func (f *fakeActivator) Activate(ctx context.Context, req ActivateRequest) error
 	if err != nil {
 		return err
 	}
-	return st.Write(shape.State{ActiveRevision: req.CandidateRev, LastKnownGood: req.BaseRev})
+	return st.SetActive(shape.State{LastKnownGood: req.BaseRev}, req.CandidateRev, shape.Switch{Repo: req.CandidateDir, Accepted: req.DatabaseAcceptance})
 }
 
 func send(h http.Handler, method, path, peer string, hdr http.Header, body string) *httptest.ResponseRecorder {

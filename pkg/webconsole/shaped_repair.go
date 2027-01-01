@@ -410,8 +410,8 @@ func (a *shapedApp) repairAttempt(ctx context.Context, principal string, in Inci
 	if len(releases) == 0 {
 		return c, dir, "patch release needs an existing base release", false, ""
 	}
-	if dc, err := svc.Activate(ctx, ActivateRequest{App: a.name, Principal: line, Author: author, SourceDir: a.repo, CandidateDir: work, BaseRev: c.BaseRev, CandidateRev: c.Rev, Request: request, Agent: c.Agent, Evidence: c.Verdict.Evidence, Trigger: in.ID}, nil, repairWayOn); err != nil {
-		return handleDBErr(dc, err)
+	if err = a.opts.Activator.Activate(ctx, ActivateRequest{App: a.name, Principal: line, Author: author, SourceDir: a.repo, CandidateDir: work, BaseRev: c.BaseRev, CandidateRev: c.Rev, Request: request, Agent: c.Agent, Evidence: c.Verdict.Evidence, Trigger: in.ID}); err != nil {
+		return c, dir, err.Error(), false, ""
 	}
 	release, err := src.Release(home, a.name, c.Rev, line, src.ReleaseOptions{Repair: true})
 	if err != nil {

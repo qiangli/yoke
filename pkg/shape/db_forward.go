@@ -12,17 +12,15 @@ import (
 	"strings"
 	"time"
 
+	shapestate "github.com/qiangli/yoke/pkg/shape/state"
 	shapeverify "github.com/qiangli/yoke/pkg/shape/verify"
 )
 
-// ErrDatabaseAcceptanceRequired refuses approval of a candidate that adds a
-// database migration until the person who may approve accepts it for this one
-// change.
-var ErrDatabaseAcceptanceRequired = errors.New("shape: changes the database, cannot be undone; explicit acceptance is required for this change before approval")
-
-// ErrApprovedMigrationEdited refuses verification or approval of a candidate
-// that modifies or deletes an already-approved migration file.
-var ErrApprovedMigrationEdited = errors.New("shape: an already approved migration file may not be edited; add a new migration file instead")
+// The rule and its errors live at the boundary, state.Store.SetActive.
+var (
+	ErrDatabaseAcceptanceRequired = shapestate.ErrDatabaseAcceptanceRequired
+	ErrApprovedMigrationEdited    = shapestate.ErrApprovedMigrationEdited
+)
 
 // ErrNoDatabaseChange refuses database-change acceptance on a candidate that
 // does not add or edit a recognized database migration.
@@ -41,25 +39,17 @@ type DatabaseChange struct {
 
 // DatabaseAcceptance records explicit human acceptance for one specific
 // candidate revision's database migration change.
-type DatabaseAcceptance struct {
-	Rev   string    `json:"rev"`
-	Files []string  `json:"files"`
-	By    string    `json:"by"`
-	At    time.Time `json:"at"`
-}
+type DatabaseAcceptance = shapestate.DatabaseAcceptance
 
 func (c Candidate) hasAcceptedDatabaseChange() bool {
 	return c.DatabaseAcceptance != nil && c.Rev != "" && c.DatabaseAcceptance.Rev == c.Rev
 }
 
 func buildDatabaseChange(diff shapeverify.MigrationDiff) *DatabaseChange {
-	if !diff.Any() && len(diff.Deleted) == 0 {
+	if !diff.Any() {
 		return nil
 	}
 	files := diff.All()
-	for _, f := range diff.Deleted {
-		files = append(files, f)
-	}
 	tool := diff.ToolHint()
 	var msg string
 	if edited := diff.EditedApprovedMessage(); edited != "" {
@@ -116,46 +106,23 @@ func (s Service) inspectDatabaseChange(c *Candidate, dir string) (shapeverify.Mi
 	return diff, nil
 }
 
-// CheckDatabaseActivation is the single forward guard before any path makes
-// another version active. Paths that can ask a person pass accepted; paths
-// that cannot (draft Save, repair activation, autonomy) pass nil and a wayOn
-// hint naming the path that can ask a person.
+// CheckDatabaseActivation asks the boundary's rule early, before a path
+// verifies or records anything, and adds the notice and the way on. Paths that
+// cannot ask a person (draft Save, repair activation, autonomy) pass nil. The
+// refusal that counts is state.Store.SetActive.
 func (s Service) CheckDatabaseActivation(repoDir, baseRev, rev string, accepted *DatabaseAcceptance, wayOn string) (*DatabaseChange, error) {
 	if s.isBashy() || repoDir == "" || baseRev == "" || rev == "" {
 		return nil, nil
 	}
-	diff, err := shapeverify.DiffMigrations(repoDir, baseRev, rev)
-	if err != nil {
-		return nil, err
-	}
+	diff, err := shapestate.CheckDatabaseChange(repoDir, baseRev, rev, accepted)
 	dc := buildDatabaseChange(diff)
-	if msg := diff.EditedApprovedMessage(); msg != "" {
-		return dc, fmt.Errorf("%w: %s", ErrApprovedMigrationEdited, msg)
-	}
-	if diff.Any() && (accepted == nil || rev == "" || accepted.Rev != rev) {
+	if errors.Is(err, ErrDatabaseAcceptanceRequired) {
+		err = fmt.Errorf("%w: %s", ErrDatabaseAcceptanceRequired, dc.Message)
 		if wayOn != "" {
-			return dc, fmt.Errorf("%w: %s; %s", ErrDatabaseAcceptanceRequired, dc.Message, wayOn)
+			err = fmt.Errorf("%w; %s", err, wayOn)
 		}
-		return dc, fmt.Errorf("%w: %s", ErrDatabaseAcceptanceRequired, dc.Message)
 	}
-	return dc, nil
-}
-
-// Activate enforces the forward-only database migration guard before calling
-// the configured Activator.
-func (s Service) Activate(ctx context.Context, req ActivateRequest, accepted *DatabaseAcceptance, wayOn string) (*DatabaseChange, error) {
-	repoDir := req.CandidateDir
-	if _, err := os.Stat(filepath.Join(repoDir, ".git")); err != nil {
-		repoDir = req.SourceDir
-	}
-	dc, err := s.CheckDatabaseActivation(repoDir, req.BaseRev, req.CandidateRev, accepted, wayOn)
-	if err != nil {
-		return dc, err
-	}
-	if s.Options.Activator == nil {
-		return dc, errors.New("shape: no activator configured")
-	}
-	return dc, s.Options.Activator.Activate(ctx, req)
+	return dc, err
 }
 
 func (s Service) authorizeDatabaseAcceptance(caller Caller, c Candidate) error {

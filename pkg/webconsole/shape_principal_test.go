@@ -108,7 +108,7 @@ func TestShapedAppPrincipalsStayIsolated(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Write(state.State{ActiveRevision: rev, LastKnownGood: "base"}); err != nil {
+		if err := s.SetActive(state.State{LastKnownGood: "base"}, rev, state.Switch{}); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.WriteData("note.txt", []byte(principal)); err != nil {

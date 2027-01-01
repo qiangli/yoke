@@ -586,7 +586,7 @@ func (s Service) activateProgram(ctx context.Context, c Candidate) error {
 	if e = s.writeTransition(t); e != nil {
 		return e
 	}
-	req := ActivateRequest{App: s.App.Name, Principal: HostPrincipal, SourceDir: s.App.SourceDir, CandidateDir: filepath.Join(c.Workspace), BaseRev: c.BaseRev, CandidateRev: c.Rev, Request: c.Request, Agent: c.Agent, Evidence: artifact.Evidence}
+	req := ActivateRequest{App: s.App.Name, Principal: HostPrincipal, SourceDir: s.App.SourceDir, CandidateDir: filepath.Join(c.Workspace), BaseRev: c.BaseRev, CandidateRev: c.Rev, Request: c.Request, Agent: c.Agent, Evidence: artifact.Evidence, DatabaseAcceptance: c.DatabaseAcceptance}
 	activator := &ProductionActivator{Home: home, gate: s.programGate(ctx, artifact), beforeActivate: func() error {
 		if e := s.applyProgramTarget(ctx, t); e != nil {
 			return e

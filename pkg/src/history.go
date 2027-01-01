@@ -676,8 +676,8 @@ func restoreUnlocked(home, app, rev, principal string, opts RestoreOptions) (Act
 		}
 		st.FinishGenie(lesson)
 	}
-	st.ActiveRevision = targetSHA
-	if err := store.Write(st); err != nil {
+	// Going back never carries an acceptance: database changes go forward only.
+	if err := store.SetActive(st, targetSHA, state.Switch{Repo: dir, Base: base}); err != nil {
 		return out, err
 	}
 	event, revision := "restore", targetSHA

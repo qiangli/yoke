@@ -268,7 +268,7 @@ func TestRepairBriefIncludesLedgerAndWorkCloneFile(t *testing.T) {
 	app.opts.Activator = &fakeActivator{home: app.opts.Home}
 	seedLedgerEntry(t, app.opts.Home, "notes", base, ownerPrincipal, memberPrincipal)
 	if st, err := shape.OpenAt(app.opts.Home, "notes", memberPrincipal); err == nil {
-		_ = st.Write(shape.State{ActiveRevision: base})
+		_ = st.SetActive(shape.State{}, base, shape.Switch{})
 	}
 	c, _, reason, _, _ := app.repairAttempt(context.Background(), memberPrincipal, in, "first try failed")
 	if reason != "" && !strings.Contains(reason, "patch release") {

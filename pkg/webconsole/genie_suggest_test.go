@@ -256,7 +256,7 @@ func TestGenieSuggestNextSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	baseRev := head.Hash().String()
-	if err := st.Write(shape.State{ActiveRevision: baseRev, LastKnownGood: baseRev}); err != nil {
+	if err := st.SetActive(shape.State{LastKnownGood: baseRev}, baseRev, shape.Switch{}); err != nil {
 		t.Fatal(err)
 	}
 	expect("cached copy", suggest("/api/shape/notes/suggest?page=/"), "Change the delete button to each note", "Undo add a delete button to each note")
@@ -273,7 +273,7 @@ func TestGenieSuggestNextSteps(t *testing.T) {
 
 	// shaped.json genie.examples: the app's own, before every other source.
 	rev := commitFile(t, source, "shaped.json", `{"genie": {"examples": ["make the ship faster", "add a high-score table"]}}`)
-	if err := st.Write(shape.State{ActiveRevision: rev, LastKnownGood: rev}); err != nil {
+	if err := st.SetActive(shape.State{LastKnownGood: rev}, rev, shape.Switch{}); err != nil {
 		t.Fatal(err)
 	}
 	expect("declared examples", suggest("/api/shape/notes/suggest?page=/"), "make the ship faster", "add a high-score table")

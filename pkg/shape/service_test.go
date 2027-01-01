@@ -215,7 +215,7 @@ func TestServiceInterruptedActivationFinalizesWithoutReactivation(t *testing.T) 
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = store.Write(state.State{ActiveRevision: c.Rev, LastKnownGood: c.BaseRev}); e != nil {
+	if e = store.SetActive(state.State{LastKnownGood: c.BaseRev}, c.Rev, state.Switch{}); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = s.Reject(ctx, caller, c.ID); !errors.Is(e, ErrConflict) {
@@ -306,7 +306,7 @@ func TestServiceActivationSwitchThenErrorIsReconciled(t *testing.T) {
 		if e != nil {
 			return e
 		}
-		if e = st.Write(state.State{ActiveRevision: req.CandidateRev, LastKnownGood: req.BaseRev}); e != nil {
+		if e = st.SetActive(state.State{LastKnownGood: req.BaseRev}, req.CandidateRev, state.Switch{Repo: req.CandidateDir, Accepted: req.DatabaseAcceptance}); e != nil {
 			return e
 		}
 		return errors.New("simulated failure after switch")

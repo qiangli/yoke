@@ -1173,12 +1173,8 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 		if c.Source.Kind == "genie" {
 			idea = &c.Source.Ref
 		}
-		req := ActivateRequest{GenieIdea: idea, App: c.App, Principal: actPrincipal, Author: author, SourceDir: s.App.SourceDir, CandidateDir: filepath.Join(d, "work"), BaseRev: c.BaseRev, CandidateRev: c.Rev, Request: message, Agent: c.Agent, Evidence: c.Verdict.Evidence}
-		if s.ProfilePage() != nil {
-			e = activator.Activate(ctx, req)
-		} else {
-			_, e = s.Activate(ctx, req, c.DatabaseAcceptance, wayOn)
-		}
+		req := ActivateRequest{GenieIdea: idea, App: c.App, Principal: actPrincipal, Author: author, SourceDir: s.App.SourceDir, CandidateDir: filepath.Join(d, "work"), BaseRev: c.BaseRev, CandidateRev: c.Rev, Request: message, Agent: c.Agent, Evidence: c.Verdict.Evidence, DatabaseAcceptance: c.DatabaseAcceptance}
+		e = activator.Activate(ctx, req)
 	} else {
 		e = s.activateProgram(ctx, c)
 	}

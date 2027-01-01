@@ -160,8 +160,20 @@ func (s *Store) Read() (State, error) {
 	return st, nil
 }
 
-// Write atomically replaces state.json in its own directory.
+// Write atomically replaces state.json in its own directory. It never moves
+// the version in use; SetActive does.
 func (s *Store) Write(st State) error {
+	cur, err := s.Read()
+	if err != nil {
+		return err
+	}
+	if st.ActiveRevision != cur.ActiveRevision {
+		return ErrActiveMoved
+	}
+	return s.write(st)
+}
+
+func (s *Store) write(st State) error {
 	if st.Schema == "" {
 		st.Schema = StateSchemaV1
 	}

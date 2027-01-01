@@ -12,7 +12,7 @@ func TestGenieAccessAndLearn(t *testing.T) {
 			t.Fatal(err)
 		}
 		s, _ := OpenAt(home, "notes", "p")
-		if err := s.Write(State{ActiveRevision: "a"}); err != nil {
+		if err := s.SetActive(State{}, "a", Switch{}); err != nil {
 			t.Fatal(err)
 		}
 		if err := StartGenie(home, "notes", "p", "a", "idea", "one line", false); err != nil {

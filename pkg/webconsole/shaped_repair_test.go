@@ -69,7 +69,7 @@ func repairFixture(t *testing.T, mode string) (*shapedApp, *incidentStore, *repa
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := st.Write(shape.State{ActiveRevision: base.String()}); err != nil {
+		if err := st.SetActive(shape.State{}, base.String(), shape.Switch{}); err != nil {
 			t.Fatal(err)
 		}
 	}

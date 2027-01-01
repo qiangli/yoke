@@ -169,6 +169,9 @@ type ActivateRequest struct {
 	Agent        string
 	Evidence     string
 	Trigger      string
+	// DatabaseAcceptance is the person's acceptance of CandidateRev's
+	// database change; the boundary refuses such a change without it.
+	DatabaseAcceptance *DatabaseAcceptance
 }
 
 // ProductionActivator imports the verified candidate into the canonical src
@@ -241,6 +244,6 @@ func (a *ProductionActivator) Activate(ctx context.Context, req ActivateRequest)
 	if gate == nil {
 		gate = shapegate.New(home, req.Evidence)
 	}
-	_, err = src.Activate(home, req.App, req.CandidateRev, req.Principal, src.ActivateOptions{GenieIdea: req.GenieIdea, PreSwitchHook: a.beforeActivate, ExpectedBase: req.BaseRev, Gate: gate, Request: req.Request, Trigger: req.Trigger, Agent: req.Agent, Author: req.Author})
+	_, err = src.Activate(home, req.App, req.CandidateRev, req.Principal, src.ActivateOptions{GenieIdea: req.GenieIdea, PreSwitchHook: a.beforeActivate, ExpectedBase: req.BaseRev, Gate: gate, Request: req.Request, Trigger: req.Trigger, Agent: req.Agent, Author: req.Author, Accepted: req.DatabaseAcceptance})
 	return err
 }

@@ -563,10 +563,10 @@ func (s *server) saveDraftSession(ctx context.Context, a *shapedApp, principal s
 		return nil, viewDraft(d), errors.New("no activator is configured on this console")
 	}
 	request := draftRequestText(d)
-	_, err = svc.Activate(ctx, ActivateRequest{
+	err = a.opts.Activator.Activate(ctx, ActivateRequest{
 		App: a.name, Principal: principal, SourceDir: a.repo, CandidateDir: work,
 		BaseRev: d.BaseRev, CandidateRev: tip, Request: request, Agent: agent, Evidence: v.Evidence,
-	}, nil, draftWayOn)
+	})
 	if err != nil {
 		svc.LogDecision(candidate, "activation", "failed", err.Error())
 		return refuse(Verdict{Pass: false, Evidence: v.Evidence, Detail: "activation refused: " + err.Error()})

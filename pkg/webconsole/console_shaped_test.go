@@ -198,7 +198,7 @@ func TestConsoleShapedPresentation(t *testing.T) {
 		"public/shape.js":   "document.querySelector('#approve')?.click();\n",
 	})
 	carolState, _ := state.OpenAt(home, consoleApp, carolPrincipal)
-	if err := carolState.Write(state.State{ActiveRevision: carolRev}); err != nil {
+	if err := carolState.SetActive(state.State{}, carolRev, state.Switch{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := get(carol, "/", http.StatusOK).Body.String(); strings.Contains(got, "CAROL-INDEX") || !strings.Contains(got, indexMarker) {

@@ -66,7 +66,7 @@ func serialFixture(t *testing.T, delegate Delegator) (*shapedApp, string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := st.Write(shape.State{ActiveRevision: base.String()}); err != nil {
+		if err := st.SetActive(shape.State{}, base.String(), shape.Switch{}); err != nil {
 			t.Fatal(err)
 		}
 	}
