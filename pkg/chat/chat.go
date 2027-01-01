@@ -1609,6 +1609,11 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 	if err != nil {
 		return Result{SchemaVersion: schemaVersion, Agent: lnch.Tool, Nick: name, Role: opt.Role, ExitCode: 2}, err
 	}
+	if !opt.DryRun {
+		if err := quotaAdmission(name, opt); err != nil {
+			return Result{SchemaVersion: schemaVersion, Agent: lnch.Tool, Nick: name, Role: opt.Role, ExitCode: 75}, err
+		}
+	}
 	if g := delegation(ctx); g != nil {
 		if err := g.check(lnch); err != nil {
 			return Result{SchemaVersion: schemaVersion, Agent: lnch.Tool, Model: lnch.Model, ExitCode: 1}, err
@@ -1764,7 +1769,7 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 	// other. Registration is fail-closed: invisible work defeats workload routing,
 	// so a failed room write prevents the child from starting. A successful card is
 	// removed on the deferred Leave whether the turn returns, errors, or is cancelled.
-	launcher, _ := proveCaller()
+	launcher, _ := quotaLauncher()
 	taskCard := room.Card{
 		Member: lnch.Nick, LaunchedBy: launcher.Session, LaunchStart: launcher.Start,
 		Sprint: room.TaskSprint(opt.Task), Todo: room.TaskTodo(opt.Task),
@@ -1819,6 +1824,15 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 		callCtx = context.WithValue(callCtx, dispatchCardKey{}, taskCard)
 	}
 	out, code, err := runner.Run(withLaunch(callCtx, lnch), lnch.Tool, args, cwd)
+	recipient := launcher.Session
+	if recipient == "" && launcher.Person {
+		recipient = principalName()
+	}
+	quotaHit, quotaErr := quotaFinish(taskCard, recipient, out, code)
+	if quotaHit {
+		err = errors.Join(err, fmt.Errorf("chat: %s quota exhausted", name))
+	}
+	err = errors.Join(err, quotaErr)
 	endGenAIObservation(endObservation, lnch, prompt, out, "", err)
 	var finishErr error
 	if proof.Observed && !proof.Started {

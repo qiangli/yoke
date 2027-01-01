@@ -1,12 +1,12 @@
 package weave
 
 import (
-	"encoding/json"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/throttle"
 )
 
 // Per-tool cooldown store. When a fleet agent CLI hits a usage/rate limit,
@@ -24,50 +24,14 @@ import (
 
 const weaveCooldownFile = "tool_cooldowns.json"
 
-// toolCooldowns is the on-disk shape: tool name → RFC3339 available-at,
-// plus (optionally) tool name → cause (quota-exhausted | cooling-down).
-// Causes is additive: files written before it existed parse fine, and a
-// record with no cause reads as plain cooling-down.
-type toolCooldowns struct {
-	Tools  map[string]string `json:"tools"`
-	Causes map[string]string `json:"causes,omitempty"`
-}
+type toolCooldowns = throttle.Cooldowns
 
-func weaveCooldownPath(queueDir string) string {
-	return filepath.Join(queueDir, weaveCooldownFile)
-}
-
-// loadToolCooldowns reads the cooldown file, tolerating a missing or
-// garbled file (returns an empty map, never an error for those cases).
+func weaveCooldownPath(queueDir string) string { return filepath.Join(queueDir, weaveCooldownFile) }
 func loadToolCooldowns(queueDir string) toolCooldowns {
-	tc := toolCooldowns{Tools: map[string]string{}}
-	b, err := os.ReadFile(weaveCooldownPath(queueDir))
-	if err != nil {
-		return tc
-	}
-	var parsed toolCooldowns
-	if err := json.Unmarshal(b, &parsed); err != nil || parsed.Tools == nil {
-		return tc
-	}
-	tc.Tools = parsed.Tools
-	tc.Causes = parsed.Causes
-	return tc
+	return throttle.Load(queueDir, weaveCooldownFile)
 }
-
 func saveToolCooldowns(queueDir string, tc toolCooldowns) error {
-	if err := os.MkdirAll(queueDir, 0o755); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(tc, "", "  ")
-	if err != nil {
-		return err
-	}
-	path := weaveCooldownPath(queueDir)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return throttle.Save(queueDir, weaveCooldownFile, tc)
 }
 
 // recordToolCooldown marks tool unavailable until `until`. A later reset
@@ -87,15 +51,7 @@ func recordToolCooldownCause(queueDir, tool string, until time.Time, cause strin
 		return nil
 	}
 	return withWeaveCooldownLock(queueDir, func(tc *toolCooldowns) error {
-		tc.Tools[tool] = until.UTC().Format(time.RFC3339)
-		if tc.Causes == nil {
-			tc.Causes = map[string]string{}
-		}
-		if cause == "" {
-			delete(tc.Causes, tool)
-		} else {
-			tc.Causes[tool] = cause
-		}
+		throttle.Extend(tc, tool, until, cause)
 		return nil
 	})
 }

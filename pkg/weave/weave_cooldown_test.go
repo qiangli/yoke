@@ -23,6 +23,12 @@ func TestParseThrottleReset(t *testing.T) {
 		wantStr string // RFC3339 in loc; empty when wantOK is false
 	}{
 		{
+			name:    "subscription quota recorded answer",
+			msg:     "429 Subscription quota exhausted. Your usage window resets at 2027-01-04T00:00:00Z",
+			wantOK:  true,
+			wantStr: time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC).In(loc).Format(time.RFC3339),
+		},
+		{
 			name:    "codex exact message (AM, later today)",
 			msg:     "ERROR: You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 11:41 AM.",
 			wantOK:  true,
