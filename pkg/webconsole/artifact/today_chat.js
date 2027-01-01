@@ -1049,6 +1049,7 @@
     for (const m of members || []) {
       const name = String(m?.name || '').trim();
       if (!name) continue;
+      if (String(m?.tool || '').trim().toLowerCase() === 'opencode') continue;
       const low = name.toLowerCase();
       if (seenNames.has(low)) continue;
       seenNames.add(low);
@@ -1235,13 +1236,16 @@
   }
 
   function enterCompose(fromExistingRoom = false) {
-    if (!canUseLocalRooms() || teamMembers().length < 2) return;
+    const eligibleMembers = teamMembers();
+    if (!canUseLocalRooms() || eligibleMembers.length < 2) return;
     saveCurrentDraft();
     closeRoomSocket();
     closeMenus();
     const prevWasFresh = isFreshCompose();
     const cur = current();
-    const curCanon = !fromExistingRoom && cur ? (cur.memberName || teamMembers().find(m => m.name === cur.name || m.nick === cur.nick)?.name || '') : '';
+    const rawCurCanon = !fromExistingRoom && cur ? (cur.memberName || eligibleMembers.find(m => m.name === cur.name || m.nick === cur.nick)?.name || '') : '';
+    const curCanon = rawCurCanon && String(cur?.tool || '').trim().toLowerCase() !== 'opencode' &&
+      eligibleMembers.some(m => m.name.toLowerCase() === rawCurCanon.toLowerCase()) ? rawCurCanon : '';
     priorRoom = fromExistingRoom && activeRoom?.id ? {...activeRoom} : null;
     roomRecipientsOpen = false;
     roomMode = 'compose';

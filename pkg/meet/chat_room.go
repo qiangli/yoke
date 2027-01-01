@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/team"
 )
 
@@ -123,36 +124,55 @@ func chatTeamMembers() ([]team.Member, error) {
 }
 
 // resolveTeamMember matches a typed member name (canonical name or nickname)
-// against this computer's actual team roster and returns its canonical name.
-func resolveTeamMember(raw string, roster []team.Member) (string, bool) {
+// against this computer's actual team roster and returns the matched member.
+func resolveTeamMember(raw string, roster []team.Member) (team.Member, bool) {
 	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
 	if trimmed == "" {
-		return "", false
+		return team.Member{}, false
 	}
 	canon := canonAgent(trimmed)
 	for _, m := range roster {
 		if strings.EqualFold(m.Name, canon) || strings.EqualFold(m.Name, trimmed) {
-			return m.Name, true
+			return m, true
 		}
 		if m.Nick != "" && strings.EqualFold(m.Nick, trimmed) {
-			return m.Name, true
+			return m, true
 		}
 	}
-	return "", false
+	return team.Member{}, false
+}
+
+// isOpencodeChatMember reports whether m uses the opencode tool, checking
+// team.Member.Tool and canonical catalog metadata for registered agents rather
+// than name substrings (TEMP-LIMIT A-257).
+func isOpencodeChatMember(m team.Member) bool {
+	tool := strings.TrimSpace(m.Tool)
+	if tool == "" {
+		if a, ok := registeredAgentFn(m.Name); ok {
+			tool = strings.TrimSpace(a.Tool)
+		}
+	}
+	if tool == "" {
+		return false
+	}
+	if t, ok := fleet.New().Tool(tool); ok && strings.TrimSpace(t.Name) != "" {
+		tool = strings.TrimSpace(t.Name)
+	}
+	return strings.EqualFold(tool, "opencode")
 }
 
 // parseChatRoster canonicalizes and validates a chat room's mail lines: every
 // name must belong to this team's actual roster, at least one To is required,
-// duplicates collapse to one addressee, To and Cc are disjoint, and one To
-// with no Cc is refused as the direct chat it is — the 1:1 conversation keeps
-// its own path (A-235, A-242).
+// duplicates collapse to one addressee, To and Cc are disjoint, one To with no
+// Cc is refused as the direct chat it is (A-235, A-242), and members using
+// opencode are excluded from group To and Cc (TEMP-LIMIT A-257).
 func parseChatRoster(to, cc []string) ([]string, []string, error) {
 	roster, err := chatTeamMembers()
 	if err != nil {
 		return nil, nil, err
 	}
-	resolveLine := func(names []string) ([]string, error) {
-		var out []string
+	resolveLine := func(names []string) ([]team.Member, error) {
+		var out []team.Member
 		seen := map[string]bool{}
 		for _, raw := range names {
 			trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
@@ -163,10 +183,10 @@ func parseChatRoster(to, cc []string) ([]string, []string, error) {
 			if !ok {
 				return nil, fmt.Errorf("meet: %q is not a member of this team — choose members from your team list (`bashy team show`)", trimmed)
 			}
-			if err := routableSeat(member); err != nil {
+			if err := routableSeat(member.Name); err != nil {
 				return nil, err
 			}
-			key := seatIdentityKey(member)
+			key := seatIdentityKey(member.Name)
 			if seen[key] {
 				continue // a repeated name is one addressee, not two
 			}
@@ -178,31 +198,44 @@ func parseChatRoster(to, cc []string) ([]string, []string, error) {
 	// Team validation first, before single-To redirect, so any unknown name or
 	// registered agent outside this team is rejected as a nonmember rather than
 	// redirected to a 1:1 direct chat.
-	to, err = resolveLine(to)
+	toMembers, err := resolveLine(to)
 	if err != nil {
 		return nil, nil, err
 	}
-	cc, err = resolveLine(cc)
+	ccMembers, err := resolveLine(cc)
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(to) == 0 {
-		if len(cc) > 0 {
+	if len(toMembers) == 0 {
+		if len(ccMembers) > 0 {
 			return nil, nil, fmt.Errorf("meet: a chat room needs at least one To name; Cc only names readers")
 		}
 		return nil, nil, fmt.Errorf("meet: a chat room needs at least one To name")
 	}
-	for _, name := range cc {
-		for _, addressee := range to {
-			if seatIdentityKey(name) == seatIdentityKey(addressee) {
-				return nil, nil, fmt.Errorf("meet: %s is in both To and Cc — a Cc name only reads; put it in one line", name)
+	for _, ccMember := range ccMembers {
+		for _, toMember := range toMembers {
+			if seatIdentityKey(ccMember.Name) == seatIdentityKey(toMember.Name) {
+				return nil, nil, fmt.Errorf("meet: %s is in both To and Cc — a Cc name only reads; put it in one line", ccMember.Name)
 			}
 		}
 	}
-	if len(to) == 1 && len(cc) == 0 {
-		return nil, nil, fmt.Errorf("meet: one To with no Cc is a direct chat, not a room — keep the 1:1 with %s (bashy meet dm %s)", to[0], to[0])
+	if len(toMembers) == 1 && len(ccMembers) == 0 {
+		return nil, nil, fmt.Errorf("meet: one To with no Cc is a direct chat, not a room — keep the 1:1 with %s (bashy meet dm %s)", toMembers[0].Name, toMembers[0].Name)
 	}
-	return to, cc, nil
+	for _, m := range append(append([]team.Member(nil), toMembers...), ccMembers...) {
+		if isOpencodeChatMember(m) {
+			return nil, nil, fmt.Errorf("meet: %s uses opencode, which is currently unavailable for group To and Cc — keep the 1:1 direct chat with %s (bashy meet dm %s)", m.Name, m.Name, m.Name)
+		}
+	}
+	toNames := make([]string, len(toMembers))
+	for i, m := range toMembers {
+		toNames[i] = m.Name
+	}
+	ccNames := make([]string, len(ccMembers))
+	for i, m := range ccMembers {
+		ccNames[i] = m.Name
+	}
+	return toNames, ccNames, nil
 }
 
 // chatTurnTargets resolves the seats that answer one person's message in a

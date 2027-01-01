@@ -53,6 +53,7 @@ type teamMemberView struct {
 	AgentKey     string                        `json:"agent_key"`
 	Name         string                        `json:"name"`
 	Nick         string                        `json:"nick"`
+	Tool         string                        `json:"tool,omitempty"`
 	App          string                        `json:"app"`
 	Band         int                           `json:"band,omitempty"`
 	Badge        *team.Badge                   `json:"badge,omitempty"`
@@ -176,6 +177,7 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			AgentKey:   team.ConversationKey(m.Name),
 			Name:       m.Name,
 			Nick:       nick,
+			Tool:       m.Tool,
 			App:        team.FriendlyToolName(m.Tool),
 			Band:       m.Level,
 			Badge:      team.MemberBadge(m, lines),

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/fleet/fleettest"
 	"github.com/spf13/cobra"
 )
@@ -864,4 +865,96 @@ func (r stoppedSeatRunner) Run(_ context.Context, agent string, _ []string, _ st
 		return "", 127, errors.New("meet_test: stopped mid-turn")
 	}
 	return "still answering", 0, nil
+}
+
+// TEMP-LIMIT A-257: team members using opencode remain available for 1:1
+// direct chat (and keep the single-To direct-only redirect) while being excluded
+// from new group To and Cc in both HTTP and CLI creation paths, matched by
+// member tool metadata rather than name substrings.
+func TestLocalChatExcludesOpencode(t *testing.T) {
+	chatRoomEnv(t)
+	seatEverything(t)
+	t.Setenv(meetDepthEnv, "")
+	t.Chdir(t.TempDir())
+	withFakeAgent(t, "synthetic answer")
+
+	const (
+		opencodeOpaque    = "quiet-fox"
+		opencodeLookalike = "opencode-lookalike"
+	)
+	cat := fleet.New()
+	if err := cat.SaveAgent(fleet.Agent{Name: opencodeOpaque, Nick: "Fox", Tool: "opencode", Model: "kimi-k2.6"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.SaveAgent(fleet.Agent{Name: opencodeLookalike, Nick: "OpenCode Lookalike", Tool: "claude", Model: "sonnet5"}); err != nil {
+		t.Fatal(err)
+	}
+	bindings := `{"bindings":["` + fixtureToA + `","` + fixtureToB + `","` + fixtureCc + `","` + fixtureOutsider + `","` + opencodeOpaque + `","` + opencodeLookalike + `"]}`
+	if err := os.WriteFile(filepath.Join(os.Getenv("BASHY_HOME"), "fleet", "pool", "settings.json"), []byte(bindings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := serveTest(t)
+
+	// Team members using opencode are refused in both To and Cc (by canonical name
+	// or nickname), even when their name carries no "opencode" substring.
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"ring-opencode-in-to", map[string]any{"chat_to": []string{fixtureToA, fixtureOutsider}}},
+		{"opaque-opencode-in-to", map[string]any{"chat_to": []string{fixtureToA, opencodeOpaque}}},
+		{"nick-opencode-in-to", map[string]any{"chat_to": []string{"Fox", fixtureToA}}},
+		{"ring-opencode-in-cc", map[string]any{"chat_to": []string{fixtureToA}, "chat_cc": []string{fixtureOutsider}}},
+		{"opaque-opencode-in-cc", map[string]any{"chat_to": []string{fixtureToA}, "chat_cc": []string{opencodeOpaque}}},
+		{"nick-opencode-in-cc", map[string]any{"chat_to": []string{fixtureToA}, "chat_cc": []string{"Fox"}}},
+	} {
+		msg := refuseChatRoomForTest(t, srv, tc.body)
+		if !strings.Contains(msg, "opencode") {
+			t.Errorf("%s: refusal = %q, want opencode exclusion reason", tc.name, msg)
+		}
+	}
+
+	// Single-To with no Cc keeps the direct-only redirect even for an opencode team member.
+	for _, single := range []string{fixtureOutsider, opencodeOpaque, "Fox"} {
+		msg := refuseChatRoomForTest(t, srv, map[string]any{"chat_to": []string{single}})
+		if !strings.Contains(msg, "direct chat") {
+			t.Errorf("single-To %q refusal = %q, want direct-chat redirect", single, msg)
+		}
+	}
+
+	// CLI creation enforces the same rule in parseChatRoster.
+	runOpen := func(args ...string) error {
+		t.Helper()
+		cmd := newOpenCmd()
+		var out, errOut bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		cmd.SetArgs(args)
+		return cmd.Execute()
+	}
+	if err := runOpen("--chat-to", fixtureToA, "--chat-to", opencodeOpaque, "--json"); err == nil || !strings.Contains(err.Error(), "opencode") {
+		t.Fatalf("CLI opencode in To = %v, want opencode exclusion", err)
+	}
+	if err := runOpen("--chat-to", fixtureToA, "--chat-cc", opencodeOpaque, "--json"); err == nil || !strings.Contains(err.Error(), "opencode") {
+		t.Fatalf("CLI opencode in Cc = %v, want opencode exclusion", err)
+	}
+	if err := runOpen("--chat-to", opencodeOpaque, "--json"); err == nil || !strings.Contains(err.Error(), "direct chat") {
+		t.Fatalf("CLI single opencode To = %v, want direct-chat redirect", err)
+	}
+
+	// A team member whose name/nick contains "opencode" but uses claude is NOT filtered.
+	st := createChatRoomForTest(t, srv, "No substring false positive", []string{fixtureToA, opencodeLookalike}, []string{fixtureCc})
+	if got := strings.Join(st.ChatTo, ","); got != fixtureToA+","+opencodeLookalike {
+		t.Fatalf("chat_to = %q, want %s,%s", got, fixtureToA, opencodeLookalike)
+	}
+
+	// 1:1 direct chat for the opencode team member remains available.
+	dm, err := dmRoomFor(opencodeOpaque, fixtureHuman)
+	if err != nil {
+		t.Fatalf("1:1 direct chat for opencode member failed: %v", err)
+	}
+	if dm == nil || dm.ID == "" {
+		t.Fatalf("expected valid 1:1 dm room for %s", opencodeOpaque)
+	}
 }
