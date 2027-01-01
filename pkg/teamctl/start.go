@@ -11,10 +11,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/foreman"
 	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/teamrun"
 )
 
@@ -156,7 +159,31 @@ func welcome(a teamrun.Agent) string {
 }
 
 func resumeBrief(a teamrun.Agent, text string) string {
-	if a.Rank == teamrun.Assistant || a.Rank == teamrun.Steward || a.Kind == "steward" {
+	// Rank records shutdown order. A different member may hold that role now.
+	var holder string
+	switch {
+	case a.Rank == teamrun.Assistant:
+		holder, _ = team.CurrentAssistant()
+	case a.Rank == teamrun.Steward || a.Kind == "steward":
+		holder = team.RunningSteward()
+	default:
+		return text
+	}
+	if holder == "" {
+		return text
+	}
+	name, instance := a.Name, a.MailInstance
+	if a.ID != "" && a.PID > 0 && a.Start != "" {
+		if c, ok := room.PeekMember(a.ID); ok && c.PID == a.PID && c.HolderStart == a.Start {
+			name = cmp.Or(c.Member, name)
+			instance = cmp.Or(c.Instance, instance)
+		}
+	}
+	current := fleet.SameMember(name, holder)
+	if id, ok := bus.ExplicitInstanceID(holder); ok {
+		current = instance == id
+	}
+	if current {
 		return "Verify your current role before acting. If still assistant or steward, follow these rules.\n" + role.DeliveryBrief + text
 	}
 	return text

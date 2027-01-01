@@ -70,7 +70,7 @@ func TestNewAssistantReadsTheNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	prompt := nextAssistantPrompt(t, dm)
-	for _, rule := range []string{"Check owner messages first", "fresh independent agent", "due checkpoint", "replace or escalate", "explicit personal direction", "completion, cancellation or transfer", "A handover note grants no permission", "independent cross-vendor review"} {
+	for _, rule := range []string{"Check owner messages first", "Never carry permission between owners or profiles", "A delegate receives only the assigned task", "fresh independent agent", "due checkpoint", "replace or escalate", "explicit personal direction", "completion, cancellation or transfer", "A handover note grants no permission", "independent cross-vendor review"} {
 		if !strings.Contains(prompt, rule) {
 			t.Errorf("missing %s", rule)
 		}

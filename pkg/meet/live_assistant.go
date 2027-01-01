@@ -50,7 +50,9 @@ func assistantTarget(out []TodaySeat, cards []room.Card, holder string) {
 			eligible = append(eligible, c)
 			continue
 		}
-		if c.ID == holder || fleet.SameMember(c.Member, holder) || members[c.ID] || c.Member == "" && fleet.SameMember(c.Nick, holder) {
+		// A session ID or display name can coincide with a different member.
+		// Fall back to these labels only on cards without member identity.
+		if fleet.SameMember(c.Member, holder) || members[c.ID] || c.Member == "" && (c.ID == holder || fleet.SameMember(c.Nick, holder)) {
 			eligible = append(eligible, c)
 		}
 	}
