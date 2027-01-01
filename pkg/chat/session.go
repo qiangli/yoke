@@ -186,6 +186,10 @@ type SessionOptions struct {
 	// accepted explicitly or not at all.
 	AllowUnsafe bool
 
+	// SkipUserPrefs prevents session-start personal preference injection when
+	// the caller is a non-owner (for example, a guest or paired peer).
+	SkipUserPrefs bool
+
 	// KillOnParentExit arms the same parent-death guard as Options.KillOnParentExit
 	// for the session's process group. Foreman sets it: its agent is steerable
 	// only through the serve process, so outliving that process leaves an
@@ -301,7 +305,7 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 		opt.Prompt = "Restoring the steward. Run only bashy team status now to confirm the session, then answer waiting. Do no other work until the next message."
 		opt.OpeningSendOnce = true
 	} else if opt.RoomID == "" && strings.TrimSpace(opt.Prompt) != "" {
-		if !strings.EqualFold(strings.TrimSpace(os.Getenv("BASHY_CHAT_INBOX")), "off") {
+		if !opt.SkipUserPrefs && !strings.EqualFold(strings.TrimSpace(os.Getenv("BASHY_CHAT_INBOX")), "off") {
 			opt.Prompt = userprefs.PrependOnce(opt.Prompt)
 		}
 		preparedInbox = bus.PrepareForAgent(name, opt.Prompt)

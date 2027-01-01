@@ -4,11 +4,30 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/userprefs"
 )
 
 func TestChannelPrefsUsesUserQuietTimeWhenUnset(t *testing.T) {
+	for _, k := range []string{"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", "BASHY_INSTANCE", "BASHY_PRINCIPAL"} {
+		t.Setenv(k, "")
+	}
+	prevDetect := principal.DetectAgentTool
+	principal.DetectAgentTool = func() (string, bool) { return "", false }
+	t.Cleanup(func() { principal.DetectAgentTool = prevDetect })
+
 	t.Setenv(userprefs.DirEnv, filepath.Join(t.TempDir(), "prefs"))
+
+	// With only assumed quiet_time, feed keeps DefaultDeliveryPrefs().
+	def := DefaultDeliveryPrefs()
+	base, err := (Channel{Name: "ch0"}).Prefs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base.QuietStart != def.QuietStart || base.QuietEnd != def.QuietEnd {
+		t.Fatalf("unset quiet = %d..%d, want default %d..%d", base.QuietStart, base.QuietEnd, def.QuietStart, def.QuietEnd)
+	}
+
 	if _, err := userprefs.Set(userprefs.SetOptions{Name: userprefs.KeyQuietTime, Value: "21:30-06:15"}); err != nil {
 		t.Fatal(err)
 	}

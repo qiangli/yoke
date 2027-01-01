@@ -162,7 +162,7 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 	}
 	var preparedInbox bus.PreparedPreamble
 	if opt.RoomID == "" && strings.TrimSpace(opt.Prompt) != "" {
-		if !strings.EqualFold(strings.TrimSpace(os.Getenv("BASHY_CHAT_INBOX")), "off") {
+		if !opt.SkipUserPrefs && !strings.EqualFold(strings.TrimSpace(os.Getenv("BASHY_CHAT_INBOX")), "off") {
 			opt.Prompt = userprefs.PrependOnce(opt.Prompt)
 		}
 		preparedInbox = bus.PrepareForAgent(name, opt.Prompt)

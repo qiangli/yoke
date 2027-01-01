@@ -198,6 +198,8 @@ func hostguardStandalone(opts MountOptions, next http.Handler) http.Handler {
 	}, next)
 }
 
+type actorResolverKey struct{}
+
 func serveMux(ctx context.Context, opts MountOptions) http.Handler {
 	if ctx != nil {
 		context.AfterFunc(ctx, func() { dropWarm("", "") })
@@ -237,6 +239,9 @@ func serveMux(ctx context.Context, opts MountOptions) http.Handler {
 					http.NotFound(w, r)
 					return
 				}
+			}
+			if opts.Actor != nil {
+				r = r.WithContext(context.WithValue(r.Context(), actorResolverKey{}, opts.Actor))
 			}
 			h(w, r)
 		})))
@@ -460,10 +465,15 @@ func actorOf(r *http.Request) string {
 	// makes attribution unreliable. Same source, same field, same
 	// canonicalization as pkg/webconsole/api.go userOf.
 	var user string
-	if id, ok := coopauth.IdentityOf(r); ok {
-		user = strings.TrimSpace(id.Username)
-		if user == "" {
-			return "" // vouched but unnamed: let requireOrganizer refuse it
+	if resolver, ok := r.Context().Value(actorResolverKey{}).(func(*http.Request) string); ok && resolver != nil {
+		user = strings.TrimSpace(resolver(r))
+	}
+	if user == "" {
+		if id, ok := coopauth.IdentityOf(r); ok {
+			user = strings.TrimSpace(id.Username)
+			if user == "" {
+				return "" // vouched but unnamed: let requireOrganizer refuse it
+			}
 		}
 	}
 	if user == "" {

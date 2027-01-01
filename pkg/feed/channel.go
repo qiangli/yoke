@@ -61,7 +61,7 @@ func (c Channel) Prefs() (DeliveryPrefs, error) {
 			return p, fmt.Errorf("feed: channel %q: %w", c.Name, err)
 		}
 		p.QuietStart, p.QuietEnd = s, e
-	} else if qw, _, err := userprefs.EffectiveQuietWindow(""); err == nil {
+	} else if qw, _, set, err := userprefs.ConfiguredQuietWindow(""); err == nil && set {
 		if qw.Off {
 			p.QuietStart, p.QuietEnd = quietOff, quietOff
 		} else {

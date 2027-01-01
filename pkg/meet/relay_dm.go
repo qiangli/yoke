@@ -61,6 +61,9 @@ func (d *relayDM) prepareTurn(ctx context.Context) (string, error) {
 		return "", err
 	}
 	brief, err := agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
+	if prefs := userprefs.StartTextFor(d.Human); prefs != "" {
+		return brief + prefs + "\n" + role.DeliveryBrief, err
+	}
 	return brief + role.DeliveryBrief, err
 }
 
@@ -101,10 +104,14 @@ func (d relayDM) promptAt(request string, text string) func() (string, error) {
 			return "", errors.New("question missing from conversation")
 		}
 		brief, err := agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
+		prefs := userprefs.StartTextFor(d.Human)
+		if prefs != "" {
+			prefs += "\n"
+		}
 		if d.Agent == "assistant" {
-			brief = assistantBrief + userprefs.StartText() + "\n" + assistantNote(nowFn()) + openUpdateBrief(events) + brief
+			brief = assistantBrief + prefs + assistantNote(nowFn()) + openUpdateBrief(events) + brief
 		} else {
-			brief += userprefs.StartText() + "\n" + role.DeliveryBrief
+			brief += prefs + role.DeliveryBrief
 		}
 		return brief + text, err
 	}
@@ -149,6 +156,14 @@ var relayDMLocks sync.Map // canonical agent -> *sync.Mutex
 
 var invokeRelayDM = chat.Invoke
 var startRelayDMWork = chat.Start
+
+// RelayDMInvokeForTest swaps the relay DM invoke runner and returns a restore
+// callback for cross-package integration tests.
+func RelayDMInvokeForTest(fn func(context.Context, chat.Options, chat.Runner) (chat.Result, error)) func() {
+	prev := invokeRelayDM
+	invokeRelayDM = fn
+	return func() { invokeRelayDM = prev }
+}
 
 // trustedBashyWorkContainment is deliberately fail-closed. A generic OCI marker
 // proves only that this process is in some container; it says nothing about
@@ -605,11 +620,12 @@ func handleRelayDMWork(ctx context.Context) http.HandlerFunc {
 		}
 
 		_, err = startRelayDMWork(ctx, st.target, chat.SessionOptions{
-			Prompt:      brief + body.Text,
-			ReadOnly:    false,
-			Attended:    false,
-			AllowUnsafe: true,
-			Mode:        "meet-work",
+			Prompt:        brief + body.Text,
+			ReadOnly:      false,
+			Attended:      false,
+			AllowUnsafe:   true,
+			SkipUserPrefs: !userprefs.IsOwnerCaller(st.Human),
+			Mode:          "meet-work",
 		})
 		if err != nil {
 			apiErr(w, fmt.Errorf("meet: could not start work with %s: %w", agent, err))

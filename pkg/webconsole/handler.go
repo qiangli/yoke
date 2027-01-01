@@ -662,7 +662,27 @@ func (s *server) panelHandler(p Panel) (http.Handler, func() error) {
 		// The room is MOUNTED, not proxied to a separate `meet serve`: one
 		// engine, one lease, one transcript. The pass-through gate is required —
 		// see meet.MountOptions.
-		return meet.HandlerWith(s.opts.Ctx, meet.MountOptions{Gate: passthrough}), nil
+		return meet.HandlerWith(s.opts.Ctx, meet.MountOptions{
+			Gate: passthrough,
+			Actor: func(r *http.Request) string {
+				if d, ok := pairedDevice(r); ok {
+					if d.Principal != "" {
+						return d.Principal
+					}
+					return currentOSUser()
+				}
+				if coopauth.ArrivedViaCloud(r) {
+					if rel, ok := cloudRelationshipFrom(r); ok && rel.Kind == coopauth.RelOwner {
+						return currentOSUser()
+					}
+					if id, ok := coopauth.IdentityOf(r); ok && strings.TrimSpace(id.Username) != "" {
+						return id.Username
+					}
+					return "visitor"
+				}
+				return ""
+			},
+		}), nil
 	}
 	if p.ShapedSource != "" {
 		return s.shapedAppHandler(p), nil

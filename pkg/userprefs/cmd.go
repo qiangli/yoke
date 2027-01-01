@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -83,10 +82,10 @@ func runList(w io.Writer, asJSON bool) error {
 		return json.NewEncoder(w).Encode(view)
 	}
 	for _, e := range view.Entries {
-		if e.By != "" && e.How != HowAssumed {
-			fmt.Fprintf(w, "%s\t%s\t(%s, by %s)\n", e.Name, e.Value, e.How, e.By)
+		if e.How == HowAsked && e.By != "" {
+			fmt.Fprintf(w, "%s\t%s\t(asked, by %s)\n", e.Name, e.Value, e.By)
 		} else {
-			fmt.Fprintf(w, "%s\t%s\t(%s)\n", e.Name, e.Value, e.How)
+			fmt.Fprintf(w, "%s\t%s\t(%s)\n", e.Name, e.Value, FormatHow(e))
 		}
 	}
 	return nil
@@ -116,7 +115,7 @@ func newGetCmd(guard CallerGate) *cobra.Command {
 					Entry         Entry  `json:"entry"`
 				}{SchemaVersion, entry})
 			}
-			_, err = fmt.Fprintf(c.OutOrStdout(), "%s\t%s\t(%s)\n", entry.Name, entry.Value, entry.How)
+			_, err = fmt.Fprintf(c.OutOrStdout(), "%s\t%s\t(%s)\n", entry.Name, entry.Value, FormatHow(entry))
 			return err
 		},
 	}
@@ -129,24 +128,18 @@ func newSetCmd(guard CallerGate) *cobra.Command {
 	var source, by string
 	cmd := &cobra.Command{
 		Use:   "set NAME VALUE...",
-		Short: "Set a preference (asked by default, or --noticed)",
+		Short: "Set a preference (asked from your terminal, or noted by an agent)",
 		Args:  cobra.MinimumNArgs(2),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := guard(); err != nil {
 				return err
-			}
-			who := strings.TrimSpace(by)
-			if who == "" && noticed {
-				if a := strings.TrimSpace(os.Getenv("BASHY_AGENT")); a != "" {
-					who = a
-				}
 			}
 			res, err := Set(SetOptions{
 				Name:    args[0],
 				Value:   strings.Join(args[1:], " "),
 				Noticed: noticed,
 				Source:  source,
-				By:      who,
+				By:      strings.TrimSpace(by),
 			})
 			if err != nil {
 				return err
@@ -163,7 +156,7 @@ func newSetCmd(guard CallerGate) *cobra.Command {
 				_, err = fmt.Fprintln(c.OutOrStdout(), res.Notice)
 				return err
 			}
-			_, err = fmt.Fprintf(c.OutOrStdout(), "%s: %s (%s)\n", res.Entry.Name, res.Entry.Value, res.Entry.How)
+			_, err = fmt.Fprintf(c.OutOrStdout(), "%s: %s (%s)\n", res.Entry.Name, res.Entry.Value, FormatHow(res.Entry))
 			return err
 		},
 	}

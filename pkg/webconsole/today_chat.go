@@ -25,6 +25,7 @@ import (
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/hostauth"
 	"github.com/qiangli/yoke/pkg/hostguard"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/resources"
@@ -78,10 +79,12 @@ func (s *server) todayChatGate(w http.ResponseWriter, r *http.Request, write boo
 			if subject, ok := s.sessions.Validate(c.Value); ok {
 				if user, deviceID, isDevice := splitDeviceSubject(subject); isDevice {
 					var scopes []string
+					var principal string
 					if s.pairing != nil {
 						if st, err := s.pairing.load(); err == nil {
 							if d, live := st.findDevice(deviceID, time.Now()); live && d.Peer == nil {
 								scopes = d.Scope
+								principal = d.Principal
 							}
 						}
 					}
@@ -92,6 +95,9 @@ func (s *server) todayChatGate(w http.ResponseWriter, r *http.Request, write boo
 							"next":  "bashy app pair list",
 						})
 						return "", false
+					}
+					if principal != "" && !hostauth.SameUser(principal, currentOSUser()) {
+						return principal, true
 					}
 					if user == "" {
 						user = currentOSUser()

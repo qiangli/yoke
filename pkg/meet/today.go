@@ -23,6 +23,7 @@ import (
 	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
+	"github.com/qiangli/yoke/pkg/userprefs"
 )
 
 type TodaySeat struct {
@@ -394,7 +395,11 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, launch Ass
 			// Include prior handovers once per window. Keep open updates available
 			// to the live assistant just as they were in the turn prompt.
 			if !slices.ContainsFunc(events, func(e relayDMEvent) bool { return e.Today != nil && e.Today.AssistantWindow == dest.SessionKey }) {
-				brief = assistantBrief + assistantNote(nowFn())
+				prefs := userprefs.StartTextFor(human)
+				if prefs != "" {
+					prefs += "\n"
+				}
+				brief = assistantBrief + prefs + assistantNote(nowFn())
 			}
 			if raw, err := readRoomTranscript(dm.room.ID); err == nil {
 				brief += openUpdateBrief(raw)

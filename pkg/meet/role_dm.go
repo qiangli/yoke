@@ -257,7 +257,11 @@ func briefRoleDMInbox(id, reader string, events []Event, directed []UnreadRecord
 		if err != nil {
 			return err
 		}
-		r.Event.Text = brief + userprefs.StartText() + "\n" + role.DeliveryBrief + r.Event.Text
+		prefs := userprefs.StartTextFor(st.Human)
+		if prefs != "" {
+			prefs += "\n"
+		}
+		r.Event.Text = brief + prefs + role.DeliveryBrief + r.Event.Text
 	}
 	return nil
 }

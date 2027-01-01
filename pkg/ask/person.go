@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/qiangli/yoke/pkg/bus"
@@ -55,4 +56,37 @@ func provePerson() error {
 		err = fmt.Errorf("it runs under %s", c)
 	}
 	return fmt.Errorf("%w (%w) — the person answers in Needs you on the console page (bashy app), or in a plain terminal window", ErrPersonNotProven, err)
+}
+
+// ProvenPreferenceCaller checks whether the caller is the person (from their
+// own terminal or a signed-in owner's page via callerHuman), or an agent.
+// It uses the same proof checks as approvals (gatewayCommand, callerAgent,
+// provePerson, sameHuman).
+func ProvenPreferenceCaller(person, callerHuman string) (isPerson bool, agent string, err error) {
+	if gatewayCommand() {
+		return false, "", fmt.Errorf("%w — only the owner in their own session can set an asked preference", ErrNotYours)
+	}
+	if strings.TrimSpace(callerHuman) != "" {
+		if !sameHuman(callerHuman, person) {
+			return false, "", ErrNotYours
+		}
+		return true, "", nil
+	}
+	if a := callerAgent(); a != "" {
+		return false, a, nil
+	}
+	if perr := provePerson(); perr != nil {
+		if !(testing.Testing() || fakePerson) || os.Getenv(PersonProofEnv) == "real" {
+			if c, berr := bus.ProveCaller(); berr == nil {
+				if c.Session != "" {
+					return false, c.Session, nil
+				}
+				if c.Tool != "" {
+					return false, c.Tool, nil
+				}
+			}
+		}
+		return false, "", fmt.Errorf("%w: %w", ErrNotYours, perr)
+	}
+	return true, "", nil
 }

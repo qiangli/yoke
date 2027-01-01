@@ -11,15 +11,13 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
+	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/shape/state"
 )
 
@@ -67,13 +65,17 @@ type ResolvedView struct {
 	Entries       []Entry `json:"entries"`
 }
 
-// QuietWindow describes a daily quiet window in HH:MM local minutes.
+// QuietWindow describes a daily quiet window in HH:MM local minutes,
+// optionally restricted to specific weekdays.
 type QuietWindow struct {
-	Start    string
-	End      string
-	StartMin int
-	EndMin   int
-	Off      bool
+	Start     string
+	End       string
+	StartMin  int
+	EndMin    int
+	Days      [7]bool
+	HasDays   bool
+	Canonical string
+	Off       bool
 }
 
 // Contains reports whether now falls inside the quiet window in now's location.
@@ -82,10 +84,18 @@ func (q QuietWindow) Contains(now time.Time) bool {
 		return false
 	}
 	m := now.Hour()*60 + now.Minute()
-	if q.StartMin < q.EndMin {
-		return m >= q.StartMin && m < q.EndMin
+	if !q.HasDays {
+		if q.StartMin < q.EndMin {
+			return m >= q.StartMin && m < q.EndMin
+		}
+		return m >= q.StartMin || m < q.EndMin
 	}
-	return m >= q.StartMin || m < q.EndMin
+	day := now.Weekday()
+	if q.StartMin < q.EndMin {
+		return q.Days[day] && m >= q.StartMin && m < q.EndMin
+	}
+	prev := (day + 6) % 7
+	return (q.Days[day] && m >= q.StartMin) || (q.Days[prev] && m < q.EndMin)
 }
 
 // HostPerson returns the local OS account owner name (lowercased, PC\ stripped).
@@ -174,7 +184,33 @@ func Load(person string) (Record, error) {
 	if rec.Entries == nil {
 		rec.Entries = map[string]Entry{}
 	}
+	rec.Entries = sanitizeEntries(rec.Entries)
 	return rec, nil
+}
+
+// sanitizeEntries drops any stored entries whose name or well-known value fails
+// the checked-form rules, so unchecked data is left out when read.
+func sanitizeEntries(in map[string]Entry) map[string]Entry {
+	out := make(map[string]Entry, len(in))
+	for k, e := range in {
+		key, err := NormalizeName(k)
+		if err != nil {
+			continue
+		}
+		if CheckSafety(key, e.Value, e.How) != nil {
+			continue
+		}
+		if slices.Contains(wellKnownOrder, key) {
+			canon, err := validateWellKnownValue(key, e.Value)
+			if err != nil {
+				continue
+			}
+			e.Value = canon
+		}
+		e.Name = key
+		out[key] = e
+	}
+	return out
 }
 
 func saveRecord(dir string, rec Record) error {
@@ -263,7 +299,10 @@ func HostLanguage() string {
 		if val == "" || strings.EqualFold(val, "C") || strings.EqualFold(val, "POSIX") {
 			continue
 		}
-		return strings.ReplaceAll(val, "_", "-")
+		val = strings.ReplaceAll(val, "_", "-")
+		if canon, err := validateLanguage(val); err == nil {
+			return canon
+		}
 	}
 	return "en"
 }
@@ -275,9 +314,9 @@ func assumedEntry(key string) Entry {
 	case KeyTimeZone:
 		return Entry{Name: KeyTimeZone, Value: HostTimeZone(), How: HowAssumed, By: "system"}
 	case KeyQuietTime:
-		return Entry{Name: KeyQuietTime, Value: "22:00 to 07:00, every day", How: HowAssumed, By: "system"}
+		return Entry{Name: KeyQuietTime, Value: "22:00-07:00", How: HowAssumed, By: "system"}
 	case KeyWorkingHours:
-		return Entry{Name: KeyWorkingHours, Value: "Monday to Friday, 09:00 to 17:00", How: HowAssumed, By: "system"}
+		return Entry{Name: KeyWorkingHours, Value: "Mon-Fri 09:00-17:00", How: HowAssumed, By: "system"}
 	default:
 		return Entry{Name: key, How: HowAssumed, By: "system"}
 	}
@@ -336,15 +375,32 @@ func Get(person, rawName string) (Entry, bool, error) {
 	return Entry{}, false, nil
 }
 
+// FormatHow formats the provenance of an entry for human and prompt display:
+// agent-written entries are marked "noted by AGENT", never "asked".
+func FormatHow(e Entry) string {
+	switch e.How {
+	case HowNoticed:
+		if e.By != "" {
+			return "noted by " + e.By
+		}
+		return "noted"
+	case HowAsked:
+		return HowAsked
+	default:
+		return HowAssumed
+	}
+}
+
 // SetOptions configures a preference write.
 type SetOptions struct {
-	Person  string
-	Name    string
-	Value   string
-	Noticed bool
-	Source  string // origin of the preference, e.g. "person" (default)
-	By      string // who recorded it
-	Now     time.Time
+	Person      string
+	Name        string
+	Value       string
+	Noticed     bool
+	Source      string // origin of the preference, e.g. "person" (default)
+	By          string // who recorded it
+	CallerHuman string // verified signed-in owner from a host web page (never CLI/env)
+	Now         time.Time
 }
 
 // SetResult describes the outcome of Set.
@@ -362,10 +418,33 @@ func Set(opt SetOptions) (SetResult, error) {
 	if err != nil {
 		return SetResult{}, err
 	}
+
+	person := strings.TrimSpace(opt.Person)
+	if person == "" {
+		person, err = HostPerson()
+		if err != nil {
+			return SetResult{}, err
+		}
+	}
+
+	isPerson, agent, err := ask.ProvenPreferenceCaller(person, opt.CallerHuman)
+	if err != nil {
+		return SetResult{}, err
+	}
+
 	val := strings.TrimSpace(opt.Value)
 	how := HowAsked
-	if opt.Noticed {
+	by := strings.TrimSpace(opt.By)
+	if !isPerson {
 		how = HowNoticed
+		by = agent
+	} else {
+		if opt.Noticed {
+			how = HowNoticed
+		}
+		if by == "" {
+			by = person
+		}
 	}
 	if err := CheckSafety(key, val, how); err != nil {
 		return SetResult{}, err
@@ -376,17 +455,6 @@ func Set(opt SetOptions) (SetResult, error) {
 	}
 	val = normalizedVal
 
-	person := strings.TrimSpace(opt.Person)
-	if person == "" {
-		person, err = HostPerson()
-		if err != nil {
-			return SetResult{}, err
-		}
-	}
-	by := strings.TrimSpace(opt.By)
-	if by == "" {
-		by = person
-	}
 	now := opt.Now
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -426,7 +494,7 @@ func Set(opt SetOptions) (SetResult, error) {
 	}
 	res := SetResult{Entry: entry}
 	if how == HowNoticed {
-		res.Notice = fmt.Sprintf("Noted: %s. Say 'forget that' to undo.", val)
+		res.Notice = fmt.Sprintf("Noted: %s (%s). Say 'forget that' to undo.", val, FormatHow(entry))
 	}
 	return res, nil
 }
@@ -471,58 +539,61 @@ func Forget(person, rawName string) (bool, string, error) {
 	return true, key, nil
 }
 
-var hhmmRe = regexp.MustCompile(`\b([01]?\d|2[0-3]):([0-5]\d)\b`)
-
-// ParseQuietTime parses standard quiet-time strings ("22:00-07:00",
-// "22:00 to 07:00, every day", or "off").
+// ParseQuietTime parses checked quiet-time strings ("22:00-07:00",
+// "Mon-Fri 22:00-07:00", or "off").
 func ParseQuietTime(val string) (QuietWindow, error) {
 	trimmed := strings.TrimSpace(val)
 	switch strings.ToLower(trimmed) {
 	case "off", "none", "disabled":
-		return QuietWindow{Off: true}, nil
+		return QuietWindow{Canonical: "off", Off: true}, nil
 	}
-	matches := hhmmRe.FindAllStringSubmatch(trimmed, -1)
-	if len(matches) != 2 {
-		return QuietWindow{}, fmt.Errorf("prefs: quiet_time must be HH:MM-HH:MM (or \"22:00 to 07:00\") or \"off\", got %q", val)
-	}
-	sH, _ := strconv.Atoi(matches[0][1])
-	sM, _ := strconv.Atoi(matches[0][2])
-	eH, _ := strconv.Atoi(matches[1][1])
-	eM, _ := strconv.Atoi(matches[1][2])
-	startMin := sH*60 + sM
-	endMin := eH*60 + eM
-	if startMin == endMin {
-		return QuietWindow{}, fmt.Errorf("prefs: quiet_time start and end must differ (use \"off\" to disable)")
+	start, end, startMin, endMin, days, hasDays, canonical, err := parseSchedule(trimmed)
+	if err != nil {
+		return QuietWindow{}, fmt.Errorf("prefs: invalid quiet_time %q (expected HH:MM-HH:MM with optional weekdays, e.g. \"22:00-07:00\" or \"Mon-Fri 22:00-07:00\", or \"off\"): %w", val, err)
 	}
 	return QuietWindow{
-		Start:    fmt.Sprintf("%02d:%02d", sH, sM),
-		End:      fmt.Sprintf("%02d:%02d", eH, eM),
-		StartMin: startMin,
-		EndMin:   endMin,
+		Start:     start,
+		End:       end,
+		StartMin:  startMin,
+		EndMin:    endMin,
+		Days:      days,
+		HasDays:   hasDays,
+		Canonical: canonical,
 	}, nil
 }
 
+// ConfiguredQuietWindow returns the quiet window only when the person set
+// quiet_time explicitly in their record (an assumed quiet time never silences).
+func ConfiguredQuietWindow(person string) (QuietWindow, string, bool, error) {
+	rec, err := Load(person)
+	if err != nil {
+		return QuietWindow{}, "", false, err
+	}
+	e, ok := rec.Entries[KeyQuietTime]
+	if !ok || e.How != HowAsked {
+		return QuietWindow{Off: true}, HostTimeZone(), false, nil
+	}
+	qw, err := ParseQuietTime(e.Value)
+	if err != nil {
+		return QuietWindow{}, "", false, err
+	}
+	tzVal := HostTimeZone()
+	if tz, ok := rec.Entries[KeyTimeZone]; ok && tz.Value != "" {
+		tzVal = tz.Value
+	}
+	return qw, tzVal, true, nil
+}
+
 // EffectiveQuietWindow returns the person's effective quiet window and IANA time zone.
+// When the person has not set quiet_time (it is only assumed), Off is true so
+// an assumed quiet time never silences alerts.
 func EffectiveQuietWindow(person string) (QuietWindow, string, error) {
-	view, err := Resolve(person)
+	qw, tzVal, set, err := ConfiguredQuietWindow(person)
 	if err != nil {
 		return QuietWindow{}, "", err
 	}
-	var quietVal, tzVal string
-	for _, e := range view.Entries {
-		switch e.Name {
-		case KeyQuietTime:
-			quietVal = e.Value
-		case KeyTimeZone:
-			tzVal = e.Value
-		}
-	}
-	qw, err := ParseQuietTime(quietVal)
-	if err != nil {
-		return QuietWindow{}, "", err
-	}
-	if tzVal == "" {
-		tzVal = HostTimeZone()
+	if !set {
+		return QuietWindow{Off: true}, tzVal, nil
 	}
 	return qw, tzVal, nil
 }
@@ -530,14 +601,7 @@ func EffectiveQuietWindow(person string) (QuietWindow, string, error) {
 func validateWellKnownValue(key, val string) (string, error) {
 	switch key {
 	case KeyTimeZone:
-		if strings.EqualFold(val, "auto") || strings.EqualFold(val, "local") {
-			return "", errors.New("prefs: use `bashy prefs forget time_zone` to follow the computer's time zone automatically")
-		}
-		loc, err := time.LoadLocation(val)
-		if err != nil {
-			return "", fmt.Errorf("prefs: invalid time_zone %q (see `bashy tz list`): %w", val, err)
-		}
-		return loc.String(), nil
+		return validateTimeZone(val)
 	case KeyQuietTime:
 		qw, err := ParseQuietTime(val)
 		if err != nil {
@@ -546,20 +610,15 @@ func validateWellKnownValue(key, val string) (string, error) {
 		if qw.Off {
 			return "off", nil
 		}
-		return val, nil
+		return qw.Canonical, nil
 	case KeyWorkingHours:
-		matches := hhmmRe.FindAllStringSubmatch(val, -1)
-		if len(matches) < 2 {
-			return "", fmt.Errorf("prefs: working_hours must include start and end HH:MM times (e.g. \"Monday to Friday, 09:00 to 17:00\"), got %q", val)
+		_, _, _, _, _, _, canonical, err := parseSchedule(val)
+		if err != nil {
+			return "", fmt.Errorf("prefs: invalid working_hours %q (expected HH:MM-HH:MM and optional weekdays, e.g. \"Mon-Fri 09:00-17:00\"): %w", val, err)
 		}
-		return val, nil
+		return canonical, nil
 	case KeyLanguage:
-		for _, r := range val {
-			if unicode.IsControl(r) {
-				return "", fmt.Errorf("prefs: language contains invalid control characters")
-			}
-		}
-		return val, nil
+		return validateLanguage(val)
 	default:
 		return val, nil
 	}

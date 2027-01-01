@@ -22,6 +22,11 @@ type MountOptions struct {
 	// Names are further host names the operator gave this server. Only the
 	// default gate uses them; an embedder checks names in front of its own.
 	Names []string
+
+	// Actor optionally resolves the verified acting human for an embedded
+	// mount (for example, a paired device or cloud relationship checked by the
+	// host console) before actorOf falls back to coopauth or the host OS user.
+	Actor func(*http.Request) string
 }
 
 // Handler is the web room as an http.Handler: the embedded SPA at /, the JSON
