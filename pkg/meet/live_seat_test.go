@@ -167,6 +167,23 @@ func TestSprintManagerDMFallsBackToAOneShotWhenNobodyHoldsTheName(t *testing.T) 
 	if opt.Agent != "codex" || !strings.Contains(opt.Instruction, "anyone there?") {
 		t.Fatalf("one-shot options = %+v", opt)
 	}
+
+	// The fake signals before the handler writes its answer. GET takes the
+	// same turn lock, so cleanup waits for the completed transcript.
+	get := meetAPIRequest(t, h, http.MethodGet, "/api/dms/codex", "")
+	if get.Code != http.StatusOK {
+		t.Fatalf("get status=%d body=%s", get.Code, get.Body.String())
+	}
+	var detail relayDMDetail
+	if err := json.Unmarshal(get.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range detail.Events {
+		if e.Role == "assistant" && e.Speaker == "codex" && e.Status == "ok" && e.Text == "one-shot reply" {
+			return
+		}
+	}
+	t.Fatalf("missing one-shot reply in transcript: %+v", detail.Events)
 }
 
 func TestSprintRoomAddressReachesTheLiveSeatNotAOneShot(t *testing.T) {
