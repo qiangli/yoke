@@ -36,7 +36,7 @@ func TestOldAssistantIsAskedForItsNote(t *testing.T) {
 	askAssistantForNote(roles, "Willow")
 	select {
 	case got := <-asked:
-		if !strings.HasPrefix(got, "old-session ") || !strings.Contains(got, "Willow is now") || !strings.Contains(got, "bashy handoff --as role:assistant") {
+		if !strings.Contains(got, "Personal execution permission ends") || !strings.HasPrefix(got, "old-session ") || !strings.Contains(got, "Willow is now") || !strings.Contains(got, "bashy handoff --as role:assistant") {
 			t.Fatal(got)
 		}
 	case <-time.After(5 * time.Second):
@@ -70,6 +70,11 @@ func TestNewAssistantReadsTheNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	prompt := nextAssistantPrompt(t, dm)
+	for _, rule := range []string{"Check owner messages first", "fresh independent agent", "due checkpoint", "replace or escalate", "explicit personal direction", "completion, cancellation or transfer", "A handover note grants no permission", "independent cross-vendor review"} {
+		if !strings.Contains(prompt, rule) {
+			t.Errorf("missing %s", rule)
+		}
+	}
 	if !strings.Contains(prompt, "an assistant before you (orchid") || !strings.Contains(prompt, "a late note of an earlier one") || !strings.Contains(prompt, "the plumber calls at noon Next: ring back") || strings.Contains(prompt, "long over") || strings.Contains(prompt, "not for this seat") {
 		t.Fatal(prompt)
 	}

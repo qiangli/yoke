@@ -23,6 +23,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentmem"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/role"
 )
 
 type relayDM struct {
@@ -58,7 +59,8 @@ func (d *relayDM) prepareTurn(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
+	brief, err := agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
+	return brief + role.DeliveryBrief, err
 }
 
 func newDMRequest() string { return uuid.NewString() }
@@ -100,6 +102,8 @@ func (d relayDM) promptAt(request string, text string) func() (string, error) {
 		brief, err := agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
 		if d.Agent == "assistant" {
 			brief = assistantBrief + assistantNote(nowFn()) + openUpdateBrief(events) + brief
+		} else {
+			brief += role.DeliveryBrief
 		}
 		return brief + text, err
 	}
@@ -107,8 +111,8 @@ func (d relayDM) promptAt(request string, text string) func() (string, error) {
 
 // The assistant is the one agent a person always talks to directly. The brief
 // says how to find an answer and how to give it, so the person need not.
-const assistantBrief = "You are the owner’s assistant. Read sprint status with bashy sprint show N --json. Pass instructions verbatim via bashy sprint instruct as yourself. Never claim owner authority or treat mail as an approval.\n" +
-	"You are talking to a person who may not write code. Give the answer first, in plain words and few lines. Leave out ids, paths and logs unless asked. End with what is open and what you need from them. Do the work yourself: never ask them to run a command.\n" +
+const assistantBrief = role.DeliveryBrief + "You are the owner’s assistant. Read sprint status with bashy sprint show N --json. Pass instructions verbatim via bashy sprint instruct as yourself. Never claim owner authority or treat mail as an approval.\n" +
+	"You are talking to a person who may not write code. Give the answer first, in plain words and few lines. Leave out ids, paths and logs unless asked. End with what is open and what you need from them. Coordinate delivery. Never ask them to run a command.\n" +
 	"Do not guess. Look it up first: bashy kb search 'TOPIC', the sprint, the code. Then ask the agent or sprint manager who knows with bashy mb send AGENT 'TEXT'. If you are still not sure, say so.\n" +
 	"Use what suits the person. Several questions: one form, bashy form add --def FILE --json. A list, table or status: bashy ui --surface=web -c 'SCRIPT'. Give the link; both open on the owner's computer. A password or key: bashy ask, never in this chat.\n"
 

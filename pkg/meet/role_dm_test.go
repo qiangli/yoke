@@ -13,6 +13,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentmem"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/role"
 )
 
 func TestRoleDMKeepsRoomAndBriefAcrossHandover(t *testing.T) {
@@ -58,7 +59,7 @@ func TestRoleDMKeepsRoomAndBriefAcrossHandover(t *testing.T) {
 	}
 	send("first question")
 	if len(*pushed) != 1 || !strings.HasPrefix((*pushed)[0], "## Notes\n\n") ||
-		!strings.Contains((*pushed)[0], "private preference") || !strings.HasSuffix((*pushed)[0], "first question") {
+		!strings.Contains((*pushed)[0], role.DeliveryBrief) || !strings.Contains((*pushed)[0], "private preference") || !strings.HasSuffix((*pushed)[0], "first question") {
 		t.Fatalf("live role prompt = %q", *pushed)
 	}
 	st, err := roomOf("dm-zoe-steward")
@@ -67,7 +68,7 @@ func TestRoleDMKeepsRoomAndBriefAcrossHandover(t *testing.T) {
 	}
 	mail, _, _, _, err := UnreadRecords(st.ID, "codex", 0)
 	if err != nil || len(mail) != 1 || !strings.HasPrefix(mail[0].Event.Text, "## Notes\n\n") ||
-		!strings.HasSuffix(mail[0].Event.Text, "first question") {
+		!strings.Contains(mail[0].Event.Text, role.DeliveryBrief) || !strings.HasSuffix(mail[0].Event.Text, "first question") {
 		t.Fatalf("role inbox = %+v, %v", mail, err)
 	}
 	if _, err := PostAs(st.ID, "codex", "", "first answer"); err != nil {
@@ -79,7 +80,7 @@ func TestRoleDMKeepsRoomAndBriefAcrossHandover(t *testing.T) {
 	select {
 	case opt := <-invoked:
 		if opt.Agent != "opencode" || !strings.HasPrefix(opt.Instruction, "## Notes\n\n") ||
-			!strings.Contains(opt.Instruction, "codex: first answer") ||
+			!strings.Contains(opt.Instruction, role.DeliveryBrief) || !strings.Contains(opt.Instruction, "codex: first answer") ||
 			strings.Count(opt.Instruction, "second question") != 1 ||
 			!strings.HasSuffix(opt.Instruction, "second question") {
 			t.Fatalf("one-shot role prompt for %q = %q", opt.Agent, opt.Instruction)

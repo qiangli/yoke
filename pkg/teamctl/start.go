@@ -13,6 +13,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/foreman"
+	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/teamrun"
 )
@@ -150,6 +151,13 @@ func welcome(a teamrun.Agent) string {
 	}
 	if a.Note != "" {
 		text += ". Your note at the stop: " + a.Note
+	}
+	return resumeBrief(a, text)
+}
+
+func resumeBrief(a teamrun.Agent, text string) string {
+	if a.Rank == teamrun.Assistant || a.Rank == teamrun.Steward || a.Kind == "steward" {
+		return "Verify your current role before acting. If still assistant or steward, follow these rules.\n" + role.DeliveryBrief + text
 	}
 	return text
 }

@@ -34,7 +34,7 @@ func askAssistantForNote(roles func(...string) []string, next string) {
 			continue
 		}
 		go func() {
-			if _, err := assistantSteer(c.ID, "bashy", fmt.Sprintf("HANDOVER: %s is now the owner's personal assistant instead of you. Write your note now and answer the owner's chat no more: bashy handoff --as role:assistant -m 'what the owner asked for and is still open, what you promised, what you wait for and from whom' --next 'the first thing to do'. Work of your own goes on.", next)); err != nil {
+			if _, err := assistantSteer(c.ID, "bashy", fmt.Sprintf("HANDOVER: %s is now the owner's personal assistant instead of you. Personal execution permission ends here. Include open assignments, checkpoints and evidence. Write your note now and answer the owner's chat no more: bashy handoff --as role:assistant -m 'what the owner asked for and is still open, what you promised, what you wait for and from whom' --next 'the first thing to do'. Work of your own goes on.", next)); err != nil {
 				log.Printf("assistant handover: %s was not reached: %v", c.ID, err)
 			}
 		}()

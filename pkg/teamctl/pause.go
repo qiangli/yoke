@@ -57,7 +57,7 @@ func changePause(caller bus.ProvenCaller, verb string, v inventory, r Result, gr
 		if !ok || groupID != "" && p.GroupID != groupID {
 			continue
 		}
-		msg := "The pause is over. Continue your work in this session."
+		msg := resumeBrief(a, "The pause is over. Continue your work in this session.")
 		if verb == "pause" {
 			if p.Ready {
 				r.Messages = append(r.Messages, a.ID+" paused")

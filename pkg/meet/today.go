@@ -390,7 +390,7 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, launch Ass
 		steer := todaySteer
 		if seat == "assistant" {
 			steer = briefSteer
-			brief := ""
+			brief := role.OwnerFirst + "\n"
 			// Include prior handovers once per window. Keep open updates available
 			// to the live assistant just as they were in the turn prompt.
 			if !slices.ContainsFunc(events, func(e relayDMEvent) bool { return e.Today != nil && e.Today.AssistantWindow == dest.SessionKey }) {

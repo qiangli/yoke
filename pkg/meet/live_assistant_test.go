@@ -11,6 +11,7 @@ import (
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 )
@@ -87,7 +88,7 @@ func TestLiveAssistantChat(t *testing.T) {
 				if target.ID != "window" || from != "owner" || !strings.Contains(line, "reply ") {
 					t.Fatal(target, line)
 				}
-				if strings.Contains(line, assistantBrief) != (sends == 0) || !strings.Contains(line, "This is not approval") {
+				if !strings.Contains(line, role.OwnerFirst) || strings.Contains(line, assistantBrief) != (sends == 0) || !strings.Contains(line, "This is not approval") {
 					t.Fatal(line)
 				}
 				sends++

@@ -407,7 +407,9 @@ func resumeCmd() *cobra.Command {
 			return e
 		}
 		agents = slices.DeleteFunc(agents, func(a teamrun.Agent) bool { return st.Held(a.ID) })
-		report(cmd, agents, tellAll(agents, "The pause is over. Check the state (git status, bashy inbox) and go on with your work."), "told to go on")
+		report(cmd, agents, tellEach(agents, func(a teamrun.Agent) string {
+			return resumeBrief(a, "The pause is over. Check the state (git status, bashy inbox) and go on with your work.")
+		}), "told to go on")
 		return restore(cmd)
 	}
 	return cmd
@@ -415,6 +417,10 @@ func resumeCmd() *cobra.Command {
 
 // tellAll reaches all at once: one session can take a minute to take a line.
 func tellAll(agents []teamrun.Agent, text string) map[string]error {
+	return tellEach(agents, func(teamrun.Agent) string { return text })
+}
+
+func tellEach(agents []teamrun.Agent, message func(teamrun.Agent) string) map[string]error {
 	type result struct {
 		id  string
 		err error
@@ -426,7 +432,7 @@ func tellAll(agents []teamrun.Agent, text string) map[string]error {
 			continue
 		}
 		n++
-		go func() { results <- result{a.ID, live{}.Ask(a, text)} }()
+		go func() { results <- result{a.ID, live{}.Ask(a, message(a))} }()
 	}
 	out := map[string]error{}
 	for range n {
