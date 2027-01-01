@@ -116,3 +116,35 @@ func TestDeliveryMandate(t *testing.T) {
 		t.Fatal("expired order")
 	}
 }
+
+func TestDeliveryStallAfterHandover(t *testing.T) {
+	f := newSprintLinkStoryFixture(t, false)
+	old := bus.HostRoles
+	t.Cleanup(func() { bus.HostRoles = old })
+	bus.HostRoles = func() []bus.HostRole { return []bus.HostRole{{Label: "assistant", Holder: "old-reviewer"}} }
+	if err := withWeaveQueueLock(f.board, func(q *weaveQueue) error { findWeaveStory(q, 1).Reviewer = "old-reviewer"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	last := time.Now().Add(-time.Hour)
+	for range 2 {
+		if err := NotifySessionStall(1, "stuck", last); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q, err := loadWeaveQueue(f.board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stalls, blockers int
+	for _, c := range findWeaveStory(q, 1).Thread {
+		if c.Kind == "stalled" {
+			stalls++
+		}
+		if strings.Contains(c.Body, "choose an independent reviewer") {
+			blockers++
+		}
+	}
+	if stalls != 1 || blockers != 1 {
+		t.Fatal(stalls, blockers)
+	}
+}

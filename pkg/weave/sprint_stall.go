@@ -121,7 +121,9 @@ func NotifySessionStall(id int64, session string, last time.Time) error {
 			}
 		}
 		if s.Reviewer != "" {
-			if err := bus.SendReview("steward", s.Reviewer, sprintTopic(id), body); err != nil {
+			if role, _ := deliverySeat(sprintReviewerHolder(s.Reviewer)); role != "" {
+				weaveStoryAppend(s, "steward", "review-blocked", "The "+role+" coordinates work. Please choose an independent reviewer or escalate.")
+			} else if err := bus.SendReview("steward", s.Reviewer, sprintTopic(id), body); err != nil {
 				return fmt.Errorf("reviewer %s not notified: %w; retry with bashy steward gauges", s.Reviewer, err)
 			}
 		}
