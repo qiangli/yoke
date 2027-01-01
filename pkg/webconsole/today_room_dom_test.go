@@ -427,9 +427,11 @@ func assertChatCardChromeAndBounds(t *testing.T, ctx context.Context, label stri
 				bad.push('Earlier messages button missing');
 		}else{
 			if(hist&&!hist.hidden)
-				bad.push('history bar visible in fresh unsent group');
+				bad.push('history bar visible without older messages');
+			if(hist&&hist.childNodes.length>0)
+				bad.push('history bar not empty without older messages');
 			if(document.querySelector('#today-chat-history .tc-messages-link'))
-				bad.push('dead Earlier messages control in fresh unsent group');
+				bad.push('Earlier messages control present without older messages');
 		}
 		if(%t){
 			const headText=(agentBtn.textContent||'').toLowerCase();
@@ -466,10 +468,21 @@ func TestTodayChatSingleToReusesDirectChat(t *testing.T) {
 		ChatTo:       []string{"ada", "biba"},
 		Status:       "open",
 	}
-	srv.roomOrder = []string{"room-existing"}
+	srv.rooms["room-recent-only"] = &mockRoomState{
+		ID:           "room-recent-only",
+		Topic:        "Ada and Cai",
+		Human:        "person",
+		Participants: []string{"ada", "cai"},
+		ChatTo:       []string{"ada", "cai"},
+		Status:       "open",
+	}
+	srv.roomOrder = []string{"room-existing", "room-recent-only"}
 	srv.roomEvents["room-existing"] = []mockRoomEvent{
 		{Speaker: "ada", Kind: "turn", Text: "ROOM_OLD_25H_LINE", TS: now.Add(-25 * time.Hour).Format(time.RFC3339)},
 		{Speaker: "biba", Kind: "turn", Text: "ROOM_RECENT_2H_LINE", TS: now.Add(-2 * time.Hour).Format(time.RFC3339)},
+	}
+	srv.roomEvents["room-recent-only"] = []mockRoomEvent{
+		{Speaker: "cai", Kind: "turn", Text: "ROOM_ONLY_RECENT_LINE", TS: now.Add(-2 * time.Hour).Format(time.RFC3339)},
 	}
 	_, ctx := startRoomDOM(t, srv)
 
@@ -507,6 +520,14 @@ func TestTodayChatSingleToReusesDirectChat(t *testing.T) {
 		chromedp.Poll(`(()=>{const b=document.querySelector('#today-chat-history button.tc-messages-link');return !!b&&b.textContent==='Back to last 24 hours'&&!document.body.innerText.includes('OLD_25H_DM_LINE')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		clickStill("#today-chat-history .tc-messages-link"),
 		chromedp.Poll(`!document.body.innerText.includes('ROOM_OLD_25H_LINE')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	// An existing group without older messages hides and empties the Earlier messages bar.
+	useChat(t, ctx,
+		clickStill("#today-chat-agent"),
+		clickStill(".tc-room-row[data-room='room-recent-only']"),
+		seeChat("ROOM_ONLY_RECENT_LINE"),
+		chromedp.Poll(`(()=>{const h=document.querySelector('#today-chat-history');return !!h&&h.hidden&&h.childNodes.length===0&&!document.querySelector('#today-chat-history .tc-messages-link')})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 	)
 
 	useChat(t, ctx,
@@ -996,7 +1017,7 @@ func TestDOMRoomStoppedToStillGetsOtherReplies(t *testing.T) {
 		{"fixture-room-390.png", 390, 844},
 	} {
 		focusChatCardAtViewport(t, ctx, vp.w, vp.h)
-		assertChatCardChromeAndBounds(t, ctx, fmt.Sprintf("room-%d", vp.w), true, true)
+		assertChatCardChromeAndBounds(t, ctx, fmt.Sprintf("room-%d", vp.w), true, false)
 		checkRoomBounds(fmt.Sprintf("room-%d", vp.w), true)
 		maybeCaptureChatmailShot(t, ctx, vp.name)
 	}
@@ -1117,6 +1138,7 @@ func TestGroupParticipantTerminal(t *testing.T) {
 	// Open a group room: Ada and Biba in To, Cai and Dora in Cc.
 	useChat(t, ctx,
 		seeChat("Recent Ada hello"),
+		chromedp.Evaluate(`window.__linkColor=getComputedStyle(document.querySelector('#today-chat-history button.tc-messages-link')).color;true`, nil),
 		clickStill("#today-chat-new-message"),
 		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
 		selectOption("#today-chat-add-to", "biba"),
@@ -1145,7 +1167,7 @@ func TestGroupParticipantTerminal(t *testing.T) {
 				!!tr&&tr.height>0&&tr.height<=40&&
 				!document.querySelector('#today-chat-recipients [data-rcpt]')&&
 				nameBtns.length===4&&sumBtns.length===4&&
-				sumBtns.every(b=>b.tagName==='BUTTON'&&b.type==='button'&&b.getBoundingClientRect().width>0&&b.getBoundingClientRect().height>0)&&
+				sumBtns.every(b=>b.tagName==='BUTTON'&&b.type==='button'&&b.getBoundingClientRect().width>0&&b.getBoundingClientRect().height>0&&parseFloat(getComputedStyle(b).paddingLeft)===0&&parseFloat(getComputedStyle(b).paddingRight)===0&&!!window.__linkColor&&getComputedStyle(b).color===window.__linkColor)&&
 				sumBtns.map(b=>b.dataset.member).join(',')==='ada,biba,cai,dora'&&
 				sumBtns.map(b=>b.textContent.trim()).join(',')==='Ada,Biba,Cai,Dora'&&
 				sumBtns.every(b=>(b.getAttribute('aria-label')||'').includes(b.textContent.trim()));
@@ -1218,6 +1240,7 @@ func TestGroupParticipantTerminal(t *testing.T) {
 			const once=n=>visibleText.split(n).length-1===1;
 			return (!sum||sum.hidden)&&
 				allBtns.length===4&&
+				allBtns.every(b=>!!window.__linkColor&&getComputedStyle(b).color===window.__linkColor)&&
 				toChips.length===2&&ccChips.length===2&&
 				toBtns.every(b=>b&&b.tagName==='BUTTON'&&b.type==='button')&&
 				ccBtns.every(b=>b&&b.tagName==='BUTTON'&&b.type==='button')&&

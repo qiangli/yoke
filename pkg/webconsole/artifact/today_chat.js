@@ -173,11 +173,10 @@
   .tc-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);background:var(--card);font-size:13px;max-width:100%}
   .tc-chip.tc-chip-cc{opacity:.85;border-style:dashed}
   #today-chat-card .tc-chip button{padding:0 3px;border-radius:50%;font-size:13px;line-height:1.2}
-  #today-chat-card button.tc-chip-name{display:inline-block;padding:1px 3px;border-radius:5px;font-size:inherit;line-height:1.3}
-  #today-chat-card button.tc-chip-name:hover{background:var(--muted);text-decoration:underline;text-underline-offset:2px}
+  #today-chat-card button.tc-chip-name{display:inline-block;padding:0;margin:0;border-radius:4px;font-size:inherit;line-height:inherit;vertical-align:baseline;color:var(--primary);font-weight:500}
+  #today-chat-card button.tc-chip-name:hover{background:transparent;text-decoration:underline;text-underline-offset:2px}
   #today-chat-card button.tc-chip-name:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
-  #today-chat-card .tc-chip button.tc-chip-name{padding:0 2px;border-radius:6px}
-  #today-chat-card .tc-chip button.tc-chip-name:hover{background:transparent}
+  #today-chat-card .tc-chip button.tc-chip-name{padding:0;border-radius:4px}
   #today-chat-card .tc-rcpt-select{border:1px solid var(--border);border-radius:8px;padding:3px 6px;font-size:13px;background:var(--card);max-width:100%;min-width:0}
   #today-chat-history{display:flex;flex-wrap:wrap;flex:none;align-items:center;justify-content:space-between;gap:6px;padding:5px 16px;font-size:12px;color:var(--muted-foreground);border-bottom:1px solid color-mix(in srgb,var(--border) 50%,transparent)}
   #today-chat-history a{margin-left:auto;color:var(--primary);text-decoration:none;font-weight:500}
@@ -1208,7 +1207,8 @@
     return key();
   }
   function renderHistoryBar(olderCount, showingOlder = false) {
-    if (account || isFreshCompose()) {
+    const inRoom = roomMode === 'room' && !!activeRoom?.id;
+    if (account || isFreshCompose() || (inRoom && olderCount <= 0 && !showingOlder)) {
       historyBar.hidden = true;
       historyBar.replaceChildren();
       delete historyBar.dataset.state;
@@ -1218,7 +1218,6 @@
       }
       return;
     }
-    const inRoom = roomMode === 'room' && !!activeRoom?.id;
     historyBar.hidden = false;
     const barState = (inRoom ? 'room:' : 'dm:') + (showingOlder ? 'all:' : 'day:') + (olderCount > 0 ? 'has' : 'none');
     if (historyBar.dataset.state === barState) return;
@@ -1238,8 +1237,6 @@
       historyBar.replaceChildren(el('span', {}, olderCount > 0 ? 'Showing earlier messages' : 'No earlier messages'), toggle);
     } else if (olderCount > 0) {
       historyBar.replaceChildren(el('span', {}, 'Showing last 24 hours'), toggle);
-    } else if (inRoom) {
-      historyBar.replaceChildren(toggle);
     } else {
       historyBar.replaceChildren(el('span', {}, 'Last 24 hours'), toggle);
     }
