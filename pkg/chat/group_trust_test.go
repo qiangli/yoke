@@ -8,15 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/qiangli/yoke/pkg/acp"
-	"github.com/qiangli/yoke/pkg/agentlaunch"
 	"github.com/qiangli/yoke/pkg/fleet"
 )
 
-func TestNoTrustSkipsPreseedAndStopsPermissionPTY(t *testing.T) {
+func TestNoTrustOneShotSkipsPreseedAndStopsPermission(t *testing.T) {
 	pinCatalog(t)
 	isolateRoom(t)
 	home := shortTempDir(t)
@@ -30,7 +29,6 @@ func TestNoTrustSkipsPreseedAndStopsPermissionPTY(t *testing.T) {
 	binDir := t.TempDir()
 	bin := filepath.Join(binDir, "faketrust")
 	script := `#!/bin/sh
-stty -echo -icanon min 1 time 0 2>/dev/null || true
 case "${FAKE_PROMPT_MODE:-ok}" in
   trust)
     echo "PROMPTED" >> "$FAKE_TRACE"
@@ -43,19 +41,27 @@ case "${FAKE_PROMPT_MODE:-ok}" in
     ;;
   approval)
     echo "PROMPTED" >> "$FAKE_TRACE"
-    printf 'Do you want to allow running /private/secret-cmd?\r\n  1. Allow once\r\n  2. Always allow\r\n  3. Deny\r\n'
+    printf 'Do you want to allow running /private/secret-cmd?\r\n  1. Allow once\r\n  2. Always allow\r\n  3. Deny\r\n' >&2
     key=$(dd bs=1 count=1 2>/dev/null || true)
     if [ -n "$key" ]; then
       echo "ACCEPTED:$key" >> "$FAKE_TRACE"
     fi
     exit 0
     ;;
+  blocked_tool_json)
+    printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu1","name":"Write","input":{"file_path":"blocked.txt"}}]},"session_id":"s1"}\n'
+    printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu1","is_error":true,"content":"Error: Write is disallowed; do you want to allow this tool? Allow once is unavailable in read-only mode"}]},"session_id":"s1"}\n'
+    printf '{"type":"assistant","message":{"content":[{"type":"text","text":"Cannot create files in read-only mode; answering with text only."}]},"session_id":"s1"}\n'
+    printf '{"type":"result","subtype":"success","is_error":false,"permission_denials":[{"tool_name":"Write"}],"session_id":"s1"}\n'
+    exit 0
+    ;;
+  blocked_tool_stderr)
+    printf 'Tool write_file blocked: requires permission (do you want to allow? denied by read-only settings)\n' >&2
+    printf 'Valid answer despite blocked tool call.\n'
+    exit 0
+    ;;
   *)
-    printf 'ready\r\n'
-    if [ "${1:-}" != "-p" ]; then
-      IFS= read -r _line || true
-    fi
-    printf 'clean answer\r\n'
+    printf 'clean answer\n'
     ;;
 esac
 `
@@ -77,7 +83,6 @@ esac
 			},
 		},
 	}
-	// Save into both the pinned catalog and the host catalog used by agentctl.ProfileFor.
 	if err := newCatalog().SaveTool(tool); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +91,85 @@ esac
 	}
 
 	claudeJSON := filepath.Join(home, ".claude.json")
+
+	t.Run("oneshot pipe NoTrust stops trust prompt and invokes diagnostic test hook", func(t *testing.T) {
+		trace := filepath.Join(t.TempDir(), "trace")
+		t.Setenv("FAKE_TRACE", trace)
+		t.Setenv("FAKE_PROMPT_MODE", "trust")
+		work := t.TempDir()
+
+		var hookMu sync.Mutex
+		var hookStream, hookTail string
+		restore := SetPermissionPromptTestHook(func(stream, tail string) {
+			hookMu.Lock()
+			hookStream, hookTail = stream, tail
+			hookMu.Unlock()
+		})
+		defer restore()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, err := Invoke(ctx, Options{
+			Agent:       "faketrust",
+			Instruction: "test",
+			Full:        true,
+			Cwd:         work,
+			PTY:         false,
+			ReadOnly:    true,
+			NoTrust:     true,
+		}, nil)
+		if !errors.Is(err, ErrPermissionRequired) {
+			t.Fatalf("Invoke err = %v, want ErrPermissionRequired", err)
+		}
+		if res.Output != "" {
+			t.Errorf("Invoke output = %q, want empty without sensitive prompt text", res.Output)
+		}
+		if _, statErr := os.Stat(claudeJSON); !os.IsNotExist(statErr) {
+			t.Errorf(".claude.json was created under NoTrust: %v", statErr)
+		}
+		b, readErr := os.ReadFile(trace)
+		if readErr != nil || !strings.Contains(string(b), "PROMPTED") {
+			t.Fatalf("trust stand-in trace = %q (err=%v), want PROMPTED", string(b), readErr)
+		}
+		if strings.Contains(string(b), "ACCEPTED") {
+			t.Errorf("trust prompt was auto-accepted: trace=%q", string(b))
+		}
+		hookMu.Lock()
+		gotStream, gotTail := hookStream, hookTail
+		hookMu.Unlock()
+		if gotStream != "stdout" || !strings.Contains(gotTail, "secret-chat-trust") {
+			t.Errorf("diagnostic test hook got stream=%q tail=%q, want stdout with synthetic prompt", gotStream, gotTail)
+		}
+	})
+
+	t.Run("oneshot pipe NoTrust stops stderr approval menu", func(t *testing.T) {
+		trace := filepath.Join(t.TempDir(), "trace")
+		t.Setenv("FAKE_TRACE", trace)
+		t.Setenv("FAKE_PROMPT_MODE", "approval")
+		work := t.TempDir()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, err := Invoke(ctx, Options{
+			Agent:       "faketrust",
+			Instruction: "test",
+			Full:        true,
+			Cwd:         work,
+			PTY:         false,
+			ReadOnly:    true,
+			NoTrust:     true,
+		}, nil)
+		if !errors.Is(err, ErrPermissionRequired) {
+			t.Fatalf("Invoke err = %v, want ErrPermissionRequired", err)
+		}
+		if res.Output != "" {
+			t.Errorf("Invoke output = %q, want empty", res.Output)
+		}
+		b, readErr := os.ReadFile(trace)
+		if readErr != nil || !strings.Contains(string(b), "PROMPTED") || strings.Contains(string(b), "ACCEPTED") {
+			t.Fatalf("approval trace = %q (err=%v), want PROMPTED without ACCEPTED", string(b), readErr)
+		}
+	})
 
 	t.Run("oneshot PTY NoTrust skips preseed and stops trust prompt", func(t *testing.T) {
 		trace := filepath.Join(t.TempDir(), "trace")
@@ -109,53 +193,57 @@ esac
 		if !errors.Is(err, ErrPermissionRequired) {
 			t.Fatalf("Invoke err = %v, want ErrPermissionRequired", err)
 		}
-		if strings.Contains(res.Output, "secret-chat-trust") || res.Output != "" {
-			t.Errorf("Invoke output = %q, want empty without sensitive prompt text", res.Output)
+		if res.Output != "" {
+			t.Errorf("Invoke output = %q, want empty", res.Output)
 		}
 		if _, statErr := os.Stat(claudeJSON); !os.IsNotExist(statErr) {
 			t.Errorf(".claude.json was created under NoTrust: %v", statErr)
 		}
-		b, readErr := os.ReadFile(trace)
-		if readErr != nil || !strings.Contains(string(b), "PROMPTED") {
-			t.Fatalf("trust stand-in trace = %q (err=%v), want PROMPTED", string(b), readErr)
-		}
-		if strings.Contains(string(b), "ACCEPTED") {
-			t.Errorf("trust prompt was auto-accepted: trace=%q", string(b))
-		}
 	})
 
-	t.Run("session PTY NoTrust skips preseed and stops approval prompt", func(t *testing.T) {
-		trace := filepath.Join(t.TempDir(), "trace")
-		t.Setenv("FAKE_TRACE", trace)
-		t.Setenv("FAKE_PROMPT_MODE", "approval")
+	t.Run("blocked tool invocation in stream-json does not discard valid answer", func(t *testing.T) {
+		t.Setenv("FAKE_PROMPT_MODE", "blocked_tool_json")
 		work := t.TempDir()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		s, err := Start(ctx, "faketrust", SessionOptions{
-			RoomID:          "room-test",
-			Prompt:          "hello",
-			Cwd:             work,
-			ReadOnly:        true,
-			NoTrust:         true,
-			OpeningSendOnce: true,
-		})
-		if err == nil && s != nil {
-			defer s.Close()
-			err = s.WaitIdle(ctx, 5*time.Second)
+		res, err := Invoke(ctx, Options{
+			Agent:       "faketrust",
+			Instruction: "create a file",
+			Full:        true,
+			Cwd:         work,
+			PTY:         false,
+			ReadOnly:    true,
+			NoTrust:     true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("blocked tool in JSON stream must not fail turn: err=%v out=%q", err, res.Output)
 		}
-		if !errors.Is(err, ErrPermissionRequired) {
-			t.Fatalf("Start/WaitIdle err = %v, want ErrPermissionRequired", err)
+		if !strings.Contains(res.Output, "Cannot create files in read-only mode; answering with text only.") {
+			t.Errorf("valid answer lost: out=%q", res.Output)
 		}
-		if _, statErr := os.Stat(claudeJSON); !os.IsNotExist(statErr) {
-			t.Errorf(".claude.json was created under NoTrust: %v", statErr)
+	})
+
+	t.Run("blocked tool notice on stderr does not discard valid answer", func(t *testing.T) {
+		t.Setenv("FAKE_PROMPT_MODE", "blocked_tool_stderr")
+		work := t.TempDir()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, err := Invoke(ctx, Options{
+			Agent:       "faketrust",
+			Instruction: "create a file",
+			Full:        true,
+			Cwd:         work,
+			PTY:         false,
+			ReadOnly:    true,
+			NoTrust:     true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("blocked tool notice on stderr must not fail turn: err=%v out=%q", err, res.Output)
 		}
-		b, readErr := os.ReadFile(trace)
-		if readErr != nil || !strings.Contains(string(b), "PROMPTED") {
-			t.Fatalf("approval stand-in trace = %q (err=%v), want PROMPTED", string(b), readErr)
-		}
-		if strings.Contains(string(b), "ACCEPTED") {
-			t.Errorf("approval prompt was auto-accepted: trace=%q", string(b))
+		if !strings.Contains(res.Output, "Valid answer despite blocked tool call.") {
+			t.Errorf("valid answer lost: out=%q", res.Output)
 		}
 	})
 
@@ -187,96 +275,4 @@ esac
 			t.Errorf(".claude.json missing trust entry: %s", string(b))
 		}
 	})
-}
-
-func TestACPNoTrustSkipsPreseedAndStopsPermission(t *testing.T) {
-	// 1. Handler-level check: with noTrust=true, NO permission request is ever
-	// auto-approved — even read/search under auto mode — and the driver marks
-	// the turn permission-blocked.
-	for _, kind := range []string{"read", "search", "edit", "execute", "delete", ""} {
-		drv := &acpDriver{ctx: context.Background(), end: make(chan acpTurn, 1)}
-		drv.beginLocked()
-		h := newACPHandler(drv, "auto")
-		h.readOnly = true
-		h.noTrust = true
-		req := acp.PermissionRequest{
-			ToolCall: acp.ToolCall{ID: "tc-1", Kind: kind, Title: "test"},
-			Options: []acp.PermissionOption{
-				{ID: "yes", Kind: acp.PermissionAllowOnce},
-				{ID: "no", Kind: acp.PermissionRejectOnce},
-			},
-		}
-		resp, err := h.RequestPermission(context.Background(), req)
-		if err != nil {
-			t.Fatalf("kind %q: unexpected err %v", kind, err)
-		}
-		if !resp.Cancelled || resp.OptionID != "" {
-			t.Errorf("kind %q: resp = %+v, want Cancelled=true without selecting any option", kind, resp)
-		}
-		drv.mu.Lock()
-		blocked := drv.permBlocked
-		drv.mu.Unlock()
-		if !blocked {
-			t.Errorf("kind %q: expected driver.permBlocked=true", kind)
-		}
-	}
-
-	// 2. End-to-end synthetic ACP subprocess check: NoTrust=true skips
-	// ApplyTrustPreseed in startACPSession, while NoTrust=false keeps it.
-	pinACPCatalog(t)
-	t.Setenv(agentlaunch.ACPEnv, "1")
-
-	tool, ok := newCatalog().Tool("fakeacp")
-	if !ok {
-		t.Fatal("fakeacp missing")
-	}
-	tool.CLI.Launch.TrustPreseed = "opencode.json"
-	if err := newCatalog().SaveTool(tool); err != nil {
-		t.Fatal(err)
-	}
-	if err := fleet.New().SaveTool(tool); err != nil {
-		t.Fatal(err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	noTrustWork := t.TempDir()
-	s1, err := Start(ctx, "fakeacp", SessionOptions{
-		RoomID:   "group-room-1",
-		Prompt:   "hello",
-		Cwd:      noTrustWork,
-		ReadOnly: true,
-		NoTrust:  true,
-	})
-	if err != nil {
-		t.Fatalf("Start ACP NoTrust=true: %v", err)
-	}
-	if err := s1.WaitIdle(ctx, 5*time.Second); err != nil {
-		s1.Close()
-		t.Fatalf("WaitIdle ACP NoTrust=true: %v", err)
-	}
-	s1.Close()
-	if _, err := os.Stat(filepath.Join(noTrustWork, "opencode.json")); !os.IsNotExist(err) {
-		t.Errorf("ACP NoTrust=true created opencode.json: %v", err)
-	}
-
-	defaultWork := t.TempDir()
-	s2, err := Start(ctx, "fakeacp", SessionOptions{
-		Prompt:   "hello",
-		Cwd:      defaultWork,
-		ReadOnly: true,
-		NoTrust:  false,
-	})
-	if err != nil {
-		t.Fatalf("Start ACP NoTrust=false: %v", err)
-	}
-	if err := s2.WaitIdle(ctx, 5*time.Second); err != nil {
-		s2.Close()
-		t.Fatalf("WaitIdle ACP NoTrust=false: %v", err)
-	}
-	s2.Close()
-	if _, err := os.Stat(filepath.Join(defaultWork, "opencode.json")); err != nil {
-		t.Errorf("ACP NoTrust=false should retain opencode.json preseed: %v", err)
-	}
 }

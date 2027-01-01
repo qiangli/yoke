@@ -588,7 +588,7 @@ func (r execRunner) runPTY(ctx context.Context, cmd *exec.Cmd, agent string, per
 		sink = io.MultiWriter(sink, coach)
 	}
 	if permWatch != nil {
-		sink = permWatch.wrap(sink)
+		sink = permWatch.wrapStream(sink, "pty", 0)
 	}
 	exit, killReason, err := agentpty.Run(cmd, sink, agentpty.Options{
 		OnStart:          func(string) error { return recordDispatch(ctx, cmd) },
@@ -731,7 +731,7 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 	// and notes it. A one-shot rarely loops (the finding), but when it does this
 	// records it for observability + the training seed. Off with BASHY_NO_COACH.
 	var coach *Coach
-	if ReflexEnabled() {
+	if ReflexEnabled() && !r.noTrust {
 		coach = NewLineCoach(DefaultCoachPolicy(), NewCtlSteerer(""))
 		cmd.Stderr = io.MultiWriter(&stderr, coach)
 	}
@@ -754,8 +754,8 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 	cmd.Stdout = captureOutput(runCtx, cmd.Stdout)
 	cmd.Stderr = captureOutput(runCtx, cmd.Stderr)
 	if permWatch != nil {
-		cmd.Stdout = permWatch.wrap(cmd.Stdout)
-		cmd.Stderr = permWatch.wrap(cmd.Stderr)
+		cmd.Stdout = permWatch.wrapStream(cmd.Stdout, "stdout", 0)
+		cmd.Stderr = permWatch.wrapStream(cmd.Stderr, "stderr", 1)
 	}
 	var idleStarted chan struct{}
 	if g := delegation(runCtx); g != nil && g.idle > 0 {
