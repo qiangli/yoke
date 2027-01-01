@@ -1892,6 +1892,7 @@
       machine = localStorage.getItem(preference) || ''
     } catch {}
     restore()
+    askNow();
   }
 
   if (account && window.todayBoards) {
