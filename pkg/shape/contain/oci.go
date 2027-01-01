@@ -71,7 +71,10 @@ const ociWorkdir = "/work"
 var launcherEnv = []string{
 	"PATH", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SystemRoot",
 	"TEMP", "TMP", "TMPDIR", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-	"BASHY_HOME", "CONTAINER_HOST", "BASHY_PODMAN_SYSTEM",
+	"XDG_CACHE_HOME", "BASHY_HOME", "BASHY_BIN_CACHE", "BASHY_ADAPTER_CACHE",
+	"BASHY_PODMAN_SYSTEM", "BASHY_PODMAN_STORE", "CONTAINER_HOST",
+	"CONTAINERS_CONF", "CONTAINERS_CONF_OVERRIDE", "CONTAINERS_STORAGE_CONF",
+	"CONTAINERS_REGISTRIES_CONF",
 }
 
 // BashyOCI routes a sandbox run to `bashy oci run`: bashy's podman engine,
@@ -151,7 +154,7 @@ func (b BashyOCI) Argv(dir string, argv, env []string, s Spec) ([]string, error)
 			"--tmpfs", "/tmp:rw,nosuid,nodev,size=512m",
 			"--unsetenv-all",
 		)
-		if runtime.GOOS == "linux" {
+		if runtime.GOOS == "linux" && os.Geteuid() != 0 {
 			out = append(out, "--userns=keep-id")
 		}
 	}

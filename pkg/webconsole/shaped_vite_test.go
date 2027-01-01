@@ -48,6 +48,7 @@ const viteTestPkgJSON = `{
 type stubNodeRunner struct {
 	probe      nodebuild.ProbeResult
 	buildCalls atomic.Int32
+	lastArgv   []string
 }
 
 func (s *stubNodeRunner) Probe(_ context.Context, _ string) (nodebuild.ProbeResult, error) {
@@ -60,6 +61,7 @@ func (s *stubNodeRunner) Run(_ context.Context, req nodebuild.RunRequest) (nodeb
 		return nodebuild.RunResult{ExitCode: 0}, nil
 	}
 	s.buildCalls.Add(1)
+	s.lastArgv = append([]string(nil), req.Argv...)
 	verBytes, _ := os.ReadFile(filepath.Join(req.WorkDir, "src", "version.txt"))
 	ver := strings.TrimSpace(string(verBytes))
 	if ver == "" {
@@ -200,6 +202,9 @@ func TestViteBuildAndServeWithSPAFallback(t *testing.T) {
 	}
 	if got := runner.buildCalls.Load(); got != 1 {
 		t.Fatalf("expected 1 cached build, got %d", got)
+	}
+	if !strings.Contains(strings.Join(runner.lastArgv, " "), "--base /viteapp/") {
+		t.Fatalf("vite build must pass mount base so deep links resolve assets, got %q", runner.lastArgv)
 	}
 }
 

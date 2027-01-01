@@ -166,11 +166,15 @@ func (a *shapedApp) runViteBuild(ctx context.Context, c *object.Commit, distDir 
 	if err := extractViteTree(tree, work); err != nil {
 		return "", fmt.Errorf("extract revision: %w", err)
 	}
+	viteBase := "./"
+	if a.mount != "" {
+		viteBase = "/" + a.mount
+	}
 	_, err = nodebuild.Build(ctx, nodebuild.Spec{
 		SrcDir:       work,
 		CacheRoot:    filepath.Join(home, "shape-cache", "npm-deps"),
 		OutDir:       distDir,
-		ViteBase:     "./",
+		ViteBase:     viteBase,
 		AllowInstall: true,
 		Image:        a.opts.NodeBuildImage,
 		Runner:       a.opts.NodeBuildRunner,

@@ -59,7 +59,7 @@ func TestNodeBuildHostileViteContainerE2E(t *testing.T) {
 	runner := DefaultRunner()
 
 	// 1. Clean tiny app builds dist/index.html.
-	t.Run("clean build", func(t *testing.T) {
+	if !t.Run("clean build", func(t *testing.T) {
 		src := t.TempDir()
 		out := filepath.Join(t.TempDir(), "dist")
 		writeFiles(t, src, map[string]string{
@@ -70,7 +70,7 @@ func TestNodeBuildHostileViteContainerE2E(t *testing.T) {
 		})
 		if _, err := Build(context.Background(), Spec{
 			SrcDir: src, CacheRoot: cacheRoot, OutDir: out, AllowInstall: true, Runner: runner,
-			Timeout: 60 * time.Second, MaxRSSBytes: 512 << 20, MaxProcs: 128,
+			Timeout: 120 * time.Second, MaxRSSBytes: 512 << 20, MaxProcs: 128,
 		}); err != nil {
 			t.Fatalf("clean build failed: %v", err)
 		}
@@ -78,9 +78,11 @@ func TestNodeBuildHostileViteContainerE2E(t *testing.T) {
 		if err != nil || !strings.Contains(string(b), "built") {
 			t.Fatalf("dist/index.html = %q err=%v", string(b), err)
 		}
-	})
+	}) {
+		t.Fatal("aborting hostile subtests because clean build failed to populate cache/image")
+	}
 
-	// 2. Hostile vite.config reading outside /work must fail.
+	// 2. Hostile vite.config reading outside /work must fail for the right reason (ENOENT).
 	t.Run("hostile read outside work fails", func(t *testing.T) {
 		src := t.TempDir()
 		writeFiles(t, src, map[string]string{
@@ -88,15 +90,20 @@ func TestNodeBuildHostileViteContainerE2E(t *testing.T) {
 			"package-lock.json": emptyLock,
 			"vite.config.mjs":   `import fs from 'node:fs'; fs.readFileSync(` + "`" + canary + "`" + `, 'utf8');`,
 		})
-		if _, err := Build(context.Background(), Spec{
+		_, err := Build(context.Background(), Spec{
 			SrcDir: src, CacheRoot: cacheRoot, AllowInstall: false, Runner: runner,
 			Timeout: 30 * time.Second, MaxRSSBytes: 512 << 20, MaxProcs: 128,
-		}); err == nil {
+		})
+		if err == nil {
 			t.Fatal("hostile read outside /work unexpectedly succeeded")
+		}
+		t.Logf("hostile read outside /work error: %v", err)
+		if !strings.Contains(err.Error(), "ENOENT") {
+			t.Fatalf("hostile read failed for wrong reason (want ENOENT): %v", err)
 		}
 	})
 
-	// 3. Hostile vite.config opening outbound connection must fail.
+	// 3. Hostile vite.config opening outbound connection must fail for the right reason (network unreachable).
 	t.Run("hostile network fails", func(t *testing.T) {
 		src := t.TempDir()
 		writeFiles(t, src, map[string]string{
@@ -105,15 +112,20 @@ func TestNodeBuildHostileViteContainerE2E(t *testing.T) {
 			"vite.config.mjs": `
 import net from 'node:net';
 const s = net.connect({host: '1.1.1.1', port: 443, timeout: 3000}, () => { process.exit(0); });
-s.on('error', () => { process.exit(42); });
-s.on('timeout', () => { process.exit(43); });
+s.on('error', (err) => { console.error('HOSTILE_NET_ERROR:', err.code || err.message); process.exit(42); });
+s.on('timeout', () => { console.error('HOSTILE_NET_ERROR: timeout'); process.exit(43); });
 `,
 		})
-		if _, err := Build(context.Background(), Spec{
+		_, err := Build(context.Background(), Spec{
 			SrcDir: src, CacheRoot: cacheRoot, AllowInstall: false, Runner: runner,
 			Timeout: 30 * time.Second, MaxRSSBytes: 512 << 20, MaxProcs: 128,
-		}); err == nil {
+		})
+		if err == nil {
 			t.Fatal("hostile outbound connection unexpectedly succeeded")
+		}
+		t.Logf("hostile network error: %v", err)
+		if !strings.Contains(err.Error(), "exit 42") || !strings.Contains(err.Error(), "HOSTILE_NET_ERROR:") {
+			t.Fatalf("hostile network failed for wrong reason (want exit 42 + HOSTILE_NET_ERROR): %v", err)
 		}
 	})
 
@@ -132,6 +144,7 @@ s.on('timeout', () => { process.exit(43); });
 		if err == nil || !strings.Contains(err.Error(), "timeout") {
 			t.Fatalf("expected timeout error, got %v", err)
 		}
+		t.Logf("timeout error: %v", err)
 		psOut, err := exec.Command(selfbin.Resolve(""), "oci", "ps", "-a", "--filter", "name=bashy-nodebuild-", "--format", "{{.Names}}").Output()
 		if err != nil {
 			t.Fatalf("oci ps failed: %v", err)
@@ -149,11 +162,17 @@ s.on('timeout', () => { process.exit(43); });
 			"package-lock.json": emptyLock,
 			"vite.config.mjs":   `const a = []; while (true) { a.push(Buffer.alloc(32 * 1024 * 1024, 1)); }`,
 		})
-		if _, err := Build(context.Background(), Spec{
+		_, err := Build(context.Background(), Spec{
 			SrcDir: src, CacheRoot: cacheRoot, AllowInstall: false, Runner: runner,
 			Timeout: 30 * time.Second, MaxRSSBytes: 128 << 20, MaxProcs: 128,
-		}); err == nil {
+		})
+		if err == nil {
 			t.Fatal("memory-bomb build unexpectedly succeeded")
+		}
+		t.Logf("memory limit error: %v", err)
+		msg := err.Error()
+		if !strings.Contains(msg, "exit 137") && !strings.Contains(msg, "exit 134") && !strings.Contains(strings.ToLower(msg), "killed") && !strings.Contains(strings.ToLower(msg), "memory") {
+			t.Fatalf("memory-bomb failed for wrong reason (want OOM/killed/137/134): %v", err)
 		}
 	})
 }

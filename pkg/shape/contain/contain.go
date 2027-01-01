@@ -258,7 +258,9 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	limited := make(chan string, 1)
-	go watch(rctx, cmd.Process.Pid, s, limited)
+	if s.Level != LevelSandbox {
+		go watch(rctx, cmd.Process.Pid, s, limited)
+	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var waitErr error

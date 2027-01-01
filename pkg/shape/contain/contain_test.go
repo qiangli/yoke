@@ -476,4 +476,15 @@ func TestBashyOCIHardenedAndTimeoutCleanup(t *testing.T) {
 	if oci.cleaned.Load() == 0 {
 		t.Fatal("OCICleaner.Cleanup was not called on timeout")
 	}
+
+	// Host launcher env must keep cache/store overrides so bashy oci run and
+	// cleanup see the same engine and storage as bashy oci info.
+	for _, k := range []string{"XDG_CACHE_HOME", "BASHY_BIN_CACHE", "BASHY_ADAPTER_CACHE", "CONTAINERS_STORAGE_CONF", "CONTAINERS_CONF_OVERRIDE"} {
+		if !slices.Contains(launcherEnv, k) {
+			t.Fatalf("launcherEnv missing %q", k)
+		}
+	}
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 && containsArg(got, "--userns=keep-id") {
+		t.Fatalf("rootful Linux must not pass --userns=keep-id: %q", got)
+	}
 }

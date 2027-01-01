@@ -144,10 +144,10 @@ func (r BashyOCIRunner) bin() string {
 // Probe checks engine reachability via `bashy oci info` (which never triggers a
 // silent podman-machine download) and checks whether image is already present.
 func (r BashyOCIRunner) Probe(ctx context.Context, image string) (ProbeResult, error) {
-	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
+	infoCtx, infoCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer infoCancel()
 	bin := r.bin()
-	cmd := exec.CommandContext(pctx, bin, "oci", "info", "--format", "{{.Host.Arch}}")
+	cmd := exec.CommandContext(infoCtx, bin, "oci", "info", "--format", "{{.Host.Arch}}")
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
@@ -167,7 +167,9 @@ func (r BashyOCIRunner) Probe(ctx context.Context, image string) (ProbeResult, e
 	if arch == "" {
 		arch = normalizeArch(runtime.GOARCH)
 	}
-	cached := exec.CommandContext(pctx, bin, "oci", "image", "exists", image).Run() == nil
+	imgCtx, imgCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer imgCancel()
+	cached := exec.CommandContext(imgCtx, bin, "oci", "image", "exists", image).Run() == nil
 	return ProbeResult{
 		EngineReady: true,
 		ImageCached: cached,
@@ -220,9 +222,11 @@ func (r BashyOCIRunner) Run(ctx context.Context, req RunRequest) (RunResult, err
 	if runErr != nil {
 		return RunResult{ExitCode: res.ExitCode, Limited: res.Limited, Output: outStr}, runErr
 	}
-	// Exit 125 is podman / bashy oci's "engine refused / unavailable" status.
-	if res.ExitCode == 125 {
-		return RunResult{ExitCode: 125, Limited: res.Limited, Output: outStr},
+	// Exit 125 is podman / bashy oci's "engine refused / unavailable" status;
+	// exit 127 with a "bashy oci:" diagnostic means the launcher/adapter itself
+	// could not start.
+	if res.ExitCode == 125 || (res.ExitCode == 127 && strings.Contains(outStr, "bashy oci:")) {
+		return RunResult{ExitCode: res.ExitCode, Limited: res.Limited, Output: outStr},
 			&contain.UnavailableError{
 				Level:  contain.LevelSandbox,
 				Reason: UnavailableFix(runtime.GOOS, firstErrorLine(outStr)),
@@ -610,13 +614,21 @@ func Build(ctx context.Context, s Spec) (Result, error) {
 	}
 	defer os.RemoveAll(tmpRoot)
 
-	baseEnv := map[string]string{
-		"PATH":                     containerSafePATH,
-		"HOME":                     "/tmp",
-		"TMPDIR":                   "/tmp",
-		"NODE_ENV":                 "production",
-		"CI":                       "true",
-		"npm_config_cache":         "/tmp/.npm",
+	installEnv := map[string]string{
+		"PATH":                       containerSafePATH,
+		"HOME":                       "/tmp",
+		"TMPDIR":                     "/tmp",
+		"CI":                         "true",
+		"npm_config_cache":           "/tmp/.npm",
+		"npm_config_update_notifier": "false",
+	}
+	buildEnv := map[string]string{
+		"PATH":                       containerSafePATH,
+		"HOME":                       "/tmp",
+		"TMPDIR":                     "/tmp",
+		"NODE_ENV":                   "production",
+		"CI":                         "true",
+		"npm_config_cache":           "/tmp/.npm",
 		"npm_config_update_notifier": "false",
 	}
 
@@ -648,8 +660,8 @@ func Build(ctx context.Context, s Spec) (Result, error) {
 		installRes, err := runner.Run(ctx, RunRequest{
 			Phase:        "install",
 			WorkDir:      installDir,
-			Argv:         []string{"npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"},
-			EnvSet:       baseEnv,
+			Argv:         []string{"npm", "ci", "--ignore-scripts", "--include=dev", "--no-audit", "--no-fund"},
+			EnvSet:       installEnv,
 			Image:        image,
 			AllowNetwork: true,
 			Name:         installName,
@@ -709,7 +721,7 @@ func Build(ctx context.Context, s Spec) (Result, error) {
 		Phase:        "build",
 		WorkDir:      buildDir,
 		Argv:         buildArgv,
-		EnvSet:       baseEnv,
+		EnvSet:       buildEnv,
 		Image:        image,
 		AllowNetwork: false, // strictly offline (--network=none)
 		Name:         buildName,
@@ -972,7 +984,7 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-var errLineRe = regexp.MustCompile(`(?i)error|not found|cannot|failed|refused|denied|enoent|eacces|econn`)
+var errLineRe = regexp.MustCompile(`(?i)error|not found|cannot|failed|refused|denied|enoent|eacces|econn|enetunreach|ehostunreach|out of memory|killed`)
 
 func firstErrorLine(out string) string {
 	fallback := ""

@@ -279,22 +279,28 @@ func TestTwoPhaseIsolationAndCacheIntegrity(t *testing.T) {
 		t.Fatalf("expected 2 runs (install + build), got %d", len(runner.runs))
 	}
 
-	// Verify Phase 1 (install) saw ONLY package.json and package-lock.json, with AllowNetwork=true and --ignore-scripts.
+	// Verify Phase 1 (install) saw ONLY package.json and package-lock.json, with AllowNetwork=true, --ignore-scripts, --include=dev, and without NODE_ENV=production (so devDependencies like vite install).
 	p1 := runner.runs[0]
 	if p1.req.Phase != "install" || !p1.req.AllowNetwork {
 		t.Fatalf("phase 1 mismatch: phase=%q allowNet=%v", p1.req.Phase, p1.req.AllowNetwork)
 	}
-	if !slices.Contains(p1.req.Argv, "--ignore-scripts") {
-		t.Fatalf("phase 1 missing --ignore-scripts: %q", p1.req.Argv)
+	if !slices.Contains(p1.req.Argv, "--ignore-scripts") || !slices.Contains(p1.req.Argv, "--include=dev") {
+		t.Fatalf("phase 1 missing --ignore-scripts or --include=dev: %q", p1.req.Argv)
+	}
+	if p1.req.EnvSet["NODE_ENV"] == "production" {
+		t.Fatalf("phase 1 must not set NODE_ENV=production (skips devDependencies): %v", p1.req.EnvSet)
 	}
 	if slices.Contains(p1.workFiles, "vite.config.js") || slices.Contains(p1.workFiles, ".env") {
 		t.Fatalf("phase 1 mounted app source or secrets: %v", p1.workFiles)
 	}
 
-	// Verify Phase 2 (build) had AllowNetwork=false, no .env*, no symlinks, and --base ./.
+	// Verify Phase 2 (build) had AllowNetwork=false, NODE_ENV=production, no .env*, no symlinks, and --base ./.
 	p2 := runner.runs[1]
 	if p2.req.Phase != "build" || p2.req.AllowNetwork {
 		t.Fatalf("phase 2 must be offline: phase=%q allowNet=%v", p2.req.Phase, p2.req.AllowNetwork)
+	}
+	if p2.req.EnvSet["NODE_ENV"] != "production" {
+		t.Fatalf("phase 2 must set NODE_ENV=production: %v", p2.req.EnvSet)
 	}
 	for _, forbidden := range []string{".env", ".env.local", ".ENV", "src/.env.prod", "leak-link.txt"} {
 		if slices.Contains(p2.workFiles, forbidden) {
