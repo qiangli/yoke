@@ -388,12 +388,12 @@ func TestRoomRoutesHideDirectChats(t *testing.T) {
 			}
 		case ev.Kind == "turn" && ev.Speaker == fixtureToA:
 			gotToA = true
-			if ev.Status != statusOK || ev.Text != "ws parity reply" || ev.To != "" || len(ev.AlsoTo) != 0 {
+			if ev.Status != statusOK || ev.Text != "ws parity reply [codex]" || ev.To != "" || len(ev.AlsoTo) != 0 {
 				t.Errorf("ws turnA event = %+v", ev)
 			}
 		case ev.Kind == "turn" && ev.Speaker == fixtureToB:
 			gotToB = true
-			if ev.Status != statusOK || ev.Text != "ws parity reply" || ev.To != "" || len(ev.AlsoTo) != 0 {
+			if ev.Status != statusOK || ev.Text != "ws parity reply [claude]" || ev.To != "" || len(ev.AlsoTo) != 0 {
 				t.Errorf("ws turnB event = %+v", ev)
 			}
 		case ev.Kind == "turn" && ev.Speaker == fixtureCc:
