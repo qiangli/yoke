@@ -14,6 +14,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/dispatch"
+	"github.com/qiangli/yoke/pkg/ladder"
 	"github.com/spf13/cobra"
 )
 
@@ -34,6 +35,12 @@ func TestHandoffFromConsole(t *testing.T) {
 		t.Fatal(err)
 	}
 	scorecardEndFixture(t)
+	old := managerReviewRoster
+	t.Cleanup(func() { managerReviewRoster = old })
+	available := false
+	managerReviewRoster = func() ([]ladder.Entrant, error) {
+		return []ladder.Entrant{{Agent: "builder", Vendor: "one", Band: 4}, {Agent: "other", Vendor: "one", Band: 4}, {Agent: "Ada", Vendor: "two", Band: 4, Free: available}}, nil
+	}
 	t.Setenv("BASHY_ASK_DIR", t.TempDir())
 	t.Setenv("BASHY_COORD_DIR", t.TempDir())
 	// The console has no terminal and holds no lease of the sprint.
@@ -86,6 +93,7 @@ func TestHandoffFromConsole(t *testing.T) {
 		if tc.root != "" {
 			roots = []string{tc.root}
 		}
+		available = tc.name != "no reviewer"
 		set(tc.reviewer, roots...)
 		err := HandoffFromConsole(t.Context(), open, tc.owner, 1, tc.member)
 		if err == nil || tc.want != nil && !errors.Is(err, tc.want) {
@@ -135,14 +143,33 @@ func TestHandoffFromConsole(t *testing.T) {
 		t.Fatalf("same name: %v %v, stopped %q", err, serr, b.stopped)
 	}
 	edit(func(s *weaveStory) { s.Lease.Instance = was })
+	p.Backend = racingBackend{b, func() { edit(func(s *weaveStory) { s.Reviewer = "another" }) }}
+	err = HandoffFromConsole(t.Context(), open, "sam", 1, "builder")
+	if s, serr := sprintOwnerSnapshot(1); !errors.Is(err, ErrSprintManagerChanged) || serr != nil || s.Reviewer != "another" || s.Lease == nil || b.stopped != "manager-3" {
+		t.Fatalf("reviewer race: %v %v %+v, stopped %q", err, serr, s, b.stopped)
+	}
+	oldRoles := bus.HostRoles
+	t.Cleanup(func() { bus.HostRoles = oldRoles })
+	for i, member := range []string{"builder", "Ada"} {
+		set("assistant", root)
+		p.Backend = racingBackend{b, func() {
+			bus.HostRoles = func() []bus.HostRole { return []bus.HostRole{{Label: "steward", Holder: member}} }
+		}}
+		err = HandoffFromConsole(t.Context(), open, "sam", 1, "builder")
+		if s, serr := sprintOwnerSnapshot(1); !errors.Is(err, ErrSprintManagerChanged) || serr != nil || s.Reviewer != "assistant" || s.Lease == nil || b.stopped != fmt.Sprintf("manager-%d", 4+i) {
+			t.Fatalf("new steward %s: %v %v %+v, stopped %q", member, err, serr, s, b.stopped)
+		}
+		bus.HostRoles = oldRoles
+	}
 	p.Backend, b.started = b, 0
+	set("assistant", root)
 
 	if err := HandoffFromConsole(t.Context(), open, "sam", 1, "builder"); err != nil {
 		t.Fatal(err)
 	}
 	s, err := sprintOwnerSnapshot(1)
 	sessions, serr := p.Sessions()
-	if err != nil || serr != nil || len(sessions) != 1 || s.Lease != nil || s.PoolLease != sessions[0].Lease || !strings.HasPrefix(s.Continuity, "to manager-1: Take sprint 1.") {
+	if err != nil || serr != nil || len(sessions) != 1 || s.Lease != nil || s.Reviewer != "Ada" || s.PoolLease != sessions[0].Lease || !strings.HasPrefix(s.Continuity, "to manager-1: Take sprint 1.") {
 		t.Fatalf("%+v %+v %v %v", s, sessions, err, serr)
 	}
 	if r := sessions[0].Request; r.Member != "m-1" || r.Role != "manager" || r.Sprint != 1 || storyRootIdentity(r.Repo) != storyRootIdentity(root) {

@@ -65,7 +65,7 @@ func setupTeamRoles(t *testing.T) *teamRolesEnv {
 	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
 		return []role.SprintSeat{{Number: 12, Open: true, Title: "Private garden plan", Liveness: role.LivenessVacant}}, nil
 	}
-	teamSprintReview = func(int64) (string, string, error) { return "assistant", "silas-tm", nil }
+	teamSprintReview = func(int64) (string, string, error) { return "silas-tm", "silas-tm", nil }
 	teamHandoffSprint = func(_ context.Context, _ func(context.Context) (*agentpool.Pool, error), owner string, sprint int64, member string) error {
 		e.handed = append(e.handed, owner+" "+member)
 		return nil
@@ -232,10 +232,10 @@ func TestTeamChangeManager(t *testing.T) {
 		t.Fatal(why)
 	}
 	teamSprintReview = func(int64) (string, string, error) { return "", "", weave.ErrSprintNoReviewer }
-	if code, body := e.change(`{"role":"conductor:12","name":"yara-tm"}`, e.owner); code != http.StatusConflict || !strings.Contains(body, "Choose your personal assistant first") {
+	if code, body := e.change(`{"role":"conductor:12","name":"yara-tm"}`, e.owner); code != http.StatusConflict || !strings.Contains(body, "No independent reviewer is available") {
 		t.Fatal(code, body)
 	}
-	teamSprintReview = func(int64) (string, string, error) { return "assistant", "silas-tm", nil }
+	teamSprintReview = func(int64) (string, string, error) { return "silas-tm", "silas-tm", nil }
 	if err := e.pool.Release(t.Context(), leased.Lease); err != nil {
 		t.Fatal(err)
 	}
@@ -246,6 +246,7 @@ func TestTeamChangeManager(t *testing.T) {
 	}{
 		{fmt.Errorf("%w but steer failed", weave.ErrHandoffRecorded), http.StatusOK, "is now the manager of Sprint 12 but did not get the message"},
 		{weave.ErrSprintManagerChanged, http.StatusConflict, "another manager in the meantime"},
+		{weave.ErrCoordinatorManager, http.StatusConflict, "Choose another member"},
 	} {
 		teamHandoffSprint = func(context.Context, func(context.Context) (*agentpool.Pool, error), string, int64, string) error {
 			return tc.err

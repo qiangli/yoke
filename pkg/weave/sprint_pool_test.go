@@ -85,6 +85,17 @@ func TestSprintPoolHandoff(t *testing.T) {
 					t.Fatal(err, b.started)
 				}
 			}
+			// A protected binding cannot be selected from either warm or cold
+			// inventory, even if the other qualified member is not enabled.
+			oldRoles := bus.HostRoles
+			t.Cleanup(func() { bus.HostRoles = oldRoles })
+			bus.HostRoles = func() []bus.HostRole { return []bus.HostRole{{Label: "assistant", Holder: "builder"}} }
+			p.Agents = append(p.Agents, dispatch.Agent{Name: "disabled", Tool: "fixture", Band: 4})
+			if err := handoff("band:L4"); err == nil || b.started != minWarm {
+				t.Fatalf("protected %s manager: %v, started %d", mode, err, b.started)
+			}
+			p.Agents = p.Agents[:1]
+			bus.HostRoles = oldRoles
 			if err := handoff("band:L4"); err != nil {
 				t.Fatal(err)
 			}
@@ -233,6 +244,22 @@ func TestSprintPoolHandoffToMember(t *testing.T) {
 	if b.started != 0 {
 		t.Fatal("a refused handoff started a session")
 	}
+	// A nick and a member ID must not bypass the same guard as a direct name.
+	oldRoles := bus.HostRoles
+	t.Cleanup(func() { bus.HostRoles = oldRoles })
+	bus.HostRoles = func() []bus.HostRole {
+		return []bus.HostRole{{Label: "assistant", Holder: "builder"}, {Label: "steward", Holder: "other"}}
+	}
+	for _, name := range []string{"member:builder", "member:Bea", "member:m-1", "member:other", "band:L4"} {
+		want := "explicit request"
+		if name == "band:L4" {
+			want = "no independent manager"
+		}
+		if err := handoff("--to", name, "--reviewer", "Ada", "--yolo"); err == nil || !strings.Contains(err.Error(), want) || b.started != 0 {
+			t.Fatalf("protected %s, started %d: %v", name, b.started, err)
+		}
+	}
+	bus.HostRoles = oldRoles
 	if err := handoff("--to", "member:bea", "--reviewer", "Ada", "--yolo"); err != nil {
 		t.Fatal(err)
 	}

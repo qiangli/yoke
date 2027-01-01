@@ -213,8 +213,10 @@ func teamRoleError(role, nick string, err error) (int, string) {
 		return http.StatusConflict, err.Error()
 	case errors.Is(err, meet.ErrStewardConfirm):
 		return http.StatusBadRequest, "Type the number shown to confirm. Nothing was changed."
+	case errors.Is(err, weave.ErrCoordinatorManager):
+		return http.StatusConflict, "The assistant and steward need your explicit personal request to manage a sprint. Choose another member or report the blocker."
 	case errors.Is(err, weave.ErrSprintNoReviewer):
-		return http.StatusConflict, "Nobody checks this sprint's work yet. Choose your personal assistant first, then the manager."
+		return http.StatusConflict, "No independent reviewer is available. Enable a member from a different vendor at or above the manager’s level, then try again."
 	case errors.Is(err, weave.ErrSprintReviewer):
 		return http.StatusConflict, nick + " checks this sprint's work, so cannot also manage it."
 	case errors.Is(err, weave.ErrSprintManagerChanged):

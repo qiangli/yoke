@@ -14,6 +14,7 @@ import (
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/dispatch"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/spf13/cobra"
 )
 
@@ -63,7 +64,7 @@ func sprintCallerHolds(s *weaveStory, c bus.ProvenCaller) bool {
 	})
 }
 
-func leaseSprintSeat(cmd *cobra.Command, s *weaveStory, to, vendor string) (agentpool.Session, error) {
+func leaseSprintSeat(cmd *cobra.Command, s *weaveStory, to, vendor, reviewer string) (agentpool.Session, error) {
 	id := s.ID
 	var member string
 	var band int
@@ -83,6 +84,33 @@ func leaseSprintSeat(cmd *cobra.Command, s *weaveStory, to, vendor string) (agen
 	if err != nil {
 		return agentpool.Session{}, err
 	}
+	var allowed map[string]bool
+	if member != "" {
+		a, err := p.ResolveMember(member)
+		if err != nil {
+			return agentpool.Session{}, err
+		}
+		if fleet.SameMember(a.Name, reviewMember(reviewer)) {
+			return agentpool.Session{}, ErrSprintReviewer
+		}
+		if err := checkDeliveryMandate(id, "", a.Name, "manage"); err != nil {
+			if _, ok := consoleCaller(cmd); ok {
+				return agentpool.Session{}, ErrCoordinatorManager
+			}
+			return agentpool.Session{}, err
+		}
+	} else {
+		allowed = map[string]bool{}
+		judge := reviewMember(reviewer)
+		for _, a := range p.Agents {
+			if role, _ := deliverySeat(a.Name); role == "" && !fleet.SameMember(a.Name, judge) {
+				allowed[a.Name] = true
+			}
+		}
+		if len(allowed) == 0 && len(p.Agents) > 0 {
+			return agentpool.Session{}, fmt.Errorf("no independent manager is available. Enable another member or report the blocker")
+		}
+	}
 	if console, ok := consoleCaller(cmd); ok {
 		return p.LeaseManagerForOwner(cmd.Context(), agentpool.Request{Sprint: id, Role: "manager", Repo: console.repo, Member: member})
 	}
@@ -92,13 +120,19 @@ func leaseSprintSeat(cmd *cobra.Command, s *weaveStory, to, vendor string) (agen
 			return agentpool.Session{}, err
 		}
 	}
-	seat, err := p.Lease(agentpool.WithYoloFlag(cmd), agentpool.Request{Sprint: id, Role: "manager", Vendor: vendor, Repo: repo, Band: band, Member: member})
+	seat, err := p.Lease(agentpool.WithYoloFlag(cmd), agentpool.Request{Sprint: id, Role: "manager", Vendor: vendor, Repo: repo, Band: band, Member: member, AllowedBindings: allowed})
 	if !errors.Is(err, agentpool.ErrNoBindings) {
 		return seat, err
 	}
 	// The pool is opt-in. Ask once across retries without enabling anything.
 	name := "AGENT"
-	if picks := dispatch.Match(time.Now(), []dispatch.Item{{Band: band, Repo: repo}}, p.Agents, p.Limits); len(picks) > 0 {
+	var candidates []dispatch.Agent
+	for _, a := range p.Agents {
+		if allowed == nil || allowed[a.Name] {
+			candidates = append(candidates, a)
+		}
+	}
+	if picks := dispatch.Match(time.Now(), []dispatch.Item{{Band: band, Repo: repo}}, candidates, p.Limits); len(picks) > 0 {
 		name = picks[0].Agent.Name
 	}
 	r, raiseErr := ask.RaiseNeed(ask.NeedSpec{

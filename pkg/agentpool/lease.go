@@ -64,6 +64,8 @@ type Request struct {
 	// sprint's lease has neither: the sprint outlives whoever started it.
 	For time.Duration `json:"-"`
 
+	AllowedBindings map[string]bool `json:"-"` // nil permits any binding, including warm sessions
+
 	// Triage prefers a tool outside the reporting set, subject to capacity.
 	AvoidTools []string `json:"-"`
 }
@@ -92,7 +94,7 @@ func cleanTask(raw string) string {
 
 // Bind enables a member by name, nick or id in settings.json.
 func (p *Pool) Bind(ctx context.Context, name string) (dispatch.Agent, error) {
-	agent, err := p.member(name)
+	agent, err := p.ResolveMember(name)
 	if err != nil {
 		return dispatch.Agent{}, err
 	}
@@ -111,7 +113,7 @@ func (p *Pool) Bind(ctx context.Context, name string) (dispatch.Agent, error) {
 // Unbind removes a member by name, nick or id from settings.json. It refuses
 // while the member holds a working lease, naming the release command that ends it.
 func (p *Pool) Unbind(ctx context.Context, name string) (dispatch.Agent, error) {
-	agent, err := p.member(name)
+	agent, err := p.ResolveMember(name)
 	if err != nil {
 		return dispatch.Agent{}, err
 	}
@@ -144,7 +146,7 @@ var ErrNotWorking = errors.New("not working right now")
 // Release path so the inventory record stays consistent. It is intended for
 // the owner's explicit stop action on the Team page.
 func (p *Pool) StopMember(ctx context.Context, name string) (string, error) {
-	agent, err := p.member(name)
+	agent, err := p.ResolveMember(name)
 	if err != nil {
 		return "", err
 	}
@@ -200,7 +202,7 @@ func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 		r.TaskSprint = room.TaskSprint(r.Task)
 	}
 	if r.Member != "" {
-		a, err := p.member(r.Member)
+		a, err := p.ResolveMember(r.Member)
 		if err != nil {
 			return Session{}, err
 		}
@@ -304,7 +306,7 @@ func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 			for _, options := range [][]dispatch.Agent{warm, p.candidates(s)} {
 				var candidates []dispatch.Agent
 				for _, a := range options {
-					if waiting(a.Name) {
+					if waiting(a.Name) || r.AllowedBindings != nil && !r.AllowedBindings[a.Name] {
 						continue
 					}
 					if r.Role == "triage" && (a.Band >= 4 || pass == 0 && slices.Contains(r.AvoidTools, a.Tool)) {
@@ -335,7 +337,7 @@ func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 			}) {
 				var unbound []dispatch.Agent
 				for _, a := range p.Agents {
-					if matchesVendor(vendor, a) {
+					if matchesVendor(vendor, a) && (r.AllowedBindings == nil || r.AllowedBindings[a.Name]) {
 						unbound = append(unbound, a)
 					}
 				}
@@ -556,8 +558,8 @@ func memberID(a dispatch.Agent) string {
 	return a.Name
 }
 
-// member resolves an exact name or id first, then a nick in any case.
-func (p *Pool) member(name string) (dispatch.Agent, error) {
+// ResolveMember resolves an exact name or id first, then a nick in any case.
+func (p *Pool) ResolveMember(name string) (dispatch.Agent, error) {
 	name = strings.TrimSpace(name)
 	var nicks []dispatch.Agent
 	for _, a := range p.Agents {

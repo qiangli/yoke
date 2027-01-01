@@ -1661,6 +1661,9 @@ Use distinct seats even when one tool runs both. For example:
 				return fmt.Errorf("--circle and --vendor go with --to band:L4; a member already has its tool")
 			}
 			var before *weaveStory
+			var managerName, reviewName string
+			var managerRole, reviewRole handoffRole
+			console, fromConsole := consoleCaller(cmd)
 			if to != "" {
 				// Refuse a named one-shot before leasing a pool member or releasing the incumbent.
 				if circle == "" && !strings.HasPrefix(to, "band:") {
@@ -1671,6 +1674,13 @@ Use distinct seats even when one tool runs both. For example:
 					if canonical, ok := canonicalFleetAgentName(target); ok {
 						target = canonical
 					}
+					managerName = target
+					managerRole = handoffRoleOf(target)
+					if !sprintPoolTarget(to) {
+						if err := checkDeliveryMandate(id, "", target, "manage"); err != nil {
+							return err
+						}
+					}
 					if err := bus.CheckRoleSession(target); err != nil {
 						return err
 					}
@@ -1678,6 +1688,17 @@ Use distinct seats even when one tool runs both. For example:
 				// Checked before any seat is leased, so a refusal costs nothing.
 				before, err = sprintOwnerSnapshot(id)
 				if err != nil {
+					return err
+				}
+				if fromConsole && before.Reviewer != console.previousReviewer {
+					return ErrSprintManagerChanged
+				}
+				reviewName = reviewer
+				if reviewName == "" {
+					reviewName = before.Reviewer
+				}
+				reviewRole = handoffRoleOf(reviewMember(reviewName))
+				if err := checkHandoffReviewer(id, managerName, reviewer, before.Reviewer, fromConsole); err != nil {
 					return err
 				}
 				if err := sprintDispatchReadyError("sprint handoff", before, story, unprepared); err != nil {
@@ -1691,7 +1712,6 @@ Use distinct seats even when one tool runs both. For example:
 			}
 			var acquired string
 			var handoffSeatAgent string
-			console, fromConsole := consoleCaller(cmd)
 			var caller bus.ProvenCaller
 			if !fromConsole {
 				caller, _ = proveSprintCaller()
@@ -1717,12 +1737,13 @@ Use distinct seats even when one tool runs both. For example:
 						return err
 					}
 				} else {
-					seat, err := leaseSprintSeat(cmd, before, to, vendor)
+					seat, err := leaseSprintSeat(cmd, before, to, vendor, reviewer)
 					if err != nil {
 						return err
 					}
 					to, acquired = seat.ID, seat.Lease
 					handoffSeatAgent = seat.Agent.Name
+					managerName = seat.Agent.Name
 				}
 			} else if circle != "" {
 				return fmt.Errorf("--circle requires --to band:L4")
@@ -1739,7 +1760,9 @@ Use distinct seats even when one tool runs both. For example:
 				who := weaveStoryConductorName(s, "")
 				// Starting a member takes a while. If the sprint went to
 				// another manager meanwhile, that one keeps it.
-				if acquired != "" && circle == "" && !sameSprintManager(before, s) {
+				if to != "" && (before.Reviewer != s.Reviewer ||
+					acquired != "" && circle == "" && !sameSprintManager(before, s) ||
+					handoffRoleOf(managerName) != managerRole || handoffRoleOf(reviewMember(reviewName)) != reviewRole) {
 					return "", fmt.Errorf("%w; see bashy sprint show %d", ErrSprintManagerChanged, id)
 				}
 				if err := sprintUnansweredGate(s, "hand off"); err != nil {
@@ -1761,12 +1784,9 @@ Use distinct seats even when one tool runs both. For example:
 					}
 				}
 				if reviewer != "" {
-					if s.Reviewer != "" && !strings.EqualFold(s.Reviewer, reviewer) {
-						return "", fmt.Errorf("reviewer already set to %s", s.Reviewer)
-					}
 					holder := sprintReviewerHolder(reviewer)
-					if strings.EqualFold(holder, sprintReviewerHolder(to)) && s.Reviewer == "" {
-						return "", fmt.Errorf("choose distinct worker and reviewer seats")
+					if strings.EqualFold(holder, sprintReviewerHolder(to)) {
+						return "", ErrSprintReviewer
 					}
 					if err := validateSprintOwner(holder); err != nil {
 						return "", fmt.Errorf("reviewer: %w", err)
