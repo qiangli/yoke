@@ -59,35 +59,43 @@ const buildConfinedOS = "darwin"
 var buildOS = runtime.GOOS
 
 type nodePackage struct {
-	Scripts              map[string]string
-	Dependencies         map[string]string
-	DevDependencies      map[string]string
-	OptionalDependencies map[string]string
+	Scripts  map[string]string
+	declared map[string]any // the non-empty dependencyKeys
 }
+
+// dependencyKeys are the package.json fields that decide what is installed.
+var dependencyKeys = []string{"dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides"}
 
 // dependencies renders the declared dependency sets in a stable form, "" for
 // none.
 func (p nodePackage) dependencies() string {
-	if len(p.Dependencies)+len(p.DevDependencies)+len(p.OptionalDependencies) == 0 {
+	if len(p.declared) == 0 {
 		return ""
 	}
-	b, _ := json.Marshal([]map[string]string{p.Dependencies, p.DevDependencies, p.OptionalDependencies})
+	b, _ := json.Marshal(p.declared)
 	return string(b)
 }
 
 // buildScripts are the scripts `npm run build` runs.
 var buildScripts = []string{"prebuild", "build", "postbuild"}
 
-// buildInputs is what a commit says the build runs.
+// buildInputs is what a commit says the build runs and installs.
 type buildInputs struct {
 	scripts map[string]string
-	npmrc   string // fileState of .npmrc
+	npmrc   string                 // fileState of .npmrc
+	deps    string                 // nodePackage.dependencies
+	locks   [len(lockfiles)]string // fileState of each lockfile
+	err     error                  // of package.json
 }
 
 // readBuildInputs reads dir. An unreadable package.json states no build step.
 func readBuildInputs(dir string) buildInputs {
-	p, _ := readPackage(dir)
-	return buildInputs{scripts: p.Scripts, npmrc: fileState(filepath.Join(dir, ".npmrc"))}
+	p, err := readPackage(dir)
+	in := buildInputs{scripts: p.Scripts, npmrc: fileState(filepath.Join(dir, ".npmrc")), deps: p.dependencies(), err: err}
+	for i, name := range lockfiles {
+		in.locks[i] = fileState(filepath.Join(dir, name))
+	}
+	return in
 }
 
 // fileState describes path without following a link: "" when it is absent.
@@ -144,12 +152,20 @@ func readPackage(dir string) (nodePackage, error) {
 	if err == nil {
 		var doc map[string]json.RawMessage
 		err = json.Unmarshal(b, &doc)
-		for key, into := range map[string]*map[string]string{
-			"scripts": &p.Scripts, "dependencies": &p.Dependencies,
-			"devDependencies": &p.DevDependencies, "optionalDependencies": &p.OptionalDependencies,
-		} {
-			if raw, ok := doc[key]; ok && err == nil {
-				err = json.Unmarshal(raw, into)
+		if raw, ok := doc["scripts"]; ok && err == nil {
+			err = json.Unmarshal(raw, &p.Scripts)
+		}
+		for _, key := range dependencyKeys {
+			raw, ok := doc[key]
+			if !ok || err != nil {
+				continue
+			}
+			var set map[string]any
+			if err = json.Unmarshal(raw, &set); err == nil && len(set) > 0 {
+				if p.declared == nil {
+					p.declared = map[string]any{}
+				}
+				p.declared[key] = set
 			}
 		}
 	}
@@ -159,7 +175,7 @@ func readPackage(dir string) (nodePackage, error) {
 	return p, nil
 }
 
-var lockfiles = []string{"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"}
+var lockfiles = [...]string{"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"}
 
 // appBuild builds the candidate in its own isolated clone, so nothing the
 // build writes reaches the clone the checks are graded in. A nil check means
@@ -208,8 +224,12 @@ func appBuild(ctx context.Context, o Options, base buildInputs) (*evidence.Check
 	if err := os.RemoveAll(modules); err != nil {
 		return nil, "", err
 	}
-	if want := pkg.dependencies(); want != "" {
-		if reason := installedDependencies(dir, o.DepsDir, want); reason != "" {
+	// Compared always: removing the last dependency is a change too.
+	if reason := changedDependencies(base, readBuildInputs(dir), o.DepsDir); reason != "" {
+		return refuse(reason)
+	}
+	if pkg.dependencies() != "" {
+		if reason := missingDependencies(dir, o.DepsDir); reason != "" {
 			return refuse(reason)
 		}
 		if err := os.CopyFS(modules, os.DirFS(filepath.Join(o.DepsDir, "node_modules"))); err != nil {
@@ -291,35 +311,43 @@ func buildTool(ctx context.Context) (string, []string, error) {
 	return npm, folders, nil
 }
 
-// installedDependencies says why the dependencies installed in checkout cannot
-// build the candidate in dir, or "" when they can.
-func installedDependencies(dir, checkout, want string) string {
+// changedDependencies compares the candidate's declarations and lockfiles with
+// the trusted source's, and says what differs, or "". The trusted source is the
+// app's source checkout, where the dependencies are installed, else the base.
+func changedDependencies(base, cand buildInputs, checkout string) string {
+	trusted, where := base, "the current version"
+	if checkout != "" {
+		trusted, where = readBuildInputs(checkout), checkout
+	}
+	what := ""
+	if trusted.err != nil || trusted.deps != cand.deps {
+		what = "package.json"
+	}
+	for i, name := range lockfiles {
+		if what == "" && trusted.locks[i] != cand.locks[i] {
+			what = name
+		}
+	}
+	if what == "" {
+		return ""
+	}
+	return fmt.Sprintf("the candidate changes the dependencies: %s differs from %s; verify does not download dependencies, so it cannot build this candidate: make the change without changing dependencies or lockfiles", what, where)
+}
+
+// missingDependencies says why checkout has nothing to build the candidate in
+// dir with, or "".
+func missingDependencies(dir, checkout string) string {
 	where := checkout
 	if where == "" {
 		where = "the app's source checkout"
+	} else if st, err := os.Stat(filepath.Join(checkout, "node_modules")); err == nil && st.IsDir() {
+		return ""
 	}
 	install := "bashy npm install --no-package-lock"
 	if _, err := os.Stat(filepath.Join(dir, "package-lock.json")); err == nil {
 		install = "bashy npm ci"
 	}
-	fix := fmt.Sprintf("verify does not download dependencies; run `%s` in %s, then verify again", install, where)
-	if checkout == "" {
-		return "dependencies are not installed: " + fix
-	}
-	if st, err := os.Stat(filepath.Join(checkout, "node_modules")); err != nil || !st.IsDir() {
-		return "dependencies are not installed: " + fix
-	}
-	have, err := readPackage(checkout)
-	same := err == nil && have.dependencies() == want
-	for _, name := range lockfiles {
-		a, _ := os.ReadFile(filepath.Join(dir, name))
-		b, _ := os.ReadFile(filepath.Join(checkout, name))
-		same = same && string(a) == string(b)
-	}
-	if !same {
-		return fmt.Sprintf("the candidate changes the dependencies, which differ from those installed in %s; verify does not download dependencies, so it cannot build this candidate: make the change without changing dependencies or lockfiles", checkout)
-	}
-	return ""
+	return fmt.Sprintf("dependencies are not installed: verify does not download dependencies; run `%s` in %s, then verify again", install, where)
 }
 
 // buildRun runs one build command on dir under `bashy contain` with no network

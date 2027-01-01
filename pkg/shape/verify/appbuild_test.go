@@ -236,6 +236,66 @@ func TestVerifyBuildScriptIsFrozen(t *testing.T) {
 	}
 }
 
+// The first reason named where no build can run is that one, not a dependency
+// the principal would install for nothing.
+func TestVerifyBuildUnconfinedRefusesBeforeDependencies(t *testing.T) {
+	useNPM(t, true)
+	old := buildOS
+	buildOS = "linux"
+	t.Cleanup(func() { buildOS = old })
+	app := map[string]string{"package.json": withDeps}
+	for _, checkout := range []string{"", tree(t, app), tree(t, map[string]string{"package.json": withBuild})} {
+		r, runs := verifyApp(t, appCase{base: app, deps: checkout})
+		wantRefused(t, r, runs, "cannot be confined on linux")
+	}
+}
+
+// The declarations and lockfiles are compared with the trusted source always,
+// also when the candidate declares nothing.
+func TestVerifyBuildRefusesChangedDependencies(t *testing.T) {
+	useNPM(t, true)
+	installed := map[string]string{"package.json": withDeps, "node_modules/dep/index.js": "installed\n"}
+	locked := map[string]string{"package.json": withBuild, "package-lock.json": "{}\n"}
+	outside := filepath.Join(t.TempDir(), "lock")
+	if err := os.WriteFile(outside, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]appCase{
+		"last dependency removed": {base: map[string]string{"package.json": withDeps},
+			cand: map[string]string{"package.json": withBuild}, deps: tree(t, installed)},
+		"removed, no checkout": {base: map[string]string{"package.json": withDeps},
+			cand: map[string]string{"package.json": withBuild}},
+		"lockfile changed":              {base: locked, cand: map[string]string{"package-lock.json": `{"changed":true}`}, deps: tree(t, locked)},
+		"lockfile changed, no checkout": {base: locked, cand: map[string]string{"package-lock.json": `{"changed":true}`}},
+		"empty lockfile added": {base: map[string]string{"package.json": withBuild},
+			cand: map[string]string{"yarn.lock": ""}},
+		"lockfile linked": {base: locked, link: map[string]string{"package-lock.json": outside}, deps: tree(t, locked)},
+		"peer dependency added": {base: map[string]string{"package.json": withBuild},
+			cand: map[string]string{"package.json": `{"scripts":{"build":"vite build"},"peerDependencies":{"x":"1"}}`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, runs := verifyApp(t, c)
+			if !confined() {
+				wantRefused(t, r, runs, "cannot be confined")
+				return
+			}
+			wantRefused(t, r, runs, "changes the dependencies")
+		})
+	}
+
+	// No dependencies and no change: no node_modules needed.
+	for name, c := range map[string]appCase{
+		"no checkout":      {base: locked},
+		"checkout":         {base: locked, deps: tree(t, locked)},
+		"empty dependency": {base: map[string]string{"package.json": `{"scripts":{"build":"vite build"},"dependencies":{}}`}, cand: map[string]string{"package.json": withBuild}},
+	} {
+		r, _ := verifyApp(t, c)
+		if r.Passed() != confined() {
+			t.Fatalf("%s: %+v", name, r.Record)
+		}
+	}
+}
+
 func TestVerifyWithoutBuildStepPasses(t *testing.T) {
 	useNPM(t, false) // no build tool is needed
 	for name, base := range map[string]map[string]string{
@@ -294,20 +354,6 @@ func TestVerifyBuildUsesOnlyInstalledDependencies(t *testing.T) {
 	r, runs = verifyApp(t, appCase{base: app, deps: checkout,
 		cand: map[string]string{"package-lock.json": `{"changed":true}`}})
 	wantRefused(t, r, runs, "changes the dependencies")
-}
-
-// The first reason named where no build can run is that one, not a dependency
-// the principal would install for nothing.
-func TestVerifyBuildUnconfinedRefusesBeforeDependencies(t *testing.T) {
-	useNPM(t, true)
-	old := buildOS
-	buildOS = "linux"
-	t.Cleanup(func() { buildOS = old })
-	app := map[string]string{"package.json": withDeps}
-	for _, checkout := range []string{"", tree(t, app), tree(t, map[string]string{"package.json": withBuild})} {
-		r, runs := verifyApp(t, appCase{base: app, deps: checkout})
-		wantRefused(t, r, runs, "cannot be confined on linux")
-	}
 }
 
 // A link for package.json would have the verifier write outside the clone.
