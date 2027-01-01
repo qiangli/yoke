@@ -20,6 +20,9 @@ func todayFixture(t *testing.T) *[]room.Card {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("BASHY_HOME", t.TempDir())
 	t.Setenv("BASHY_AGENT_MEMORY_DIR", t.TempDir())
+	for _, key := range []string{"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", "BASHY_INSTANCE", "BASHY_PRINCIPAL"} {
+		t.Setenv(key, "")
+	}
 	old, c, send := role.SprintSeats, todayCards, todaySteer
 	t.Cleanup(func() { role.SprintSeats, todayCards, todaySteer = old, c, send })
 	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
