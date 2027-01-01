@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,7 +25,84 @@ import (
 	"github.com/chromedp/chromedp"
 	"github.com/qiangli/yoke/pkg/atlas"
 	"github.com/qiangli/yoke/pkg/board"
+	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/team"
 )
+
+// An old Today record and Team's separate response must not replace the
+// board's one count of live identities on any of the three pages.
+func TestDOMSharedLiveAgentCount(t *testing.T) {
+	stubBoard(t)
+	base := collectBoardFn
+	now := time.Now()
+	counts := team.CountCards(team.PageCards([]room.Card{
+		{ID: "chat-a", Member: "sample-a", Mode: "interactive"},
+		{ID: "child-a", Member: "sample-a", Mode: "oneshot"},
+		{ID: "chat-b", Member: "sample-b", Mode: "interactive"},
+		{ID: "instance:sample-b", Member: "sample-b"},
+		{ID: "old", Member: "sample-c", Mode: "external", LeaseUntil: now.Add(-time.Minute).Format(time.RFC3339)},
+	}, now))
+	if counts.Agents != 2 || counts.Sessions != 3 {
+		t.Fatalf("fixture counts: %+v", counts)
+	}
+	stubBoardWith(t, func() *board.Board {
+		b, _ := base(context.Background())
+		b.PageCounts = &counts
+		return b
+	})
+	feed := newFakeTodayFeed(t, "<p>Sample brief</p>")
+	url, ctx, errs := domEnvWrapped(t, Options{Panels: []Panel{
+		{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
+		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Mode: atlas.WebInProcess, Available: true},
+		{Name: "team", Label: "Team", Path: "/team/", Mode: atlas.WebInProcess, Available: true},
+	}}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/today/", "/sprint/", "/team/":
+				// Deliver a count before the custom element upgrades, even on
+				// a warm cache. This reproduces an early Sprint SSE snapshot.
+				rec := httptest.NewRecorder()
+				next.ServeHTTP(rec, r)
+				for k, values := range rec.Header() {
+					if k != "Content-Length" {
+						w.Header()[k] = values
+					}
+				}
+				w.WriteHeader(rec.Code)
+				marker := regexp.MustCompile(`<script src="[^"]*dashboard\.js(?:\?[^"]*)?"></script>`).FindString(rec.Body.String())
+				if marker == "" {
+					t.Errorf("%s: dashboard script missing from fixture page", r.URL.Path)
+					return
+				}
+				const early = `<script>window.countBeforeUpgrade=!customElements.get('bashy-pulse');window.bashyBoard.showCounts({agents:17,sessions:17,doing:0,managers:0});</script>`
+				_, _ = w.Write([]byte(strings.Replace(rec.Body.String(), marker, marker+early, 1)))
+			case "/today/data.json":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(strings.Replace(sampleTodayRecord, "1 agent live", "4 agents live", 1)))
+			case "/api/team":
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "members": []any{}, "chain": []any{}, "page_counts": team.StatusCounts{Agents: 99}})
+			default:
+				next.ServeHTTP(w, r)
+			}
+		})
+	})
+	// Start Chrome on the parent context; useChat's per-action timeout must
+	// not own (and close) the browser after the first successful check.
+	if err := chromedp.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"today", "sprint", "team"} {
+		useChat(t, ctx, chromedp.Navigate(url+"/"+path+"/"), chromedp.Poll(`document.querySelector('bashy-pulse [data-word="agent"] b')?.textContent === '2'`, nil))
+		var upgraded bool
+		useChat(t, ctx, chromedp.Evaluate(`window.countBeforeUpgrade && !Object.hasOwn(document.querySelector('bashy-pulse'), 'pageCounts')`, &upgraded))
+		if !upgraded {
+			t.Fatalf("%s: early count did not go through the upgraded setter", path)
+		}
+		// A later status refresh still cannot overwrite the live inventory.
+		useChat(t, ctx, chromedp.Evaluate(`document.querySelector('bashy-pulse').show('9 agents live · 1 sprint running')`, nil), chromedp.Poll(`document.querySelector('bashy-pulse [data-word="agent"] b')?.textContent === '2'`, nil))
+	}
+	assertNoJSErrors(t, "shared live count", errs())
+}
 
 // The readings gauges.yaml yields on a real host: five percentages, four
 // counts and seven lights. Three lights are raised, so lights are drawn

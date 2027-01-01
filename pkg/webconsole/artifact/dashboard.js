@@ -734,13 +734,18 @@
     publish,
     showCounts(counts) {
       const line = document.getElementById('page-counts');
-      if (!line || !counts) return;
+      if (!counts) return;
       const n = (value, word) => value + ' ' + word + (value === 1 ? '' : 's');
-      line.textContent = [n(counts.agents, 'agent') + ' live', n(counts.sessions, 'session'),
-        n(counts.doing, 'sprint') + ' in Doing', n(counts.managers, 'sprint') + ' with a live manager'].join(' · ');
-      line.hidden = false;
-      const pulse = document.getElementById('top-stats');
-      if (pulse) pulse.pageCounts = counts;
+      if (line) {
+        line.textContent = [n(counts.agents, 'agent') + ' live', n(counts.sessions, 'session'),
+          n(counts.doing, 'sprint') + ' in Doing', n(counts.managers, 'sprint') + ' with a live manager'].join(' · ');
+        line.hidden = false;
+      }
+      const pulse = document.getElementById('top-stats') || document.getElementById('today-status');
+      if (pulse) {
+        if (customElements.get('bashy-pulse')) pulse.pageCounts = counts;
+        else customElements.whenDefined('bashy-pulse').then(() => { pulse.pageCounts = counts; });
+      }
     },
     rows(board, id) {
       const panel = board.panels?.find(p => p.id === id);
@@ -763,4 +768,16 @@
       };
     }
   };
+  // Brief, Sprint and Team use the same board snapshot for live identities.
+  // The Today record can be older; Team's pool rows also include idle members.
+  // Subscribe after pulse.js has registered its setter, avoiding an own property
+  // on an element that has not yet been upgraded.
+  document.addEventListener('DOMContentLoaded', () => {
+    // This link is injected only when the server permits the Sprint panel.
+    // A Today-only or Team-only paired device must not request its stream.
+    if (!document.getElementById('needs-btn')) return;
+    if (document.getElementById('page-counts') || document.getElementById('today-status')) {
+      window.bashyBoard.subscribe(board => window.bashyBoard.showCounts(board.page_counts));
+    }
+  });
 })();

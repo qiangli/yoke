@@ -720,7 +720,6 @@
         setStatus('Phone codes, app passes, shaping and terminal access stay on your computer.');
       }
       lastAddable = Array.isArray(data.addable) ? data.addable : [];
-      window.bashyBoard?.showCounts(data.page_counts);
       lastMembers = data.members || [];
       renderChain(data.chain || [], lastMembers);
       const members = data.members || [];
