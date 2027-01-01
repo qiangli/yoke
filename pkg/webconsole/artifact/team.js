@@ -121,7 +121,7 @@
 
   // One mark for a member and for a role: a shape and a word, never colour alone.
   const MARKS = { waiting_owner: ['?', 'Waits for you'], quiet: ['!', 'Quiet too long'],
-    waiting_member: ['◷', 'Waits for another member'], unknown: ['–', 'Unknown'], working: ['●', 'Working'], free: ['○', 'Free'], stopped: ['▲', 'Stopped'], limit: ['■', 'Limit reached'] };
+    waiting_member: ['◷', 'Waits for another member'], unknown: ['–', 'Unknown'], working: ['●', 'Working'], idle: ['○', 'Idle'], free: ['○', 'Free'], stopped: ['▲', 'Stopped'], limit: ['■', 'Limit reached'] };
   function mark(state, count, word) {
     const badge = node('span', 'tm-badge');
     const shape = node('span', 'tm-mark', MARKS[state][0]);
@@ -137,17 +137,30 @@
   function stateOf(m, running) {
     if (m?.state && m.state !== 'stopped' && Object.hasOwn(MARKS, m.state)) return m.state;
     if (m && m.stop_state) return m.stop_state === 'limit' ? 'limit' : 'stopped';
-    return (m && m.working) || running ? 'working' : 'free';
+    return m?.working ? 'working' : running ? 'idle' : 'free';
+  }
+
+  // Host roles have standing work even without a sprint assignment.
+  const hostDuties = {
+    assistant: {label: 'Personal assistant', task: 'Handles your requests and reports progress.'},
+    steward: {label: 'Steward', task: 'Coordinates sprint managers, checks progress and resolves blockers.'}
+  };
+
+  function hostDuty(m, chain) {
+    if (!m?.name) return;
+    const seat = (chain || []).find(r => r.member === m.name && Object.hasOwn(hostDuties, r.kind));
+    return seat && hostDuties[seat.kind];
   }
 
   function taskText(m, chain) {
     const task = (m?.task || '').trim();
     const raw = !task || /^task unknown$/i.test(task) || /^\d{8}-\d{6}(?:\.\d+)?$/.test(task) || /^sprint-\d+-manager$/i.test(task);
-    if (!raw) return task;
+    const duty = hostDuty(m, chain);
+    if (!raw && !(duty && /^no task (given|taken)$/i.test(task))) return task;
     const manager = (chain || []).find(r => r.kind === 'manager' && r.member === m?.name && (!m.sprint || r.sprint === m.sprint));
     if (manager) return 'Manages Sprint ' + manager.sprint;
     const goal = (m?.goal || '').trim();
-    return goal ? goal.split(/\r?\n/)[0] : 'No task given';
+    return goal ? goal.split(/\r?\n/)[0] : duty?.task || 'No task given';
   }
 
   function roleTitle(r) {
@@ -156,7 +169,8 @@
       case 'assistant': return 'Personal assistant';
       case 'steward': return 'Steward, looks after this computer';
       case 'deputy': return 'Stands in for the steward';
-      case 'manager': return 'Manager of Sprint ' + r.sprint + (r.sprint_title ? ': ' + r.sprint_title : '');
+      case 'manager': return 'Manager of Sprint ' + r.sprint + (r.sprint_title ? ': ' + r.sprint_title : '') +
+        (r.column ? ' · ' + r.column : '') + (r.manager_status ? ' · manager ' + r.manager_status : '');
       case 'worker': return (r.sprint ? 'Worker on Sprint ' + r.sprint : 'Team member') + (r.task ? ': ' + taskText(r, []) : '');
       default: return r.role;
     }
@@ -204,7 +218,7 @@
     return link;
   }
 
-  const STATES = ['waiting_owner', 'quiet', 'working', 'waiting_member', 'stopped', 'limit', 'free', 'unknown'];
+  const STATES = ['waiting_owner', 'quiet', 'working', 'waiting_member', 'stopped', 'limit', 'idle', 'free', 'unknown'];
   const sortEl = document.getElementById('team-sort-by');
   try { if (sortEl) sortEl.value = localStorage.getItem('team.sort') || ''; } catch {}
   if (sortEl && sortEl.selectedIndex < 0) sortEl.value = '';
@@ -287,9 +301,11 @@
       const since = node('span','tm-since',formatSince(m.since) || (m.working ? 'Unknown' : '—'));
       if (workedText(m)) since.append(node('small','', workedText(m) + ' so far'));
       if (m.working) since.append(node('small','', 'Last output ' + (formatSince(m.last_output) || 'unknown')));
-      const task = node('span','',m.working ? taskText(m, chain) : '—');
+      const duty = hostDuty(m, chain);
+      const scope = m.sprint ? 'Sprint #' + m.sprint : duty?.label || (m.working ? 'Sprint unknown' : '—');
+      const task = node('span','',m.working || duty ? taskText(m, chain) : '—');
       if (m.todo) task.append(node('small','','Todo #' + m.todo));
-      row.append(mark(row.dataset.state, 0, heldWord(m, members, row.dataset.state)), name, node('span','',m.sprint ? 'Sprint #' + m.sprint : m.working ? 'Sprint unknown' : '—'), task, since, chatLink(m));
+      row.append(mark(row.dataset.state, 0, heldWord(m, members, row.dataset.state)), name, node('span','',scope), task, since, chatLink(m));
       workRows.append(row);
     };
     for (const g of arrange(members.map(m => ({ m: m, stateKey: stateOf(m) })), chain)) {
@@ -561,7 +577,10 @@
 
       const stateText = document.createElement('div');
       stateText.className = 'tm-state';
-      if (m.state && m.working && m.state !== 'stopped') {
+      const duty = hostDuty(m, chain);
+      if (duty && !m.stop_state && m.state !== 'stopped' && taskText(m, chain) === duty.task) {
+        stateText.textContent = [m.sprint && 'Sprint #' + m.sprint, duty.task].filter(Boolean).join(' · ');
+      } else if (m.state && m.working && m.state !== 'stopped') {
         stateText.textContent = [m.sprint && 'Sprint #' + m.sprint, (m.state === 'working' ? 'Working on: ' : '') + taskText(m, chain)].filter(Boolean).join(' · ');
 
       } else if (m.stop_state === 'limit') {
@@ -676,6 +695,7 @@
         setStatus('Phone codes, app passes, shaping and terminal access stay on your computer.');
       }
       lastAddable = Array.isArray(data.addable) ? data.addable : [];
+      window.bashyBoard?.showCounts(data.page_counts);
       lastMembers = data.members || [];
       renderChain(data.chain || [], lastMembers);
       const members = data.members || [];

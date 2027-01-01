@@ -10,6 +10,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
 )
 
@@ -201,30 +202,25 @@ func members(g graph) ([]Member, error) {
 		if stewardLive && rows[i].State == "idle" {
 			rows[i].State = "live"
 		}
-		if n, ok := strings.CutPrefix(label, "conductor:"); ok && rows[i].Sprint == 0 {
+		if n, ok := strings.CutPrefix(label, "conductor:"); ok && entry.Liveness == role.LivenessLive && rows[i].Sprint == 0 {
 			rows[i].Sprint, _ = strconv.ParseInt(n, 10, 64)
 		}
 	}
 	// Match pool sessions by exact ID before considering a named launch.
+	cards = PageCards(cards, now)
 	byID := map[string]room.Card{}
 	for _, c := range cards {
 		byID[c.ID] = c
 	}
 	for _, c := range cards {
-		if strings.HasPrefix(c.ID, "instance:") || c.Mode == "shell" {
-			continue
-		}
 		if slices.ContainsFunc(rows, func(m Member) bool { return m.Session == c.ID }) {
 			continue
 		}
-		name := c.Member
-		if name == "" {
-			name = c.ID
-		}
+		name := CardMember(c)
 		m := row(name)
 		i := slices.IndexFunc(rows, func(r Member) bool { return r.Name == m.Name && r.Session == "" })
 		if i < 0 {
-			if m.ID == "" && !m.Bench {
+			if m.ID == "" && !m.Bench && c.Mode != "external" && c.LaunchedBy == "" {
 				continue
 			}
 			rows = append(rows, m)

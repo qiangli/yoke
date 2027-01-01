@@ -24,7 +24,7 @@ func sessionsPanel() Panel {
 		b.dashboard.stalls = nil
 		labels, cat, host := fleet.Labels(), fleet.New(), team.HostRoles(b.GeneratedAt)
 		if len(cards) > 0 {
-			v.Columns = append(v.Columns, "age_seconds")
+			v.Columns = append(v.Columns, "age_seconds", "display_name", "activity")
 		}
 		limit, _ := time.ParseDuration(os.Getenv("BASHY_SESSION_STALL_AFTER"))
 		if limit <= 0 {
@@ -34,9 +34,13 @@ func sessionsPanel() Panel {
 		for _, a := range b.Agents {
 			agents[strings.ToLower(a.Name)] = a
 		}
+		var waits map[string]string
+		if len(cards) > 0 && team.PendingActivity != nil {
+			waits = team.PendingActivity(b.GeneratedAt)
+		}
 		for i, s := range chat.SummarizeSessions(cards).Sessions {
 			c := cards[i]
-			name := s.ID
+			name := team.CardMember(c)
 			var run Run
 			if c.Mode == "weave" {
 				// Run numbers are queue-local. Match the workspace too.
@@ -57,6 +61,13 @@ func sessionsPanel() Panel {
 			if role == "" {
 				role, sprint = sessionRole(b, s.Nick)
 			}
+			// A child has its own assignment. Never inherit the parent seat.
+			child := c.Mode == "oneshot" || c.Mode == "external" || c.Mode == "weave"
+			if child {
+				role, sprint = "worker", c.Sprint
+			} else if c.Sprint > 0 && c.Sprint != sprint {
+				role, sprint = "worker", c.Sprint
+			}
 			// A room heartbeat proves liveness only. Until the first progress
 			// signal, age the session from its assignment.
 			last, _ := time.Parse(time.RFC3339, c.Joined)
@@ -71,7 +82,10 @@ func sessionsPanel() Panel {
 				attachable = true
 				observe(info.ModTime())
 			}
-			sprint = cmp.Or(run.SprintID, sprint, a.Sprint)
+			sprint = cmp.Or(run.SprintID, sprint)
+			if !child {
+				sprint = cmp.Or(sprint, a.Sprint)
+			}
 			state := cmp.Or(run.State, a.State, "live")
 			for _, sp := range b.Sprints {
 				if sprint == 0 || sp.ID != sprint || sp.Column != "doing" {
@@ -104,12 +118,21 @@ func sessionsPanel() Panel {
 				}
 				label = stranger
 			}
+			display := cmp.Or(c.Nick, name)
+			if member, known := cat.Agent(name); known {
+				display = member.NickName()
+				label.Nick = display
+			}
+			activity := team.SessionActivity(c, waits, b.GeneratedAt)
+			if run.State == "working" && activity == "idle" {
+				activity = "working"
+			}
 			kinds := append(host(name, a.Name, s.ID, c.Instance), cmp.Or(role, "worker"))
 			v.Badges = append(v.Badges, team.NewBadge(label, kinds...))
 			v.Rows = append(v.Rows, []string{
 				s.ID, cmp.Or(s.Tool, a.Tool), cmp.Or(s.Model, model, a.Model), strconv.Itoa(cmp.Or(s.Band, a.Band, run.Band)),
 				s.Mode, cmp.Or(s.Task, a.Task), s.Reach, itoa(sprint), state,
-				progress, strconv.FormatBool(attachable), cmp.Or(role, "worker"), age,
+				progress, strconv.FormatBool(attachable), cmp.Or(role, "worker"), age, display, activity,
 			})
 		}
 		v.Collapsed = fmt.Sprintf("%d live sessions", len(v.Rows))

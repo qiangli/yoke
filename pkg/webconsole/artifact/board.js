@@ -127,7 +127,7 @@ const DONE_COL = "done";
 const FACETS = [
   { key: "epic", title: "epic", none: "(no epic)", of: (sp) => sp.epic || "" },
   { key: "col", title: "column", none: "(no column)", of: (sp) => sp.column || "" },
-  { key: "mgr", title: "manager", none: "(unclaimed)", of: (sp) => sp.manager || sp.conductor || sp.lease_holder || "" },
+  { key: "mgr", title: "manager", none: "(unclaimed)", of: (sp) => currentManager(sp) },
   { key: "gate", title: "gate", none: "(no gate)", of: (sp) => sp.gate_state || "" },
 ];
 
@@ -952,6 +952,12 @@ function storyListEl(sp, stories, detailHost, sprintID) {
 // A SPRINT card. The sprints are the reason this page exists — the lanes below
 // are runs, and a run is the execution of one item, not the time-boxed set a
 // conductor drives.
+function currentManager(sp) {
+  // Earlier saved snapshots have no manager_status. Only those used
+  // manager as their sole contact field.
+  if (sp.manager_status) return sp.manager_status === "ended" ? "" : sp.lease_holder || "";
+  return sp.lease_holder || sp.conductor || sp.manager || "";
+}
 function sprintEl(sp, stories, readOnly = false) {
   stories = stories || [];
   const n = el("article", "bd-sprint " + stateClass(sp.column));
@@ -1036,11 +1042,16 @@ function sprintEl(sp, stories, readOnly = false) {
   // STALE lease names a manager nothing is currently driving, and an unowned
   // sprint names nobody. The stale label was already here and keeps its own
   // wording — a dead conductor is not the same problem as no conductor.
-  const manager = sp.manager || sp.conductor || sp.lease_holder;
+  const manager = currentManager(sp);
   const meta = el("div", "meta manager" + (manager ? "" : " unassigned"));
-  if (manager) {
+  if (sp.manager_status === "ended") {
+    meta.append(document.createTextNode("Sprint ended"));
+  } else if (sp.manager_status && sp.manager_status !== "live" && manager) {
+    meta.append(document.createTextNode("manager " + sp.manager_status + " · " +
+      window.bashyBoard.agentName(sp.manager_badge, sp.manager_label || manager)));
+  } else if (manager) {
     meta.append(document.createTextNode(
-      (sp.lease_stale ? "lease STALE — " : "project manager ") + window.bashyBoard.agentName(sp.manager_badge, sp.manager_label || manager),
+      (sp.manager_status === "live" ? "manager live · " : sp.lease_stale ? "lease STALE — " : "project manager ") + window.bashyBoard.agentName(sp.manager_badge, sp.manager_label || manager),
     ));
     if (sp.manager_badge) meta.append(window.bashyBoard.agentBadge(sp.manager_badge));
     const chat = conversationLink("dm", manager, "Chat 1:1 with " + (sp.manager_label || manager));
@@ -1270,7 +1281,7 @@ function renderMeta(d) {
   $("bd-scope").textContent = d.all
     ? "everything, history included — " + d.sprint_total + " sprints, " + d.run_total + " runs"
     : d.sprints.length + " of " + d.sprint_total + " sprints and " +
-      d.runs.length + " of " + d.run_total + " runs are live";
+      d.runs.length + " of " + d.run_total + " runs shown";
   if (d.bashy_hidden) $("bd-scope").textContent += " · bashy's own sprints are hidden (Apps, Settings)";
   $("bd-foot").textContent =
     d.title + " · " + d.scope + " · re-collected at most every " + dur(d.ttl_seconds) +
@@ -1305,6 +1316,7 @@ function syncTransport() {
 
 function applyBoard(d) {
   d.needs_you = d.needs_you || [];
+  window.bashyBoard?.showCounts(d.page_counts);
   window.bashyBoard?.publish(d);
   $("bd-loading").hidden = true;
   $("bd-page").setAttribute("aria-busy", "false");
@@ -1411,7 +1423,11 @@ function applyDiff(changes) {
   };
   for (const ch of changes) {
     const val = ch.value || null;
-    if (ch.kind === "sprint") {
+    if (ch.kind === "counts") {
+      d.page_counts = val;
+      window.bashyBoard?.showCounts(val);
+    } else if (ch.kind === "sprint") {
+      panelsDirty = true;
       d.sprints = d.sprints || [];
       const i = d.sprints.findIndex((s) => s.id === Number(ch.key));
       if (ch.op === "remove") { if (i >= 0) d.sprints.splice(i, 1); const n = keyedNode("sprint", ch.key); if (n && !nodeInUse(n)) n.remove(); else if (n) sprintsDirty = false; }

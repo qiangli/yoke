@@ -17,16 +17,18 @@ import (
 // holds it and whether that holder runs. It carries no session, lease or
 // model identifier.
 type ReportLine struct {
-	Role        string `json:"role"`
-	Kind        string `json:"kind"` // owner, assistant, steward, deputy, manager, worker or role
-	ReportsTo   string `json:"reports_to,omitempty"`
-	Sprint      int64  `json:"sprint,omitempty"`
-	SprintTitle string `json:"sprint_title,omitempty"`
-	Member      string `json:"member,omitempty"` // the name `team assign --to` takes
-	Name        string `json:"name,omitempty"`   // the name to show
-	Running     bool   `json:"running"`
-	Task        string `json:"task,omitempty"`
-	Badge       *Badge `json:"badge,omitempty"` // nil for the owner and an empty role; display names only
+	Column        string `json:"column,omitempty"`
+	ManagerStatus string `json:"manager_status,omitempty"`
+	Role          string `json:"role"`
+	Kind          string `json:"kind"` // owner, assistant, steward, deputy, manager, worker or role
+	ReportsTo     string `json:"reports_to,omitempty"`
+	Sprint        int64  `json:"sprint,omitempty"`
+	SprintTitle   string `json:"sprint_title,omitempty"`
+	Member        string `json:"member,omitempty"` // the name `team assign --to` takes
+	Name          string `json:"name,omitempty"`   // the name to show
+	Running       bool   `json:"running"`
+	Task          string `json:"task,omitempty"`
+	Badge         *Badge `json:"badge,omitempty"` // nil for the owner and an empty role; display names only
 }
 
 // Reporting is the chain of command as the Team page shows it. It reads the
@@ -82,6 +84,8 @@ func reporting(g graph, all []Member, now time.Time) ([]ReportLine, error) {
 				continue
 			}
 			line.SprintTitle = s.Title
+			line.Column = s.Column
+			line.ManagerStatus = ManagerStatus(s.Column, entry.Holder, entry.Liveness)
 		}
 		if m, ok := holder(label); ok {
 			line.Member, line.Name = m.Name, memberName(m)
@@ -96,6 +100,9 @@ func reporting(g graph, all []Member, now time.Time) ([]ReportLine, error) {
 				line.Name = "An agent outside your team"
 			}
 			line.Running = entry.Liveness == role.LivenessLive
+		}
+		if line.Kind == "manager" {
+			line.Running = line.ManagerStatus == "live"
 		}
 		out = append(out, line)
 	}

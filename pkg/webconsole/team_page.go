@@ -158,6 +158,12 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		if nick == "" {
 			nick = m.Name
 		}
+		// The icon must open the launch that owns the question. Keep
+		// the normal chat preference for stopped and one-shot sessions.
+		target := work.Newest
+		if m.Activity == "waiting_owner" && m.WindowKey != "" && m.Turn == nil && !m.OneShot {
+			target = m
+		}
 		v := teamMemberView{
 			Label:      m.Label,
 			AgentKey:   team.ConversationKey(m.Name),
@@ -174,10 +180,10 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			Todo:       m.Todo,
 			State:      m.Activity,
 			LastOutput: m.LastOutput,
-			Starter:    work.Newest.Starter,
-			ReportsTo:  cmp.Or(work.Newest.ReportsTo, m.ReportsTo),
-			OneShot:    work.Newest.OneShot,
-			Window:     work.Newest.WindowKey,
+			Starter:    target.Starter,
+			ReportsTo:  cmp.Or(target.ReportsTo, m.ReportsTo),
+			OneShot:    target.OneShot,
+			Window:     target.WindowKey,
 			Task:       m.Task,
 			Sprint:     m.Sprint,
 			Since:      m.Since,
@@ -212,11 +218,36 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members, "chain": chain, "addable": addable, "read_only": false, "can_manage": true})
 		return
 	}
+	// Keep the single Team member row. Today needs a separate address for
+	// each background launch, including siblings of an interactive session.
+	var counts *team.StatusCounts
+	if cards, e := room.PeekMembers(); e == nil && err == nil {
+		snapshot := team.CountCards(team.PageCards(cards, now))
+		for _, r := range chain {
+			if r.Kind == "manager" {
+				snapshot.AddSprint(r.Column, r.ManagerStatus)
+			}
+		}
+		counts = &snapshot
+	}
+	var background []map[string]any
+	if s.localViewer(r, false) {
+		for _, m := range current {
+			if c, ok := backgroundWindow(m); ok {
+				background = append(background, map[string]any{
+					"name": m.Name, "window": m.WindowKey, "terminal": terminalAccess(c),
+					"reports_to": m.ReportsTo, "starter": m.Starter,
+				})
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"members": members,
-		"chain":   chain,
-		"addable": addable,
+		"background":  background,
+		"page_counts": counts,
+		"ok":          true,
+		"members":     members,
+		"chain":       chain,
+		"addable":     addable,
 	})
 }
 

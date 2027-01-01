@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 )
 
@@ -474,5 +476,41 @@ func TestTodayStartWithoutSprint(t *testing.T) {
 	}
 	if st, err := os.Stat(want); err != nil || st.Mode().Perm() != 0o700 {
 		t.Fatalf("own folder %v %v", st, err)
+	}
+}
+
+func TestBackgroundWindowLocalOnly(t *testing.T) {
+	h, s, owner, _ := setupTeamTestEnv(t)
+	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	c := room.Card{ID: "launch", Mode: "oneshot", Member: "yara-tm", Nick: "Yara", Tool: "fixture", PID: os.Getpid(), LogPath: filepath.Join(t.TempDir(), "child")}
+	if err := room.Join(c); err != nil {
+		t.Fatal(err)
+	}
+	defer room.Leave(c.ID)
+	live, ok := room.PeekMember(c.ID)
+	if !ok {
+		t.Fatal("missing fixture")
+	}
+	key := team.WindowKey(live)
+	_, phone := phoneTeamWriteCookie(t, s, "team", scopeTeamWrite, "today")
+	local := httptest.NewRequest("GET", "http://127.0.0.1:22786/api/team", nil)
+	local.RemoteAddr = "127.0.0.1:50001"
+	local = local.WithContext(context.WithValue(local.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 22786}))
+	local.AddCookie(owner)
+	for _, r := range []*http.Request{local, managedPhoneReq("GET", "/api/team", "", phone)} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var out struct{ Background []struct{ Window string } }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		if r == local {
+			if len(out.Background) != 1 || out.Background[0].Window != key || key == "" {
+				t.Fatal("missing exact child", out.Background)
+			}
+		} else if len(out.Background) != 0 {
+			t.Fatal("background window offered to phone")
+		}
 	}
 }

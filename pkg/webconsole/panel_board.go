@@ -210,14 +210,15 @@ type boardPanelView struct {
 }
 
 type boardView struct {
-	Gauges        []board.Gauge `json:"gauges"`
-	SchemaVersion string        `json:"schema_version"`
-	Title         string        `json:"title"`
-	Role          string        `json:"role"`
-	Scope         string        `json:"scope"`
-	GeneratedAt   time.Time     `json:"generated_at"`
-	AgeSeconds    int           `json:"age_seconds"`
-	TTLSeconds    int           `json:"ttl_seconds"`
+	PageCounts    *team.StatusCounts `json:"page_counts,omitempty"`
+	Gauges        []board.Gauge      `json:"gauges"`
+	SchemaVersion string             `json:"schema_version"`
+	Title         string             `json:"title"`
+	Role          string             `json:"role"`
+	Scope         string             `json:"scope"`
+	GeneratedAt   time.Time          `json:"generated_at"`
+	AgeSeconds    int                `json:"age_seconds"`
+	TTLSeconds    int                `json:"ttl_seconds"`
 
 	Summary board.Summary  `json:"summary"`
 	Rollup  board.Rollup   `json:"rollup"`
@@ -329,6 +330,7 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		asking[n.From] = true
 	}
 	v := boardView{
+		PageCounts:    b.PageCounts,
 		SchemaVersion: boardSchemaVersion,
 		Title:         b.Title, Role: b.Role, Scope: b.Scope,
 		GeneratedAt: b.GeneratedAt,

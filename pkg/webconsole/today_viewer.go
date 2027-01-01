@@ -22,6 +22,7 @@ import (
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/team"
 )
 
 const viewerHolder = "the owner on the Brief page"
@@ -41,12 +42,40 @@ type terminalRights struct {
 func terminalAccess(c room.Card) *terminalRights {
 	st, err := os.Lstat(c.LogPath)
 	if err != nil || !st.Mode().IsRegular() || !room.LocalOwner(c) {
-		return &terminalRights{Reason: "This session has no available screen recording."}
+		return &terminalRights{Reason: "Unavailable. This launch exposes no live screen or output stream."}
+	}
+	if room.HasCapability(c, room.CapReplyText) {
+		return &terminalRights{Watch: true, Reason: "Reply text only. This ACP session supplies answers without a terminal keyboard."}
+	}
+	if c.Mode == "oneshot" {
+		return &terminalRights{Watch: true, Reason: "Live output only. This background task has no interactive input."}
 	}
 	if runtime.GOOS == "windows" || c.CtlSock == "" || !room.HasCapability(c, room.CapKeyboardControl) {
-		return &terminalRights{Watch: true, Reason: "This session does not support keyboard control."}
+		return &terminalRights{Watch: true, Reason: "Live output only. This session does not support keyboard control."}
 	}
-	return &terminalRights{Watch: true, Control: true}
+	return &terminalRights{Watch: true, Control: true, Reason: "Interactive terminal. Take the keyboard to type in this session."}
+}
+
+// Background work has no chat seat. Resolve only the exact live window
+// published for a Team member, never the launcher or a name-matched sibling.
+func backgroundWindow(m team.Member) (room.Card, bool) {
+	if !m.Working() || m.Session == "" || m.WindowKey == "" {
+		return room.Card{}, false
+	}
+	c, ok := room.PeekMember(m.Session)
+	return c, ok && (c.Mode == "oneshot" || c.Mode == "weave") && !chat.SteerableCard(c) && team.WindowKey(c) == m.WindowKey && room.LocalOwner(c)
+}
+
+func backgroundTerminal(key string) (room.Card, bool) {
+	members, _, err := team.TeamMemberList()
+	if err == nil {
+		for _, m := range members {
+			if m.WindowKey == key {
+				return backgroundWindow(m)
+			}
+		}
+	}
+	return room.Card{}, false
 }
 
 // The standalone shell has a different gate. Neither a relay assertion nor
@@ -130,6 +159,9 @@ func (s *server) todayTerminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, ok := meet.TodayWindow(key)
+	if !ok && !phone {
+		c, ok = backgroundTerminal(key)
+	}
 	if !ok || !terminalAccess(c).Watch {
 		http.Error(w, "Screen unavailable.", 404)
 		return

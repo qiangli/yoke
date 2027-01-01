@@ -380,7 +380,8 @@ func (s *server) seatWaits(seats []meet.TodaySeat, now time.Time) []needView {
 			continue
 		}
 		card := seat.Window()
-		if card.LogPath == "" || !terminalAccess(card).Watch {
+		// ACP answers may quote prompts. They are never keyboard questions.
+		if card.LogPath == "" || room.HasCapability(card, room.CapReplyText) || !terminalAccess(card).Watch {
 			continue
 		}
 		live[seat.SessionKey] = true

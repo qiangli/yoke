@@ -15,7 +15,7 @@ var PendingActivity func(time.Time) map[string]string
 const QuietFor = 10 * time.Minute
 
 func ActivityRank(state string) int {
-	return slices.Index([]string{"waiting_owner", "quiet", "working", "waiting_member", "stopped", "free", "unknown"}, state)
+	return slices.Index([]string{"waiting_owner", "quiet", "working", "waiting_member", "stopped", "idle", "free", "unknown"}, state)
 }
 func (m Member) Working() bool { return m.State == "leased" || m.State == "live" }
 func WindowKey(c room.Card) string {
@@ -69,7 +69,7 @@ func (m *Member) applyActivity(c room.Card, waits map[string]string, now time.Ti
 			// A one-shot member's log is JSON event lines, not a terminal
 			// screen: help text inside a tool's output can match as a
 			// question, so its text is never read as one.
-			if m.Working() && m.Activity != "stopped" && !m.OneShot && now.Sub(last) >= 3*time.Second {
+			if m.Working() && m.Activity != "stopped" && !m.OneShot && !room.HasCapability(c, room.CapReplyText) && now.Sub(last) >= 3*time.Second {
 				if tail, err := agentpty.ReadWaitTail(c.LogPath); err == nil {
 					if _, ok := agentpty.ParseWait(agentpty.WaitScreen(tail, c.Cols, c.Rows)); ok {
 						m.Activity = "waiting_owner"
@@ -77,6 +77,10 @@ func (m *Member) applyActivity(c room.Card, waits map[string]string, now time.Ti
 				}
 			}
 		}
+	}
+	// A live control channel by itself is presence, not a task.
+	if m.Activity == "working" && m.State == "live" && c.ID != "" && c.Mode != "oneshot" && c.Mode != "weave" && c.Mode != "external" && m.Task == "" && m.Todo == "" && c.AssignmentStart.IsZero() && m.LastOutput.IsZero() {
+		m.Activity = "idle"
 	}
 	for _, key := range []string{m.Session, m.Name, m.Nick} {
 		if key == "" || !m.Working() {
@@ -86,7 +90,7 @@ func (m *Member) applyActivity(c room.Card, waits map[string]string, now time.Ti
 		case "waiting_owner":
 			m.Activity = "waiting_owner"
 		case "waiting_member":
-			if m.Activity == "working" {
+			if m.Activity == "working" || m.Activity == "idle" {
 				m.Activity = "waiting_member"
 			}
 		}

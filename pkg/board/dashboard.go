@@ -9,6 +9,7 @@ import (
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/shape/state"
 	"github.com/qiangli/yoke/pkg/steward"
+	"github.com/qiangli/yoke/pkg/team"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -32,6 +33,14 @@ func (dashboardSource) Name() string { return "dashboard" }
 func (dashboardSource) Load(ctx context.Context, b *Board, opts Options) error {
 	var err error
 	b.dashboard.cards, err = room.PeekMembers()
+	b.dashboard.cards = team.PageCards(b.dashboard.cards, b.GeneratedAt)
+	if err == nil {
+		counts := team.CountCards(b.dashboard.cards)
+		for _, s := range b.Sprints {
+			counts.AddSprint(s.Column, s.ManagerStatus)
+		}
+		b.PageCounts = &counts
+	}
 	if err != nil {
 		b.Warnings = append(b.Warnings, "sessions: "+err.Error())
 	}

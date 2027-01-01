@@ -334,6 +334,10 @@ func newChatSteerCmd() *cobra.Command {
 }
 
 func visibleCardGate(c room.Card) agentpty.GateVerdict {
+	// A reply can quote a terminal dialog verbatim.
+	if room.HasCapability(c, room.CapReplyText) {
+		return agentpty.GateVerdict{Kind: agentpty.GateNone}
+	}
 	p := strings.TrimSpace(c.LogPath)
 	if p == "" {
 		return agentpty.GateVerdict{Kind: agentpty.GateNone}

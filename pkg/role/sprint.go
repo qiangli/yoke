@@ -4,6 +4,7 @@ import "time"
 
 // SprintSeat is the sprint board's current view of a conductor seat.
 type SprintSeat struct {
+	Column string
 	// LastWrite is keyed by stamped session, never an unverified author label.
 	LastWrite map[string]time.Time `json:"-"`
 	// Activity orders sprints by thread activity, independent of authorship.
