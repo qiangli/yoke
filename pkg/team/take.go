@@ -188,6 +188,9 @@ Precedence (highest first) is flag, environment, $BASHY_HOME/team/settings.json,
 			}
 			instruction, _ := cmd.Flags().GetString("on-instruction")
 			instruction = strings.TrimSpace(instruction)
+			if err := bus.CheckRoleSession(""); err != nil {
+				return err
+			}
 			actor, _ := currentCaller(false)
 			if actor.person {
 				return refuse(assignFix, "takeover requires an attended agent session")

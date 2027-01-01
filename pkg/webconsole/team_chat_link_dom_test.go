@@ -41,9 +41,11 @@ func TestTeamChatLinkOpensTheMember(t *testing.T) {
 				}
 				io.WriteString(w, `{"chain":[{"role":"owner","kind":"owner","name":"You"},
  {"role":"assistant","kind":"assistant","member":"moss","name":"Moss","reports_to":"owner","running":true},
+ {"role":"conductor:27","kind":"manager","member":"fern","name":"Fern","sprint":27,"reports_to":"owner","running":true},
  {"role":"steward","kind":"steward","member":"reed","name":"Reed","reports_to":"assistant","running":true}],
  "members":[
  {"name":"moss","nick":"Moss","agent_key":"`+mossKey+`","sessions":2,"working":true,"state":"working","window":"`+main+`"},
+ {"name":"fern","nick":"Fern","agent_key":"66666666666666666666666666666666","state":"idle","window":"77777777777777777777777777777777"},
  {"name":"reeda","nick":"Reeda","agent_key":"reeda","working":true,"one_shot":true,"starter":"Moss","reports_to":"steward","state":"working","window":"`+turn+`"},
  {"name":"reed","nick":"Reed","agent_key":"`+reedKey+`","working":true,"state":"working","window":"`+reed+`"}]}`)
 			case "/api/today/chat/messages":
@@ -61,6 +63,7 @@ func TestTeamChatLinkOpensTheMember(t *testing.T) {
 				}
 				io.WriteString(w, `{"can_start":true,"can_terminal":true,"assistant_name":"Moss","messages":[],"seats":[
  {"id":"assistant","name":"Moss","live":true,"agent_key":"`+mossKey+`"},
+ {"id":"session:fern","name":"fern","nick":"Fern","live":true,"agent_key":"77777777777777777777777777777777","session_key":"77777777777777777777777777777777","member_key":"66666666666666666666666666666666"},
  {"id":"member:moss","name":"moss","nick":"Moss","live":true,"agent_key":"`+mossKey+`","session_key":"`+main+`"},
  {"id":"session:reed","name":"reed","nick":"Reed","live":true,"agent_key":"`+reed+`","session_key":"`+reed+`","member_key":"`+reedKey+`"}]}`)
 			default:
@@ -86,6 +89,21 @@ func TestTeamChatLinkOpensTheMember(t *testing.T) {
 				open(view, name, chromedp.EmulateViewport(width, 1000), chromedp.Navigate(base+"/team/"), chromedp.Click(`[data-view="`+view+`"]`, chromedp.ByQuery),
 					chromedp.Click(list+` a[aria-label="Open chat with `+name+`"]`, chromedp.ByQuery))
 			}
+		}
+		open("manager", "Fern", chromedp.Navigate(base+"/team/"),
+			chromedp.Click(`[data-view="chain"]`, chromedp.ByQuery),
+			chromedp.Click(`#team-chain a[aria-label="Open chat with Fern"]`, chromedp.ByQuery))
+		if err := chromedp.Run(ctx, chromedp.SendKeys("#today-chat-input", "Manager check", chromedp.ByQuery),
+			chromedp.Click("#today-chat-send", chromedp.ByQuery)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case body := <-sent:
+			if !strings.Contains(body, `"seat":"session:fern"`) || !strings.Contains(body, "Manager check") {
+				t.Fatalf("width %d, wrong manager message %s", width, body)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("width %d, manager chat did not send", width)
 		}
 		open("a phone's link", "Reed", chromedp.Navigate(base+"/today/?seat=member:"+reedKey))
 		open("a phone's link", "Moss", chromedp.Navigate(base+"/today/?seat=member:"+mossKey))

@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/principal"
 )
 
@@ -536,6 +537,9 @@ func (s *Store) claimLocked(ctx context.Context, holder principal.Ref, req SeatR
 	if s.verifier == nil {
 		return View{}, &ErrNoVerifier{Action: ActionClaim}
 	}
+	if err := bus.CheckRoleSession(""); err != nil {
+		return View{}, err
+	}
 	var out View
 	err := func() error {
 		rep, err := s.Replay()
@@ -678,6 +682,9 @@ func (s *Store) Takeover(ctx context.Context, holder principal.Ref, req SeatRequ
 func (s *Store) takeoverLocked(ctx context.Context, holder principal.Ref, req SeatRequest, now time.Time) (View, error) {
 	if s.verifier == nil {
 		return View{}, &ErrNoVerifier{Action: ActionTakeover}
+	}
+	if err := bus.CheckRoleSession(""); err != nil {
+		return View{}, err
 	}
 	var out View
 	err := func() error {
