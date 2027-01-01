@@ -153,6 +153,9 @@ func TestCloneContextIsFreshForAForeignTool(t *testing.T) {
 
 func TestFreshCloneStartsWithEmptyBoardBacklog(t *testing.T) {
 	isolateHome(t)
+	// The board lives under BASHY_HOME when that is set: a home shared with
+	// another test or an earlier run would hand the clone that run's backlog.
+	t.Setenv("BASHY_HOME", t.TempDir())
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
 
 	if err := bus.PostMessage(bus.Post{From: "older", Body: "history before clone"}); err != nil {
