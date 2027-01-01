@@ -332,6 +332,11 @@ func TestVerifyBuildUsesOnlyInstalledDependencies(t *testing.T) {
 	// Not installed: refused, with the command to run and where.
 	checkout := tree(t, app)
 	r, runs := verifyApp(t, appCase{base: app, deps: checkout})
+	if !confined() {
+		// The early refusal: installing would not help here.
+		wantRefused(t, r, runs, "cannot be confined")
+		return
+	}
 	wantRefused(t, r, runs, "does not download", "`bashy npm ci`", checkout)
 
 	// node_modules in the candidate is not a substitute.
