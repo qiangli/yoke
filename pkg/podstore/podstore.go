@@ -1,8 +1,8 @@
 // Package podstore chooses the container store of bashy's pinned podman
 // engine on Linux. That engine is a static build; on a store it shares with a
 // distribution podman the two disagree about the shared-memory locks, so it
-// gets a store of its own (with file locks) unless somebody's containers or
-// volumes already live in the default one. Nothing is moved or deleted.
+// gets a store of its own (with file locks) unless somebody's containers,
+// images or volumes already live in the default one. Nothing is moved or deleted.
 package podstore
 
 import (
@@ -49,21 +49,47 @@ func CallerSet(args []string, getenv func(string) string) bool {
 	if getenv("CONTAINERS_STORAGE_CONF") != "" || getenv("CONTAINERS_CONF_OVERRIDE") != "" {
 		return true
 	}
+	var sub string
 	value := false // the previous word was a flag that may take the next as its value
 	for _, a := range args {
-		if !strings.HasPrefix(a, "-") {
-			if !value {
-				break // the subcommand: global flags end here
+		if a == "--" {
+			break
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			if value {
+				value = false
+				continue
 			}
-			value = false
+			switch sub {
+			case "":
+				sub = a
+			case "container", "system":
+				sub += " " + a
+			case "run", "create", "exec", "container run", "container create", "container exec", "unshare", "system unshare":
+				return false // a is the image, container or command; words after it are its own
+			}
 			continue
 		}
 		name, _, eq := strings.Cut(a, "=")
 		switch name {
 		case "--root", "--runroot", "--tmpdir", "--volumepath", "--remote", "--url", "--connection", "--host":
 			return true
+		case "-r", "-c":
+			if sub == "" {
+				return true
+			}
 		}
-		value = !eq
+		value = !eq && !boolFlag(name)
+	}
+	return false
+}
+
+func boolFlag(name string) bool {
+	switch name {
+	case "-D", "--debug", "--noout", "--transient-store", "--trace", "--syslog",
+		"--rm", "-d", "--detach", "-i", "--interactive", "-t", "--tty", "-it", "-ti", "-dit",
+		"--privileged", "--init", "--read-only", "--replace", "-q", "--quiet":
+		return true
 	}
 	return false
 }
@@ -94,15 +120,17 @@ func Look(uid int, storageConfs ...string) (string, error) {
 		return "", err
 	}
 	c, _ := filepath.Glob(filepath.Join(root, "*-containers", "*", "userdata"))
+	m, _ := filepath.Glob(filepath.Join(root, "*-images", "*", "manifest"))
 	v, _ := filepath.Glob(filepath.Join(root, "volumes", "*", "_data"))
-	if len(c)+len(v) == 0 {
+	if len(c)+len(m)+len(v) == 0 {
 		return "", nil
 	}
-	return fmt.Sprintf("%d container(s) and %d volume(s) in %s", len(c), len(v), root), nil
+	return fmt.Sprintf("%d container(s), %d image(s) and %d volume(s) in %s", len(c), len(m), len(v), root), nil
 }
 
 const risk = "so bashy keeps using it; shared with a system podman, cleanup processes can hang there for ever. " +
-	"To give bashy its own store (nothing is moved; what is in the default store is then no longer listed by bashy): BASHY_PODMAN_STORE=own"
+	"To give bashy its own store (nothing is moved; what is in the default store is then no longer listed by bashy): BASHY_PODMAN_STORE=own\n" +
+	"to go back: BASHY_PODMAN_STORE=shared"
 
 // Choose is the choice table. mode is $BASHY_PODMAN_STORE; look runs only
 // when nothing else decides. note is what the person should read once.

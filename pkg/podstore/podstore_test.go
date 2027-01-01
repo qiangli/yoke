@@ -35,8 +35,8 @@ func TestChooseTable(t *testing.T) {
 		if own != c.own || (c.note == "") != (note == "") || !strings.Contains(note, c.note) {
 			t.Errorf("%s: own=%v note=%q", c.name, own, note)
 		}
-		if note != "" && !strings.Contains(note, "BASHY_PODMAN_STORE=own") {
-			t.Errorf("%s: note lacks the setting: %q", c.name, note)
+		if note != "" && (!strings.Contains(note, "BASHY_PODMAN_STORE=own") || !strings.Contains(note, "\nto go back: BASHY_PODMAN_STORE=shared")) {
+			t.Errorf("%s: note lacks the settings: %q", c.name, note)
 		}
 	}
 }
@@ -47,8 +47,20 @@ func TestCallerSet(t *testing.T) {
 		"ps -a":                             false,
 		"--log-level debug run --rm img":    false,
 		"run img sh -c --root":              false,
+		"run --rm img --host 0.0.0.0":       false,
+		"container run --rm img --url x":    false,
+		"run -c 512 img":                    false,
+		"ps -- --root /x":                   false,
 		"run --rootfs /r /bin/true":         false,
 		"--root /x ps":                      true,
+		"ps --root /x":                      true,
+		"run --root=/x img":                 true,
+		"run --rm --root /x img":            true,
+		"volume inspect v1 --connection c1": true,
+		"-r ps":                             true,
+		"-c c1 ps":                          true,
+		"--log-level debug -c c1 ps":        true,
+		"-D ps -r":                          false,
 		"--log-level debug --runroot=/x ps": true,
 		"--tmpdir /x ps":                    true,
 		"--volumepath /x volume ls":         true,
@@ -76,21 +88,28 @@ func TestLookAndOwn(t *testing.T) {
 	if got, err := look(); got != "" || err != nil {
 		t.Fatalf("no store: %q %v", got, err)
 	}
-	// What a store looks like after images were pulled and everything else removed.
-	for _, d := range []string{"overlay-containers", "overlay-images/abc", "volumes", "libpod"} {
+	// What an initialised empty store looks like after everything was removed.
+	for _, d := range []string{"overlay-containers", "overlay-images", "volumes", "libpod"} {
 		os.MkdirAll(filepath.Join(root, d), 0o755)
 	}
 	os.WriteFile(filepath.Join(root, "overlay-containers", "containers.json"), []byte("[]"), 0o644)
+	os.WriteFile(filepath.Join(root, "overlay-images", "images.json"), []byte("[]"), 0o644)
 	os.WriteFile(filepath.Join(root, "db.sql"), []byte("x"), 0o644)
 	if got, err := look(); got != "" || err != nil {
-		t.Fatalf("images only: %q %v", got, err)
+		t.Fatalf("empty store: %q %v", got, err)
+	}
+	imgManifest := filepath.Join(root, "overlay-images", "abc", "manifest")
+	os.MkdirAll(filepath.Dir(imgManifest), 0o755)
+	os.WriteFile(imgManifest, []byte("{}"), 0o644)
+	if got, _ := look(); !strings.Contains(got, "0 container(s), 1 image(s) and 0 volume(s) in "+root) {
+		t.Fatalf("image only: %q", got)
 	}
 	os.MkdirAll(filepath.Join(root, "volumes", "v1", "_data"), 0o755)
-	if got, _ := look(); !strings.Contains(got, "0 container(s) and 1 volume(s) in "+root) {
+	if got, _ := look(); !strings.Contains(got, "0 container(s), 1 image(s) and 1 volume(s) in "+root) {
 		t.Fatalf("volume: %q", got)
 	}
 	os.MkdirAll(filepath.Join(root, "overlay-containers", "c0ffee", "userdata"), 0o755)
-	if got, _ := look(); !strings.Contains(got, "1 container(s) and 1 volume(s)") {
+	if got, _ := look(); !strings.Contains(got, "1 container(s), 1 image(s) and 1 volume(s)") {
 		t.Fatalf("container: %q", got)
 	}
 	conf := filepath.Join(data, "storage.conf")
