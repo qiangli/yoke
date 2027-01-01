@@ -435,7 +435,7 @@
   // Away from the computer the hub carries the question and the answer. The
   // answer names the digest of the text shown here, so a question that
   // changed in the meantime is not answered.
-  let awayShown = '', awayBusy = false, awayReading = false, awayWait = 0;
+  let awayShown = '', awayBusy = false, awaySaid = '', awayGen = 0, awayReading = -1, awayWait = 0;
   function awayRequest(body) {
     return fetch('/api/today/needs', {
       method: 'POST', cache: 'no-store', credentials: 'same-origin', redirect: 'error',
@@ -448,8 +448,10 @@
     alertHost.hidden = true;
     alertHost.replaceChildren();
   }
-  function drawAway(n, more) {
-    const note = el('p', {role: 'status'});
+  const waitingText = more => more ? more + ' more waiting' : '';
+  function drawAway(n, more, said) {
+    const note = el('p', {role: 'status'}, said);
+    const count = el('small', {class: 'tc-ask-more'}, waitingText(more));
     const acts = el('div', {class: 'tc-ask-acts'});
     const answer = async (verdict, option) => {
       awayBusy = true;
@@ -462,13 +464,18 @@
       } catch {}
       awayBusy = false;
       if (res?.status === 200) {
-        note.textContent = 'Your answer is recorded.';
+        note.textContent = awaySaid = 'Your answer is recorded.';
+        awayShown = '';
+        askNow();
         return;
       }
       note.textContent = body.error || 'The answer is not confirmed. Look again in a moment.';
       if (body.signin) note.append(' ', el('a', {href: body.signin}, 'Sign in again'));
       // Sent but not confirmed: never offer to send it a second time.
       if (res && res.status !== 202 && res.status !== 409) for (const b of acts.children) b.disabled = false;
+      // Kept across the redraw that the fresh list may bring.
+      awaySaid = note.textContent;
+      askNow();
     };
     const choice = (label, verdict, option) => {
       const b = el('button', {type: 'button'}, label);
@@ -480,34 +487,57 @@
     if (!options.length) choice('Allow', 'allow', '');
     choice(options.length ? 'Decline all' : 'Deny', 'deny', '');
     const about = [n.asker && 'from ' + n.asker, n.deadline_local && 'due ' + n.deadline_local,
-      n.risks?.length && 'risk ' + n.risks.join(', '), more && more + ' more waiting'].filter(Boolean).join(' \u00b7 ');
-    alertHost.replaceChildren(el('strong', {}, n.title), el('p', {}, n.description || ''), el('small', {}, about), acts, note);
+      n.risks?.length && 'risk ' + n.risks.join(', ')].filter(Boolean).join(' \u00b7 ');
+    alertHost.replaceChildren(el('strong', {}, n.title), el('p', {}, n.description || ''), el('small', {}, about), count, acts, note);
     alertHost.hidden = false;
   }
+  // A later askNow outdates a list that is still on its way.
   async function pollAway() {
-    if (awayReading || awayBusy || !machine || document.hidden || slot.hidden) return;
+    if (awayReading === awayGen || awayBusy || !machine || document.hidden || slot.hidden) return;
     if (awayWait > 0) { awayWait--; return; }
-    awayReading = true;
-    const asked = machine;
+    const gen = awayReading = awayGen, asked = machine;
+    const outdated = () => awayBusy || gen !== awayGen || asked !== machine;
     try {
       const res = await awayRequest({op: 'list'});
+      if (outdated()) return;
       // A computer that is off or old answers nothing here: ask less often.
-      if (!res.ok) { awayWait = 10; if (res.status !== 429) clearAway(); return; }
-      const needs = (await res.json()).needs || [];
-      if (awayBusy || asked !== machine) return;
-      const n = needs[0];
-      if (!n) { clearAway(); return; }
+      if (!res.ok) {
+        awayWait = 1;
+        // Just after an answer, leave its outcome to be read.
+        if (!awaySaid && res.status !== 429) clearAway();
+        awaySaid = '';
+        return;
+      }
+      const body = await res.json();
+      if (outdated()) return;
+      const n = body.needs?.[0], said = awaySaid;
+      awaySaid = '';
+      if (!n) {
+        clearAway();
+        if (said) { alertHost.replaceChildren(el('p', {role: 'status'}, said)); alertHost.hidden = false; }
+        return;
+      }
       const key = asked + ' ' + n.id + ' ' + n.digest;
-      if (key === awayShown) return;
+      if (key === awayShown) {
+        alertHost.querySelector('.tc-ask-more').textContent = waitingText(body.more);
+        return;
+      }
       awayShown = key;
-      drawAway(n, needs.length - 1);
-    } catch { awayWait = 10; }
-    finally { awayReading = false; }
+      drawAway(n, body.more, said);
+    } catch { if (gen === awayGen) awayWait = 1; }
+    finally { if (awayReading === gen) awayReading = -1; }
+  }
+  function askNow() {
+    if (!account) return;
+    awayGen++;
+    awayWait = 0;
+    pollAway();
   }
   // The local Needs endpoints belong to the console only.
   if (account) {
     soundBtn.hidden = true;
-    setInterval(pollAway, 3000);
+    setInterval(pollAway, 15000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) askNow(); });
   } else {
     pollChatAlert();
     alertTimer = setInterval(pollChatAlert, 3000);
@@ -1918,6 +1948,7 @@
       } catch {}
       if (sending) remember(sending);
       else restore();
+      askNow();
     }
     computer.replaceChildren(...choices.map(c => new Option(c.name, c.id)));
     computer.value = machine;
@@ -1944,6 +1975,9 @@
     list.replaceChildren();
     closeMenus();
     restore();
+    clearAway();
+    awaySaid = '';
+    askNow();
     load();
   };
 
