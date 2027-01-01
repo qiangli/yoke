@@ -100,7 +100,8 @@ func TestShapeHistoryUndoAcrossDatabaseChangeRefused(t *testing.T) {
 	})
 	activate := func(rev, req string) {
 		t.Helper()
-		if _, err := src.Activate(home, "notes", rev, "device:alice", src.ActivateOptions{Gate: setupGate, Request: req}); err != nil {
+		if _, err := src.Activate(home, "notes", rev, "device:alice", src.ActivateOptions{Gate: setupGate, Request: req,
+			Accepted: &shape.DatabaseAcceptance{Rev: rev, Files: []string{"supabase/migrations/20270101_notes.sql"}, By: "alice"}}); err != nil {
 			t.Fatalf("activate %s: %v", req, err)
 		}
 	}

@@ -199,7 +199,7 @@ func TestGenieButtonOnEveryShapedAppPage(t *testing.T) {
 	if got := get(alice, "/_shape/genie.js", 200).Body.Bytes(); !bytes.Equal(got, embedded) {
 		t.Fatal("the fixed route served a shaped genie.js")
 	}
-	if err := aliceState.Write(shape.State{}); err != nil {
+	if err := aliceState.SetActive(shape.State{}, "", shape.Switch{Repo: console.repo}); err != nil {
 		t.Fatal(err)
 	}
 	cand := consoleCandidate(t, console, alicePrincipal, "0123456789abcdef", baseCommit.Hash.String(), func(work string) {

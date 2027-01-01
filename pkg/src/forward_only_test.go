@@ -70,8 +70,13 @@ func TestForwardOnlyUndoAndRestore(t *testing.T) {
 		if e != nil || !proof.Passed() {
 			t.Fatalf("verify %s: %v %+v", req, e, proof.Record)
 		}
+		// The person's acceptance, as the shape service records it.
+		var accepted *state.DatabaseAcceptance
+		if d, _ := verify.DiffMigrations(app.Source, base, rev); d.Any() {
+			accepted = &state.DatabaseAcceptance{Rev: rev, Files: d.All(), By: "alice"}
+		}
 		if _, e := src.Activate(home, app.Name, rev, "alice", src.ActivateOptions{
-			ExpectedBase: base, Gate: shapegate.New(home, proof.Path), Request: req,
+			ExpectedBase: base, Gate: shapegate.New(home, proof.Path), Request: req, Accepted: accepted,
 		}); e != nil {
 			t.Fatalf("activate %s: %v", req, e)
 		}
