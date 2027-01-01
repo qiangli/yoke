@@ -134,7 +134,7 @@ func (s *server) handleTodayChatGet(w http.ResponseWriter, r *http.Request) {
 		var live []meet.TodaySeat
 		seats, _ := view["seats"].([]meet.TodaySeat)
 		for _, seat := range seats {
-			if seat.CanReceiveNow() {
+			if seat.ID != "assistant" && seat.CanReceiveNow() {
 				live = append(live, seat)
 			}
 		}
@@ -175,7 +175,9 @@ func (s *server) handleTodayChatPost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "Enter a message of up to 32 KiB and try again."})
 		return
 	}
-	send := meet.TodaySend
+	send := func(ctx context.Context, human, seat, id, text string) (meet.TodayReceipt, error) {
+		return meet.TodaySendWithLauncher(ctx, human, seat, id, text, startBriefAssistant)
+	}
 	user, _ := s.userOf(r)
 	if _, _, device := splitDeviceSubject(user); device && (body.Seat == "" || body.Seat == "assistant") {
 		writeJSON(w, 403, map[string]any{"error": "Choose a running agent."})
@@ -589,4 +591,46 @@ func (s *server) consoleHostAllowed(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+func startBriefAssistant(ctx context.Context, name string) (string, error) {
+	p, err := teamPoolOpen(ctx)
+	if err != nil {
+		return "", err
+	}
+	enabled, _, err := p.Inventory()
+	if err != nil {
+		return "", err
+	}
+	if !slices.Contains(enabled, name) {
+		return "", meet.ErrTodaySeat
+	}
+	repo := filepath.Join(home.Home(), "today", "work")
+	if err := os.MkdirAll(repo, 0700); err != nil {
+		return "", err
+	}
+	session, err := p.LeaseForOwner(ctx, agentpool.Request{Repo: repo, Role: "worker", Member: name, Task: "Answer the owner in Brief chat"}, false)
+	return session.ID, err
+}
+
+func (s *server) handleTodayStop(w http.ResponseWriter, r *http.Request) {
+	human, ok := s.todayChatGate(w, r, true)
+	if !ok {
+		return
+	}
+	if _, ok := s.teamRoleOwner(w, r, true); !ok {
+		return
+	}
+	var body struct{ ID, Window string }
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || body.ID == "" || body.Window == "" {
+		writeJSON(w, 400, map[string]any{"error": "Choose a running answer."})
+		return
+	}
+	if err := meet.StopAssistantAnswer(human, body.ID, body.Window); err != nil {
+		writeJSON(w, 409, map[string]any{"error": "Could not stop this answer. Check the current session."})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
 }

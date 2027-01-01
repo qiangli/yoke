@@ -1,11 +1,18 @@
 package ask
 
 import (
-	"github.com/qiangli/yoke/pkg/team"
+	"context"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/team"
 )
 
-func init() { team.PendingActivity = pendingActivity }
+func init() {
+	team.PendingActivity = pendingActivity
+	team.ConfirmAssistant = func(ctx context.Context, key, title string, shown func(string)) (string, error) {
+		return OwnerYes(ctx, key, title, func(r Request) { shown(r.ID) })
+	}
+}
 
 // Use only stored routing facts. Resolving the reporting graph here could
 // maintain seats during an otherwise read-only remote board request.

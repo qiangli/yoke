@@ -145,3 +145,12 @@ func reviewerMaySteer(s role.SprintSeat, c bus.ProvenCaller, target room.Card) b
 	}
 	return target.ID == s.Holder
 }
+
+// QueueAsPerson uses the same prompt check and transport as SteerAsPerson.
+// Brief tracks replies through owner mail, so it need not wait for a turn.
+func QueueAsPerson(c room.Card, from, text string) (SteerReceipt, error) {
+	if err := checkSessionPrompt(c); err != nil {
+		return SteerReceipt{}, err
+	}
+	return steerCard(c, from, text, steerSystemSend, nil)
+}

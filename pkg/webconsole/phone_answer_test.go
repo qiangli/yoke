@@ -1,9 +1,11 @@
 package webconsole
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/qiangli/yoke/pkg/ask"
+	"github.com/qiangli/yoke/pkg/team"
 )
 
 // The owner's paired phone answers requests over its own listener, and only a
@@ -60,6 +62,21 @@ func TestPhoneAnswersRequests(t *testing.T) {
 	post(owner, self, 200)
 	if d, ok := ask.LoadDecision(r.ID); !ok || !d.Allowed() || d.By != currentOSUser() {
 		t.Fatalf("the owner's phone: %v %+v", ok, d)
+	}
+	id, err := team.ConfirmAssistant(t.Context(), "fixture-assistant", "Let Fern take over as assistant?", func(id string) {
+		r.ID = id
+		post(chatOnly, self, 403)
+		post(other, self, 403)
+		post(owner, self, 200)
+	})
+	if err != nil || id != r.ID {
+		t.Fatal(id, err)
+	}
+	id, err = team.ConfirmAssistant(t.Context(), "fixture-denied", "Let Moss take over as assistant?", func(id string) {
+		f.request("POST", f.lan+"/api/sprint/needs/"+id, `{"verdict":"deny"}`, self, phoneHost(f), f.cookie(owner), 200)
+	})
+	if id != "" || err == nil || !strings.Contains(err.Error(), "owner said no") {
+		t.Fatal(id, err)
 	}
 	// Removing a lost phone ends the right at once.
 	r = raiseNeed(t, ask.NeedSpec{Kind: ask.NeedApproval, Title: "Push again?"})

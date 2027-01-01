@@ -7,6 +7,7 @@ package webconsole
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 	"github.com/qiangli/yoke/pkg/atlas"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/meet"
 )
@@ -123,8 +125,8 @@ func TestChatUIStatesAndDraft(t *testing.T) {
 
 // Review-5 #6: Real end-to-end browser test with NO wrapped /api/today/chat
 // route and NO replaced Go function. Uses a real console handler, real
-// team store (two enabled members), real meet DM room, and a real fake agent
-// program on PATH.
+// team store (two enabled members), real meet DM room, and a fixture session reading its
+// steer queue and using the real reply command.
 func TestTodayChatEndToEnd(t *testing.T) {
 	tmp := t.TempDir()
 	bashyHome := filepath.Join(tmp, ".bashy")
@@ -143,26 +145,7 @@ func TestTodayChatEndToEnd(t *testing.T) {
 	t.Setenv("USER", currentOSUser())
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	// Real fake agent program on PATH named `claude`: sleeps briefly, fails when
-	// flagFile exists, otherwise replies with a friendly message.
-	fakeProg := filepath.Join(binDir, "claude")
-	script := "#!/bin/sh\n" +
-		"sleep 0.2\n" +
-		"if [ -f '" + flagFile + "' ]; then\n" +
-		"  rm -f '" + flagFile + "'\n" +
-		"  echo 'boom internal stderr detail' >&2\n" +
-		"  exit 1\n" +
-		"fi\n" +
-		"echo 'Hello from your assistant!'\n"
-	if err := os.WriteFile(fakeProg, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
 	cat := fleet.New()
-	if tool, ok := cat.Tool("claude"); ok {
-		tool.CLI.Binary = fakeProg
-		_ = cat.SaveTool(tool)
-	}
 	for _, a := range []fleet.Agent{
 		{Name: "yara-fake", Nick: "Yara", Tool: "claude", Model: "m1"},
 		{Name: "silas-fake", Nick: "Silas", Tool: "claude", Model: "m2"},
@@ -190,6 +173,29 @@ func TestTodayChatEndToEnd(t *testing.T) {
 	t.Cleanup(func() { _ = closer() })
 	s.initLoginSessions()
 	srv := httptest.NewServer(h)
+	reply := chromedp.ActionFunc(func(ctx context.Context) error {
+		posts, _, _, err := bus.Unseen("chat-steer-fixture", 10)
+		if err != nil || len(posts) != 1 || !posts[0].Steer {
+			return fmt.Errorf("expected one queued message, got %d: %v", len(posts), err)
+		}
+		id, msgs, _, err := meet.AssistantChatMessages(currentOSUser())
+		if err != nil || len(msgs) == 0 {
+			return fmt.Errorf("no owner message: %v", err)
+		}
+		m := msgs[len(msgs)-1]
+		if m.Today == nil || m.Today.AssistantWindow == "" || m.Status != "waiting" || !strings.Contains(posts[0].Body, "reply "+m.Today.ID+" ") {
+			return fmt.Errorf("incorrect delivery to fixture")
+		}
+		if err := bus.MarkSeen("chat-steer-fixture", posts[0].Seq); err != nil {
+			return err
+		}
+		if os.Remove(flagFile) == nil {
+			return meet.AppendEvent(id, meet.Event{Kind: "agent-mail", Speaker: "silas-fake", TS: time.Now(), Today: m.Today, Text: "boom internal stderr detail", Status: "error"})
+		}
+		cmd := meet.NewMeetCmd()
+		cmd.SetArgs([]string{"dm", "assistant", "reply", m.Today.ID, "--json", "--", "Hello from your assistant!"})
+		return cmd.ExecuteContext(ctx)
+	})
 	t.Cleanup(srv.Close)
 
 	alloc, acancel := chromedp.NewExecAllocator(context.Background(), browserOpts()...)
@@ -243,6 +249,7 @@ func TestTodayChatEndToEnd(t *testing.T) {
 	if _, err := meet.AssignTodayAssistant(currentOSUser(), "silas-fake"); err != nil {
 		t.Fatal(err)
 	}
+	liveChatFixture(t, "silas-fake")
 	var headerTitle string
 	if err := chromedp.Run(ctx,
 		chromedp.Reload(),
@@ -264,11 +271,12 @@ func TestTodayChatEndToEnd(t *testing.T) {
 		t.Fatalf("expected header title Silas, got %q", headerTitle)
 	}
 
-	// 3. Send a message; fake agent program answers; friendly name shown (not raw id).
+	// 3. Send a message; the live session answers; friendly name shown (not raw id).
 	var listText string
 	if err := chromedp.Run(ctx,
 		chromedp.SendKeys(`#today-chat-input`, "hello silas", chromedp.ByQuery),
 		chromedp.Click(`#today-chat-send`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelectorAll('#today-chat-stop').length===1`, nil, chromedp.WithPollingTimeout(5*time.Second)), reply,
 		chromedp.Poll(`document.querySelector('#today-chat-list')?.innerText.includes('Hello from your assistant!')`, nil, chromedp.WithPollingInterval(100*time.Millisecond), chromedp.WithPollingTimeout(10*time.Second)),
 		chromedp.Text(`#today-chat-list`, &listText, chromedp.ByQuery),
 	); err != nil {
@@ -302,6 +310,7 @@ func TestTodayChatEndToEnd(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		chromedp.SendKeys(`#today-chat-input`, "retry me", chromedp.ByQuery),
 		chromedp.Click(`#today-chat-send`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelectorAll('#today-chat-stop').length===1`, nil, chromedp.WithPollingTimeout(5*time.Second)), reply,
 		chromedp.Poll(`document.querySelector('#today-chat-list')?.innerText.includes('Your assistant could not answer.')`, nil, chromedp.WithPollingInterval(100*time.Millisecond), chromedp.WithPollingTimeout(10*time.Second)),
 		chromedp.Text(`#today-chat-list`, &errText, chromedp.ByQuery),
 	); err != nil {
@@ -313,6 +322,7 @@ func TestTodayChatEndToEnd(t *testing.T) {
 	// Click Try again -> succeeds!
 	if err := chromedp.Run(ctx,
 		chromedp.Click(`.tc-msg-retry`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelectorAll('#today-chat-stop').length===1`, nil, chromedp.WithPollingTimeout(5*time.Second)), reply,
 		chromedp.Poll(`(document.querySelector('#today-chat-list')?.innerText.match(/Hello from your assistant!/g) || []).length >= 2`, nil, chromedp.WithPollingInterval(100*time.Millisecond), chromedp.WithPollingTimeout(10*time.Second)),
 	); err != nil {
 		t.Fatalf("step 4b (retry): %v", err)

@@ -563,6 +563,7 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 	mux.HandleFunc("POST /api/today/chat/session", s.handleTodaySession)
 	mux.HandleFunc("GET /api/today/terminal", s.todayTerminal)
 	mux.HandleFunc("GET /api/today/chat/messages", s.handleTodayChatGet)
+	mux.HandleFunc("POST /api/today/chat/stop", s.handleTodayStop)
 	mux.HandleFunc("POST /api/today/chat/messages", s.handleTodayChatPost)
 	mux.HandleFunc("GET /api/today/chat/assistant/options", s.handleTodayChatAssistantOptions)
 	mux.HandleFunc("POST /api/today/chat/assistant", s.handleTodayChatAssistantAssign)

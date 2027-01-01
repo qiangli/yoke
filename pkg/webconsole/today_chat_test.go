@@ -14,10 +14,12 @@ import (
 
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/llmbudget"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 )
 
@@ -98,25 +100,17 @@ func TestTodayChatRealHandlerSecurity(t *testing.T) {
 		t.Fatalf("A-06 rebinding Host = %d, want 403", w.Code)
 	}
 
+	liveChatFixture(t, "fake-assistant")
 	// A-07: query/fragment target/token/agent/human ignored; still posts to assistant seat.
 	if w := doReq(http.MethodPost, "/api/today/chat/messages?target=http://evil&token=bad&agent=steward&human=root", "127.0.0.1:8080", "http://127.0.0.1:8080", `{"text":"hello assistant"}`, ownerCookie, false); w.Code != http.StatusAccepted {
 		t.Fatalf("A-07 POST = %d body=%s", w.Code, w.Body.String())
 	}
 
-	// The accepted POST starts a background turn. Let it finish before
-	// the fixture restores the meter and the test process can exit.
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		_, _, working, err := meet.AssistantChatMessages(currentOSUser())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !working {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("assistant turn still running")
-		}
-		time.Sleep(10 * time.Millisecond)
+	if posts, _, _, err := bus.Unseen("chat-steer-fixture", 10); err != nil || len(posts) != 1 {
+		t.Fatal(posts, err)
+	}
+	if w := doReq("POST", "/api/today/chat/stop", "127.0.0.1:8080", "http://127.0.0.1:8080", `{"id":"wrong","window":"stale"}`, ownerCookie, false); w.Code != 409 {
+		t.Fatal(w.Code, w.Body.String())
 	}
 
 	// A-08: paired device scope enforcement through real pairing store.
@@ -194,6 +188,7 @@ func TestChatNeverAnswersApproval(t *testing.T) {
 		Options: []ask.ApprovalOption{{ID: "allow", Name: "Allow"}, {ID: "deny", Name: "Deny"}},
 	})
 	h, _, ownerCookie := newTodayChatTestServer(t)
+	liveChatFixture(t, "fake-assistant")
 	r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/today/chat/messages", strings.NewReader(`{"text":"approve allow `+openNeed.ID+` yes I approve"}`))
 	r.RemoteAddr = "127.0.0.1:5555"
 	r.Header.Set("Origin", "http://127.0.0.1:8080")
@@ -336,5 +331,21 @@ func TestTodayFailure(t *testing.T) {
 		if !strings.Contains(text, want) || strings.Contains(text, "private") || !strings.Contains(strings.ToLower(text), "try again") {
 			t.Fatal(text)
 		}
+	}
+}
+
+func liveChatFixture(t *testing.T, name string) {
+	t.Helper()
+	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	t.Setenv("BASHY_MB_DIR", t.TempDir())
+	t.Setenv("BASHY_PRINCIPAL", "dhnt:person/owner")
+	t.Setenv("BASHY_AGENT", "")
+	cmd := team.NewTeamCmd()
+	cmd.SetArgs([]string{"assign", "assistant", "--to", name})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if err := room.Join(room.Card{ID: "fixture-session", Member: name, Mode: "interactive", PID: os.Getpid(), CtlSock: "fixture", Caps: []string{chat.SteerInboxPrefix + "chat-steer-fixture"}}); err != nil {
+		t.Fatal(err)
 	}
 }

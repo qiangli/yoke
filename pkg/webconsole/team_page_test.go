@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpool"
+	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/qiangli/yoke/pkg/fleet"
@@ -602,4 +604,38 @@ func TestNamedActionReturnsBeforeCompletion(t *testing.T) {
 		}
 	}
 	t.Fatal("result not visible")
+}
+func TestLiveAssistantPoolLaunch(t *testing.T) {
+	h, _, owner, p := setupTeamTestEnv(t)
+	for _, key := range []string{"BASHY_ROOM_DIR", "BASHY_MB_DIR", "BASHY_MEET_DIR", "BASHY_AGENT_MEMORY_DIR"} {
+		t.Setenv(key, t.TempDir())
+	}
+	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := team.AssignAssistant(currentOSUser(), "yara-tm"); err != nil {
+		t.Fatal(err)
+	}
+	backend := p.Backend.(teamFakeBackend)
+	start := backend.start
+	launches := 0
+	backend.start = func(ctx context.Context, a dispatch.Agent) (agentpool.Session, error) {
+		launches++
+		sess, err := start(ctx, a)
+		if err != nil {
+			return sess, err
+		}
+		return sess, room.Join(room.Card{ID: sess.ID, Member: a.Name, Mode: "interactive", PID: os.Getpid(), CtlSock: "fixture", Caps: []string{chat.SteerInboxPrefix + "chat-steer-pool"}})
+	}
+	p.Backend = backend
+	for _, id := range []string{"first", "second"} {
+		w := teamReq(h, "POST", "/api/today/chat/messages", "localhost", "http://localhost", `{"seat":"assistant","id":"`+id+`","text":"`+id+`"}`, owner, false)
+		if w.Code != 202 {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+	}
+	posts, _, _, err := bus.Unseen("chat-steer-pool", 10)
+	if err != nil || launches != 1 || len(posts) != 2 || !strings.Contains(posts[0].Body, "reply first") || !strings.Contains(posts[1].Body, "reply second") {
+		t.Fatal(launches, posts, err)
+	}
 }

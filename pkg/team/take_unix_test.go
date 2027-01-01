@@ -4,7 +4,9 @@ package team_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -312,5 +314,68 @@ func TestAssistantTakeoverFromOwnVendorSession(t *testing.T) {
 	_ = harness.Wait()
 	if out, _ := run("chain", "--from", "steward"); !strings.Contains(out, "assistant: "+stored+" (") || strings.Contains(out, "interactive session") {
 		t.Fatalf("seat not returned after the harness ended: %s", out)
+	}
+}
+
+func TestAssistantOwnerConfirmation(t *testing.T) {
+	for _, answer := range []string{"yes", "no", "expired", "missing", "changed", "instruction", "oneshot"} {
+		t.Run(answer, func(t *testing.T) {
+			_, store := takeoverSandbox(t, "fake-steward")
+			inst, err := store.Open(fleet.Family{Name: "fixture", Display: "Fixture", Policy: fleet.PolicySingle, Bindings: []string{"claude:opus5.5"}}, fleet.OpenOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			token := bus.HashSessionClaim(inst.UUID)
+			if _, err := principal.ClaimInstanceIn(store, inst, principal.InstanceClaim{Session: token, OwnerPID: os.Getpid(), Mode: "interactive"}, true); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("BASHY_PRINCIPAL", principal.InstanceURN(inst.UUID))
+			t.Setenv("BASHY_INSTANCE", inst.UUID)
+			t.Setenv("BASHY_AGENT", "")
+			t.Setenv("BASHY_SESSION_CLAIM", token)
+			if answer == "oneshot" {
+				if err := room.Join(room.Card{ID: "task", Mode: "oneshot", PID: os.Getpid(), HarnessPID: os.Getpid()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old := team.ConfirmAssistant
+			t.Cleanup(func() { team.ConfirmAssistant = old })
+			asked := false
+			team.ConfirmAssistant = func(ctx context.Context, key, title string, shown func(string)) (string, error) {
+				asked = true
+				if !strings.Contains(title, inst.UUID) || strings.Contains(key, token) {
+					t.Fatal(title)
+				}
+				shown("fixture")
+				switch answer {
+				case "no", "expired":
+					return "", errors.New(answer)
+				case "missing":
+					return "", nil
+				case "changed":
+					t.Setenv("BASHY_SESSION_CLAIM", "changed")
+				}
+				return "approved", nil
+			}
+			before, _ := team.CurrentAssistant()
+			cmd := team.NewTeamCmd()
+			args := []string{"take", "assistant", "--ask"}
+			if answer == "instruction" {
+				args = append(args, "--on-instruction", "yes")
+			}
+			cmd.SetArgs(args)
+			err = cmd.Execute()
+			after, _ := team.CurrentAssistant()
+			if answer == "yes" {
+				if err != nil || after != "instance/"+inst.UUID {
+					t.Fatal(after, err)
+				}
+			} else if err == nil || after != before {
+				t.Fatal(after, err)
+			}
+			if asked != (answer != "instruction" && answer != "oneshot") {
+				t.Fatal("asked", asked, err)
+			}
+		})
 	}
 }

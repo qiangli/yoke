@@ -39,7 +39,7 @@ func (s TodaySeat) Window() room.Card { return s.card }
 func todayWindows(out []TodaySeat, cards, shells []room.Card, sprints []role.SprintSeat, assistant string, now time.Time) []TodaySeat {
 	represented := map[string]string{}
 
-	out[0].card, _ = team.SeatSession(assistant, "", cards)
+	assistantTarget(out, cards, assistant)
 	// Depending on which card the launcher stamped, a proven reply or a
 	// board comment may identify the instance instead of the terminal.
 	claims := map[string]string{}

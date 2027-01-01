@@ -1,7 +1,6 @@
 package meet
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/qiangli/yoke/pkg/bus"
@@ -9,6 +8,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/team"
 	"os"
 	"strings"
 	"testing"
@@ -183,28 +183,37 @@ func TestTodayInboxResume(t *testing.T) {
 }
 
 func TestTodayBoardReader(t *testing.T) {
-	todayFixture(t)
-	holder := "helper"
-	setupAssistantRoleHolder(t, &holder)
-	before, run := role.SprintProgress, invokeRelayDM
-	t.Cleanup(func() { role.SprintProgress = before; invokeRelayDM = run })
+	cards := todayFixture(t)
+	t.Setenv("BASHY_PRINCIPAL", "dhnt:person/owner")
+	cmd := team.NewTeamCmd()
+	cmd.SetArgs([]string{"assign", "assistant", "--to", "helper"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	start, _ := room.PIDStart(os.Getpid())
+	*cards = append(*cards, room.Card{ID: "helper", PID: os.Getpid(), HolderStart: start, CtlSock: "fixture"})
+	before, run := role.SprintProgress, briefSteer
+	t.Cleanup(func() { role.SprintProgress = before; briefSteer = run })
 	role.SprintProgress = func(n int64) string {
 		if n != 9 {
 			t.Fatal(n)
 		}
 		return "1 done, 2 in work, 3 blocked. Last note: waiting for review"
 	}
-	invokeRelayDM = func(_ context.Context, o chat.Options, _ chat.Runner) (chat.Result, error) {
-		if !strings.Contains(o.Instruction, "bashy sprint show") || !strings.Contains(o.Instruction, "waiting for review") {
-			return chat.Result{Output: "missing board"}, nil
+	briefSteer = func(c room.Card, from, line string) (chat.SteerReceipt, error) {
+		if !strings.Contains(line, "bashy sprint show") || !strings.Contains(line, "waiting for review") {
+			t.Fatal(line)
 		}
-		return chat.Result{Output: "ready for review"}, nil
+		return chat.SteerReceipt{Queued: true}, nil
 	}
 	if _, e := TodaySend(t.Context(), "owner", "assistant", "one", "How is sprint 9 going?"); e != nil {
 		t.Fatal(e)
 	}
 	if _, e := TodaySend(t.Context(), "owner", "assistant", "two", "What is blocking sprint 9 now?"); e != nil {
 		t.Fatal(e)
+	}
+	if _, err := todayMail("owner", bus.ProvenCaller{Session: "helper", Start: start}, "two", "ready for review"); err != nil {
+		t.Fatal(err)
 	}
 	for end := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		_, msgs, busy, err := AssistantChatMessages("owner")

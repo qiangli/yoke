@@ -1137,8 +1137,7 @@
         a.nick = member?.nick || seat.nick || a.nick;
         a.label = seat.label || a.label;
       } else if (!a.session_key && seat.session_key) {
-        // The assistant answers without a terminal. Keep the screen of the
-        // session the same agent already has.
+        // Keep the screen of the session this agent already has.
         a.context = seat.context;
         a.session_key = seat.session_key;
         a.active = seat.active;
@@ -1437,7 +1436,7 @@
     const {sent, minutes, late, overdue} = awaited(a, messages);
     const canWatch = overdue && !terminal.hidden && !terminal.disabled && !!a.session_key;
     const recent = preview && preview.key === (a.session_key || a.window) ? preview.lines : '';
-    const hash = JSON.stringify([recent, messages, working(a), !!ended, a.stopped, overdue, late && minutes, canWatch]);
+    const hash = JSON.stringify([view.assistant_turn, a.session_key, recent, messages, working(a), !!ended, a.stopped, overdue, late && minutes, canWatch]);
     if (rendered === hash) return;
     const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
     rendered = hash;
@@ -1506,6 +1505,24 @@
     else if (!messages.length && !ended && !a.stopped) list.append(el('div', {
       class: 'tc-empty'
     }, 'Write to ' + a.nick + ' below.'));
+    if (!account && !view.phone && !ended && !a.stopped && a.seat === 'assistant' && a.session_key && view.assistant_turn) {
+      const stop = button('stop', 'Stop');
+      const body = JSON.stringify({id: view.assistant_turn, window: a.session_key});
+      stop.onclick = async () => {
+        stop.disabled = true;
+        try {
+          const response = await fetch('/api/today/chat/stop', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body
+          });
+          if (!response.ok) throw new Error();
+          await load();
+        } catch {
+          stop.disabled = false;
+          status('Could not stop this answer. Check the current session.');
+        }
+      };
+      list.append(stop);
+    }
     if (!ended && !a.stopped && failures.has(key())) showFailed();
     if (bottom) list.scrollTop = list.scrollHeight;
   }

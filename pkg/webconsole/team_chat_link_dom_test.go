@@ -132,3 +132,33 @@ func TestTeamChatLinkOpensTheMember(t *testing.T) {
 	}
 	assertNoJSErrors(t, "team chat link", errs())
 }
+
+func TestLiveAssistantStop(t *testing.T) {
+	feed := newFakeTodayFeed(t, "<p>Brief</p>")
+	var stopped atomic.Bool
+	base, ctx, errs := domEnvWrapped(t, Options{Panels: []Panel{{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true}}}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/team":
+				io.WriteString(w, `{"members":[]}`)
+			case "/api/today/chat/messages":
+				io.WriteString(w, `{"assistant_name":"Fern","messages":[],"seats":[{"id":"assistant","name":"Fern","live":true,"session_key":"window"}]`)
+				if !stopped.Load() {
+					io.WriteString(w, `,"working":true,"assistant_turn":"first"`)
+				}
+				io.WriteString(w, "}")
+			case "/api/today/chat/stop":
+				b, _ := io.ReadAll(r.Body)
+				if r.Method != "POST" || string(b) != `{"id":"first","window":"window"}` || stopped.Swap(true) {
+					t.Error(string(b))
+				}
+				io.WriteString(w, `{"ok":true}`)
+			default:
+				next.ServeHTTP(w, r)
+			}
+		})
+	})
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/"), chromedp.WaitVisible("#today-chat-stop", chromedp.ByQuery), chromedp.Click("#today-chat-stop", chromedp.ByQuery), chromedp.WaitNotPresent("#today-chat-stop", chromedp.ByQuery)); err != nil || !stopped.Load() {
+		t.Fatal(err, errs())
+	}
+}

@@ -169,9 +169,7 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 		if len(args) < 3 {
 			return fmt.Errorf("use bashy meet dm assistant steer SEAT_OR_UPDATE_ID --json -- MESSAGE")
 		}
-		var turns sync.WaitGroup
-		defer turns.Wait()
-		r, err := todaySend(ctx, human, args[1], "", strings.Join(args[2:], " "), &turns)
+		r, err := TodaySend(ctx, human, args[1], "", strings.Join(args[2:], " "))
 		if err != nil {
 			return err
 		}
