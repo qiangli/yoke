@@ -288,17 +288,21 @@ func TestSprintBandHandoffPTY(t *testing.T) {
 }
 func exerciseBandHandoff(t *testing.T, handback bool) {
 	b := fakePoolBackend(t)
+	// The reviewer is another member: a sprint's manager never checks its own work.
+	if err := fleet.New().SaveAgent(fleet.Agent{Name: "planner", Tool: "poolfake", Model: "fakemodel"}); err != nil {
+		t.Fatal(err)
+	}
 	home := os.Getenv("HOME")
 	t.Chdir(home)
 	t.Setenv("BASHY_SPRINT_DIR", filepath.Join(home, "sprint"))
 	t.Setenv("BASHY_COORD_DIR", filepath.Join(home, "coord"))
 	t.Setenv("BASHY_PRINCIPAL", "")
 	t.Setenv("BASHY_AGENTIC", "")
-	t.Setenv("WEAVE_CONDUCTOR", "fixture")
-	if err := room.Join(room.Card{ID: "fixture", Nick: "fixture", PID: os.Getpid(), Mode: "interactive", Caps: []string{"steer-inbox:review-inbox"}}); err != nil {
+	t.Setenv("WEAVE_CONDUCTOR", "planner")
+	if err := room.Join(room.Card{ID: "planner", Nick: "planner", PID: os.Getpid(), Mode: "interactive", Caps: []string{"steer-inbox:review-inbox"}}); err != nil {
 		t.Fatal(err)
 	}
-	defer room.Leave("fixture")
+	defer room.Leave("planner")
 	p := fixturePool(b)
 	// Handback exercises replacing an attended warm seat via --yolo.
 	cfg := `{"bindings":["fixture"],"yolo":` + strconv.FormatBool(!handback) + `,"vendors":{"poolfake":{"min":1,"max":2}}}`
@@ -332,9 +336,21 @@ func exerciseBandHandoff(t *testing.T, handback bool) {
 		return out.String()
 	}
 	run("add", "sandbox", "--primary-goal", "exercise pool", "--spec", "fixture.md")
-	run("start", "1", "--owner", "fixture", "--for", "1h")
+	run("start", "1", "--owner", "planner", "--for", "1h")
 	original := first.Sessions[0]
-	args := []string{"handoff", "1", "--to", "band:L4", "--reviewer", "fixture", "-m", "verify sandbox"}
+	// The pool's only member cannot manage the sprint it would also check.
+	var refusal bytes.Buffer
+	same := weave.NewSprintCmd(weave.WithSprintPool(func(context.Context) (*agentpool.Pool, error) { return p, nil }))
+	same.SetOut(&refusal)
+	same.SetErr(&refusal)
+	same.SetArgs([]string{"handoff", "1", "--to", "band:L4", "--reviewer", "fixture", "-m", "verify sandbox"})
+	if err := same.Execute(); err == nil || !strings.Contains(refusal.String(), "no independent manager") {
+		t.Fatalf("same member as manager and reviewer: %v %s", err, refusal.String())
+	}
+	if seats, err := p.Sessions(); err != nil || len(seats) != 1 || seats[0].ID != original.ID || seats[0].Lease != "" {
+		t.Fatalf("a refused handoff changed the pool: %v %v", seats, err)
+	}
+	args := []string{"handoff", "1", "--to", "band:L4", "--reviewer", "planner", "-m", "verify sandbox"}
 	if handback {
 		installPoolGate(t)
 		args = append(args, "--yolo")
@@ -369,7 +385,7 @@ func exerciseBandHandoff(t *testing.T, handback bool) {
 	if handback {
 		t.Setenv("WEAVE_CONDUCTOR", original.ID)
 		run("take", "1", "--owner", original.ID)
-		run("handoff", "1", "--to", "fixture", "-m", "ready for review")
+		run("handoff", "1", "--to", "planner", "-m", "ready for review")
 		// b6d6b8dc keeps the pool seat alive on handback so the return address
 		// remains reachable until the sprint actually ends.
 		var kept agentpool.Status
@@ -377,12 +393,12 @@ func exerciseBandHandoff(t *testing.T, handback bool) {
 		if err != nil || json.Unmarshal(data, &kept) != nil || len(kept.Sessions) != 1 || kept.Sessions[0].ID != original.ID || kept.Sessions[0].Lease == "" || !room.PidAlive(original.PID) {
 			t.Fatalf("expected pool seat kept alive on handback: %s %v", data, err)
 		}
-		if shown := run("show", "1"); !strings.Contains(shown, "handoff to fixture") {
-			t.Fatalf("expected sprint handed back to fixture, got: %s", shown)
+		if shown := run("show", "1"); !strings.Contains(shown, "handoff to planner") {
+			t.Fatalf("expected sprint handed back to planner, got: %s", shown)
 		}
-		t.Setenv("WEAVE_CONDUCTOR", "fixture")
+		t.Setenv("WEAVE_CONDUCTOR", "planner")
 	}
-	run("take", "1", "--owner", "fixture")
+	run("take", "1", "--owner", "planner")
 	run("end", "1", "--no-scorecard")
 	var state agentpool.Status
 	data, err := os.ReadFile(filepath.Join(home, "state.json"))
