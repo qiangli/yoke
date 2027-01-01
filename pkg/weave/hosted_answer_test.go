@@ -379,3 +379,43 @@ func TestTodayAnswerForgedDirectivesRejectedThroughApplyAndDrain(t *testing.T) {
 		})
 	}
 }
+
+// "list" names only what the person can answer from away.
+func TestTodayAnswerList(t *testing.T) {
+	isolateGateway(t)
+	t.Setenv("BASHY_ASK_DIR", t.TempDir())
+	t.Setenv(ask.PersonProofEnv, "none")
+	for _, name := range []string{"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", "BASHY_PRINCIPAL"} {
+		t.Setenv(name, "")
+	}
+	for _, q := range []TodayAnswerRequest{{Op: "list", RequestID: "x"}, {Op: "list", Verdict: ask.VerdictAllow}, {Op: "list", Digest: "x"}} {
+		if q.Valid() {
+			t.Fatalf("list with extra fields accepted: %+v", q)
+		}
+	}
+	if !(TodayAnswerRequest{Op: "list"}).Valid() {
+		t.Fatal("list refused")
+	}
+	human, err := hostauth.CurrentUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("USER", human)
+	raise := func(title, key string) ask.Request {
+		r, err := ask.RaiseNeed(ask.NeedSpec{Kind: ask.NeedApproval, Title: title, Key: key, Options: []ask.ApprovalOption{{ID: "yes", Name: "Yes"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	open := raise("Open question", "list-open")
+	answered := raise("Answered question", "list-answered")
+	if _, err := ask.Decide(answered.ID, ask.Decision{Verdict: ask.VerdictDeny}, ask.DecideOpts{Via: ask.ViaBoard, Caller: ask.Caller{Human: human}}); err != nil {
+		t.Fatal(err)
+	}
+	raise("Grant the steward seat?", "steward-start:test")
+	got := executeTodayAnswer(TodayAnswerRequest{Op: "list"}, human)
+	if !got.OK || len(got.Needs) != 1 || got.Needs[0].ID != open.ID || got.Needs[0].Digest != ask.NeedDigest(open) {
+		t.Fatalf("list = %+v", got)
+	}
+}

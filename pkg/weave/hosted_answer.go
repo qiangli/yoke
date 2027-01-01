@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,8 +17,8 @@ import (
 
 var answerHexDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// TodayAnswerRequest is the closed operation for inspecting or confirming one
-// needs request over the transient owner channel. No command line or identity
+// TodayAnswerRequest is the closed operation for listing waiting questions, or
+// inspecting or confirming one needs request, over the transient owner channel. No command line or identity
 // override is accepted.
 type TodayAnswerRequest struct {
 	Op         string `json:"op"`
@@ -36,10 +37,15 @@ type TodayAnswerReply struct {
 	Code     string            `json:"code,omitempty"`
 	Error    string            `json:"error,omitempty"`
 	Need     *ask.NeedSnapshot `json:"need,omitempty"`
+	// Needs answers "list": the questions waiting on the person, newest first.
+	Needs    []ask.NeedSnapshot `json:"needs,omitempty"`
 	Decision *ask.Decision     `json:"decision,omitempty"`
 }
 
 func (q TodayAnswerRequest) Valid() bool {
+	if q.Op == "list" {
+		return q == TodayAnswerRequest{Op: "list"}
+	}
 	if strings.TrimSpace(q.RequestID) == "" || len(q.RequestID) > 128 {
 		return false
 	}
@@ -108,6 +114,8 @@ func (g *gatewayConductor) todayAnswer(ctx context.Context, ev Event, d gatewayD
 func executeTodayAnswer(q TodayAnswerRequest, human string) TodayAnswerReply {
 	now := time.Now().UTC()
 	switch q.Op {
+	case "list":
+		return listTodayNeeds(now)
 	case "inspect":
 		snap, err := ask.InspectNeed(q.RequestID, now)
 		if err != nil {
@@ -157,4 +165,29 @@ func executeTodayAnswer(q TodayAnswerRequest, human string) TodayAnswerReply {
 	default:
 		return TodayAnswerReply{OK: false, Op: q.Op, Code: "invalid", Error: "unsupported op"}
 	}
+}
+
+// listTodayNeeds returns what the hosted chat may offer for an answer. A report
+// asks nothing, and a steward start question takes a second step on Allow that
+// only this computer's own page does.
+func listTodayNeeds(now time.Time) TodayAnswerReply {
+	pending, err := ask.PendingNeeds()
+	if err != nil {
+		return TodayAnswerReply{OK: false, Op: "list", Code: "unavailable", Error: "requests could not be read"}
+	}
+	slices.SortStableFunc(pending, func(a, b ask.Request) int { return b.Created.Compare(a.Created) })
+	reply := TodayAnswerReply{OK: true, Op: "list"}
+	for _, r := range pending {
+		if r.IsReport() || r.Approval == nil || r.Approval.Need == nil || strings.HasPrefix(r.Approval.Need.Key, "steward-start:") {
+			continue
+		}
+		snap, err := ask.InspectNeed(r.ID, now)
+		if err != nil || snap.Expired || snap.Decision != nil {
+			continue
+		}
+		if reply.Needs = append(reply.Needs, snap); len(reply.Needs) == 5 {
+			break
+		}
+	}
+	return reply
 }
