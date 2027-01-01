@@ -4395,7 +4395,7 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 			return e
 		}
 		if gate.BlockedCaller(launcher.Session) {
-			return teamrun.ErrPaused
+			return gate.BlockReason(launcher.Session)
 		}
 		lockErr := withWeaveQueueLock(dir, func(freshQ *weaveQueue) error {
 			freshIt := findWeaveItem(freshQ, it.ID)

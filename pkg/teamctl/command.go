@@ -300,8 +300,18 @@ func restore(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	before, err := teamrun.Load()
+	if err != nil {
+		return err
+	}
 	var failed error
 	for _, a := range agents {
+		if before.Held(a.Name) {
+			if !asJSON(cmd) {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s stays paused\n", a.Name)
+			}
+			continue
+		}
 		launch := a
 		if f := cmd.Flags().Lookup("steward-from-note"); f != nil && f.Value.String() == "true" && a.Kind == "steward" {
 			launch.Conversation = ""

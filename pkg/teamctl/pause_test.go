@@ -235,3 +235,112 @@ func TestGroupIncludesLease(t *testing.T) {
 		t.Fatal(p, e)
 	}
 }
+
+func TestPausedSessionRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, verb   string
+		whole, group bool
+	}{
+		{"resume after exit", "resume", false, false},
+		{"start after exit", "start", false, false},
+		{"computer restart", "resume", true, false},
+		{"computer restart with team", "resume", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			namedFixture(t)
+			agents := []teamrun.Agent{{Name: "alpha", ID: "one", Session: "first", Start: "1", Kind: "interactive", Idle: true, Gated: true}}
+			want := []string{"alpha"}
+			if tc.group {
+				agents[0].Workers = []teamrun.WorkerRef{{Name: "beta", ID: "two"}}
+				agents = append(agents, teamrun.Agent{Name: "beta", ID: "two", Session: "second", Start: "2", Kind: "foreman", Idle: true, Gated: true})
+				want = append(want, "beta")
+			}
+			open := true
+			inspectNamed = func() (inventory, error) {
+				if open {
+					return inventory{live: agents}, nil
+				}
+				s, e := teamrun.Load()
+				return inventory{saved: s.Back()}, e
+			}
+			send := tellPause
+			t.Cleanup(func() { tellPause = send })
+			tellPause = func(a teamrun.Agent, _ string) error {
+				st, _ := teamrun.Load()
+				return teamrun.Acknowledge(a.ID, a.Start, st.Pauses[a.ID].Token)
+			}
+			order := func(verb string) {
+				t.Helper()
+				if tc.group {
+					plan, e := PreviewGroup(verb, "alpha")
+					if e != nil {
+						t.Fatal(e)
+					}
+					if _, e := OwnerGroup(t.Context(), plan); e != nil {
+						t.Fatal(e)
+					}
+				} else if out, e := runTeam(t, verb, "alpha"); e != nil {
+					t.Fatal(out, e)
+				}
+			}
+			var started []string
+			launchNamed = func(_ context.Context, a teamrun.Agent) (string, error) {
+				if e := teamrun.MayLaunch(a.Name); e != nil {
+					return "", e
+				}
+				started = append(started, a.Name)
+				return "returned", nil
+			}
+			order("pause")
+			if e := teamrun.MayLaunch("alpha"); !errors.Is(e, teamrun.ErrPaused) || e.Error() != "alpha is paused; go on with: bashy team resume alpha" {
+				t.Fatal(e)
+			}
+			open = false
+			if tc.whole {
+				now := time.Now()
+				_, e := teamrun.Stop(t.Context(), live{}, func() ([]teamrun.Agent, error) { return agents, nil }, teamrun.Options{Now: true, Clock: func() time.Time { return now }, Sleep: func(d time.Duration) { now = now.Add(d) }})
+				if e != nil {
+					t.Fatal(e)
+				}
+				out, e := runTeam(t, "start")
+				if e != nil {
+					t.Fatal(out, e)
+				}
+				st, _ := teamrun.Load()
+				for _, name := range want {
+					if !st.Held(name) || !strings.Contains(out, name+" stays paused") || len(st.Back()) != len(want) {
+						t.Fatal(name, out, st)
+					}
+					if status, e := runTeam(t, "status", name); e != nil || !strings.Contains(status, "paused") {
+						t.Fatal(status, e)
+					}
+				}
+			} else {
+				_, e := teamrun.Update(func(s *teamrun.State) error { agents[0].State = teamrun.Ended; s.Agents = agents; return nil })
+				if e != nil {
+					t.Fatal(e)
+				}
+			}
+			if !tc.whole && tc.verb == "start" {
+				// Exercise a failure separately, then repeat from the same paused snapshot.
+				before, _ := teamrun.Load()
+				launch := launchNamed
+				launchNamed = func(context.Context, teamrun.Agent) (string, error) { return "", errors.New("launch failed") }
+				out, e := runTeam(t, "start", "alpha")
+				st, _ := teamrun.Load()
+				if e == nil || !strings.Contains(out, "alpha remains stopped") || st.Held("alpha") || len(st.Back()) != 1 {
+					t.Fatal(out, e, st)
+				}
+				launchNamed = launch
+				if _, e := teamrun.Update(func(s *teamrun.State) error { *s = before; return nil }); e != nil {
+					t.Fatal(e)
+				}
+			}
+			order(tc.verb)
+			st, _ := teamrun.Load()
+			if !slices.Equal(started, want) || len(st.Pauses) != 0 || len(st.Back()) != 0 {
+				t.Fatal(started, st)
+			}
+		})
+	}
+}

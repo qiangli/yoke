@@ -68,6 +68,22 @@ func (s State) BlockedCaller(id string) bool {
 	}
 	return s.Held(id) || slices.Contains(s.Closing, id) && !(State{Driver: s.ClosingPID, DriverStart: s.ClosingStart}).cutOff()
 }
+
+type pausedMember string
+
+func (n pausedMember) Error() string {
+	return string(n) + " is paused; go on with: bashy team resume " + string(n)
+}
+func (n pausedMember) Unwrap() error { return ErrPaused }
+
+func (s State) BlockReason(name string) error {
+	for _, p := range s.Pauses {
+		if p.ID == name || strings.EqualFold(p.Name, name) {
+			return pausedMember(p.Name)
+		}
+	}
+	return errors.New("another team order is running")
+}
 func MayLaunch(names ...string) error {
 	st, err := Load()
 	if err != nil {
@@ -78,7 +94,7 @@ func MayLaunch(names ...string) error {
 	}
 	for _, n := range names {
 		if st.Held(n) {
-			return ErrPaused
+			return st.BlockReason(n)
 		}
 	}
 	return nil

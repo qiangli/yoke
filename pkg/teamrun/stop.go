@@ -123,7 +123,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 			}
 			s.Named = &old
 		}
-		*s = State{Named: s.Named, Scoped: o.Named, Target: o.Target, Agents: waiting.Agents, State: Stopping, By: o.By, Words: o.Words, Kept: o.Kept, Now: o.Now, Began: began, Max: began.Add(o.Max), Driver: os.Getpid()}
+		*s = State{Named: s.Named, Pauses: s.Pauses, Groups: s.Groups, Scoped: o.Named, Target: o.Target, Agents: waiting.Agents, State: Stopping, By: o.By, Words: o.Words, Kept: o.Kept, Now: o.Now, Began: began, Max: began.Add(o.Max), Driver: os.Getpid()}
 		s.DriverStart, _ = room.PIDStart(s.Driver)
 		return nil
 	})
@@ -167,6 +167,12 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 			}
 			first = len(s.Agents)
 			for _, a := range agents {
+				// A computer stop can see a display name where the named inventory
+				// resolved the member. Keep the identity for this exact session.
+				if p, ok := s.Pauses[a.ID]; ok && p.Session == a.Session {
+					a.Name = p.Name
+					a.GroupID = p.GroupID
+				}
 				for i := range s.Agents {
 					if w := &s.Agents[i]; w.Done() && w.Back == "" && w.Runs(a) {
 						w.Back = "started again during the stop" // one entry of it comes back, not two

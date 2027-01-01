@@ -180,7 +180,7 @@ func Restoring() (release func(), err error) {
 	}
 	l, err := lockfile.AcquireWithin(filepath.Join(filepath.Dir(path), "start.lock"), 5*time.Second, lockfile.Holder{Intent: "team start"})
 	if err != nil {
-		return nil, fmt.Errorf("another start is bringing the agents back; look with: bashy team status: %w", err)
+		return nil, fmt.Errorf("another team order is running; look with: bashy team status: %w", err)
 	}
 	return func() { _ = l.Release() }, nil
 }

@@ -315,6 +315,15 @@ func runLocked(ctx context.Context, caller bus.ProvenCaller, verb, raw string, o
 	}
 	r = selected.status(name)
 	if verb == "status" {
+		if len(selected.live) == 0 {
+			st, e := teamrun.Load()
+			if e != nil {
+				return r, e
+			}
+			if st.Held(name) {
+				r.Messages = append(r.Messages, name+" stays paused")
+			}
+		}
 		return r, nil
 	}
 	if verb == "resume" && len(selected.live) == 0 && len(selected.saved) > 0 {
@@ -443,6 +452,28 @@ func runLocked(ctx context.Context, caller bus.ProvenCaller, verb, raw string, o
 			}
 		}
 	}
+	// All saved launches have passed authorization. Only an explicit
+	// named return can withdraw a hold left by an ended session.
+	held, e := teamrun.Load()
+	if e != nil {
+		return r, e
+	}
+	if held.Held(name) {
+		_, e = teamrun.Update(func(s *teamrun.State) error {
+			if s.State != teamrun.Running {
+				return teamrun.ErrCancelled
+			}
+			for id, p := range s.Pauses {
+				if p.Name == name && (opts.GroupID == "" || p.GroupID == opts.GroupID) {
+					delete(s.Pauses, id)
+				}
+			}
+			return nil
+		})
+		if e != nil {
+			return r, e
+		}
+	}
 	for _, a := range selected.saved {
 		if e := teamrun.MayStart(); e != nil {
 			return r, errors.Join(err, e)
@@ -458,6 +489,9 @@ func runLocked(ctx context.Context, caller bus.ProvenCaller, verb, raw string, o
 		}
 		how, e := launchNamed(ctx, launch)
 		if e != nil {
+			if held.Held(name) {
+				r.Messages = append(r.Messages, name+" remains stopped")
+			}
 			return r, errors.Join(err, e)
 		}
 		r.Messages = append(r.Messages, a.Name+" "+how)

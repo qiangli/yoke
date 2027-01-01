@@ -27,7 +27,7 @@ func mayStart(agent string) error {
 	if len(st.Pauses) > 0 || len(st.Closing) > 0 {
 		by, _ := bus.ProveCaller()
 		if st.BlockedCaller(by.Session) {
-			return teamrun.ErrPaused
+			return st.BlockReason(by.Session)
 		}
 	}
 	return nil
