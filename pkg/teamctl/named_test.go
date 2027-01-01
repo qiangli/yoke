@@ -274,8 +274,10 @@ func TestOrderEligibility(t *testing.T) {
 		{"assign steward --to alpha --confirm 17", "allowed"},
 		{"assign steward --to alpha --confirm 17", "new epoch"},
 		{"member add beta", "gone"},
-		{"member add beta", "busy"},
-		{"member rm alpha", "busy"},
+		{"member add beta", "busy reaches handler"},
+		{"assign assistant --to alpha", "busy reaches handler"},
+		{"assign steward --to alpha --confirm 17", "busy reaches handler"},
+		{"member rm alpha", "busy reaches handler"},
 		{"assign assistant --to alpha", "gone"},
 		{"assign conductor:12 --to alpha", "busy"},
 	} {
@@ -294,7 +296,7 @@ func TestOrderEligibility(t *testing.T) {
 				switch tc.change {
 				case "gone":
 					listMembers = func() ([]team.Member, []team.AssistantCandidate, error) { return nil, nil, nil }
-				case "busy":
+				case "busy", "busy reaches handler":
 					listMembers = func() ([]team.Member, []team.AssistantCandidate, error) {
 						return []team.Member{{Name: "alpha", Bench: true, State: "leased"}, {Name: "beta", State: "leased"}}, []team.AssistantCandidate{{Name: "beta"}}, nil
 					}
@@ -311,7 +313,7 @@ func TestOrderEligibility(t *testing.T) {
 				if questions != 0 || actions != 0 || err == nil || !strings.Contains(err.Error(), "--confirm 17") {
 					t.Fatal(questions, actions, err)
 				}
-			case "allowed":
+			case "allowed", "busy reaches handler":
 				if questions != 1 || actions != 1 || err != nil {
 					t.Fatal(questions, actions, err)
 				}

@@ -53,7 +53,7 @@ func approveChange(cmd *cobra.Command, action, question, name, confirm string) e
 				continue
 			}
 			found = found || m.Bench
-			if m.State == "leased" || m.Turn.Active(time.Now()) {
+			if strings.HasPrefix(action, "conductor:") && (m.State == "leased" || m.Turn.Active(time.Now())) {
 				return errors.New("that member is busy or stopped for now")
 			}
 		}
