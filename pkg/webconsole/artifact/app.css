@@ -672,15 +672,16 @@ body.no-needs.no-stats #top-strip { display: none !important; }
  * conductor drives; the lanes below it are RUNS, which are a different noun. */
 .bd-h { margin: 1rem 0 .4rem; font-size: .72rem; font-weight: 700;
   text-transform: uppercase; letter-spacing: .05em; color: var(--muted-foreground); }
-#bd-sprints > header { display: flex; align-items: baseline; gap: .5rem; margin: 1rem 0 .4rem; }
+#bd-sprints > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; margin: 1rem 0 .4rem; }
 #bd-sprints > header .t { font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted-foreground); }
 #bd-sprints > header .n { font-size: .72rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 #bd-sprints > header .new-sprint-link {
   display: inline-flex; align-items: center; gap: .3rem; border-radius: .4rem;
   padding: .18rem .4rem; color: var(--primary); font-size: .7rem;
-  font-weight: 600; text-decoration: none;
+  font-weight: 600; text-decoration: none; flex: none; white-space: nowrap;
+  width: auto; height: auto; min-height: 1.65rem;
 }
-#bd-sprints > header .new-sprint-link svg { width: .9rem; height: .9rem; }
+#bd-sprints > header .new-sprint-link svg { width: .9rem; height: .9rem; flex: none; }
 #bd-sprints > header .new-sprint-link:hover { background: var(--muted); }
 #bd-sprints > header .new-sprint-link:focus-visible {
   outline: 2px solid var(--primary); outline-offset: 1px;
@@ -909,6 +910,10 @@ body.no-needs.no-stats #top-strip { display: none !important; }
    token used to widen the whole app and push header controls off-screen. */
 @media (max-width: 40rem) {
   html, body, #app { width: 100%; max-width: 100%; overflow-x: hidden; }
+  /* hidden on one axis makes the other auto, creating a second body
+     scroller. These reading pages use the document scroll on a phone. */
+  body.standalone:has(> :is(#bd-page, #team-page, #today-page)) { overflow-x: clip; }
+  #bd-page { flex: none; overflow: visible; }
   #app, #bar, #view, #foot, #nav { min-width: 0; }
   #bar { padding: .6rem .75rem; }
   #brand { gap: .5rem; min-width: 0; }
