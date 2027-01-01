@@ -63,7 +63,9 @@ func TestTodayWaitAnswersForbidden(t *testing.T) {
 	for _, tc := range []struct{ kind, screen string }{
 		{"choice", "Choose a model:\n❯ 1. Alpha\n  2. Beta\n"},
 		{"yesno", "Continue? (y/n)"},
-		{"free", "File name:"},
+		{"free", "Which file?"},
+		// A line that only ends in a colon is a heading, not a question.
+		{"quiet", "Files changed:"},
 		{"permission", "Do you want to run this command?\n❯ 1. Allow once\n  2. Always allow\n  3. No\n"},
 		{"signin", "Enter your API key:"},
 		{"quiet", "some output"},
