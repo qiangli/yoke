@@ -93,6 +93,33 @@ func TestWaitFingerprintTracksThePrompt(t *testing.T) {
 	}
 }
 
+// Synthetic progress examples, not captured vendor screens. A still heading
+// must not become a request for the person merely because it ends in a colon.
+func TestParseWaitColonProgressIsNotAQuestion(t *testing.T) {
+	for _, screen := range []string{
+		"Next steps:\n",
+		"Checking files:\n❯ \n",
+		"Checking files:\n> \n",
+		"Checking files:\n│ │\n› \n",
+		"Next steps:\n• Inspect the files\n➤ \n",
+	} {
+		if p, ok := ParseWait(WaitScreen(screen, 100, 30)); ok {
+			t.Errorf("progress %q classified as %+v", screen, p)
+		}
+	}
+	for _, screen := range []string{"Which file should I use?\n> \n", "Which file should I use?\n"} {
+		if p, ok := ParseWait(screen); !ok || p.Kind != WaitKindFree {
+			t.Errorf("question %q: %+v, %t", screen, p, ok)
+		}
+	}
+	if p, ok := ParseWait("Password:\n> \n"); !ok || p.Kind != WaitKindSignIn || !p.Sensitive {
+		t.Errorf("credential field must remain sensitive: %+v, %t", p, ok)
+	}
+	if p, ok := ParseWait("Pick a theme:\n❯ 1. Dark\n  2. Light\n"); !ok || p.Kind != WaitKindChoice {
+		t.Errorf("structured colon menu must remain a choice: %+v, %t", p, ok)
+	}
+}
+
 func TestWaitClaudeBashPermission(t *testing.T) {
 	const screen = "Bash command\n  rm -rf \"$VARIABLE\"\n  Remove scratch folder\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don’t ask again for this command\n  3. No\nEsc to cancel · Tab to amend · ctrl+e to explain\n"
 	p, ok := ParseWait(screen)

@@ -301,20 +301,18 @@ func parseWaitChoices(rows []string) (question string, choices []WaitChoice) {
 }
 
 // parseWaitFree recognises a free-text question: a question at the
-// bottom with an input row under it, or a field ending in ':' or '?'.
-// An idle composer (no question above it) is not a prompt.
+// bottom with an input row under it, or a line ending in '?'. A colon
+// alone is also an ordinary progress heading, even above an empty input.
+// Credential fields and structured choice menus are handled before this.
 func parseWaitFree(rows []string) (WaitPrompt, bool) {
 	last := rows[len(rows)-1]
 	// A credential field was already handled as a sign-in above.
 	if strings.HasSuffix(last, "?") && len(last) >= 4 {
 		return WaitPrompt{Kind: WaitKindFree, Question: last}, true
 	}
-	if strings.HasSuffix(last, ":") && len(last) >= 4 && len(last) <= 120 {
-		return WaitPrompt{Kind: WaitKindFree, Question: last}, true
-	}
 	if waitInputRow.MatchString(last) {
 		for i := len(rows) - 2; i >= 0 && i >= len(rows)-4; i-- {
-			if strings.HasSuffix(rows[i], "?") || strings.HasSuffix(rows[i], ":") {
+			if strings.HasSuffix(rows[i], "?") {
 				return WaitPrompt{Kind: WaitKindFree, Question: rows[i]}, true
 			}
 		}
