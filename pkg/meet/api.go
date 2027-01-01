@@ -832,7 +832,8 @@ func answerAddress(ctx context.Context, st *State, target, text string, runner f
 	// A chat room is the exception (A-239): its agents answer as separate
 	// local turns built from the room's transcript alone — never steered into
 	// a live 1:1 session, never carrying that session's memory.
-	if card, live := liveSeat(target); live && !st.chat() {
+	_, _, groupStrict := turnAuthorityFor(st)
+	if card, live := liveSeat(target); live && !st.chat() && !groupStrict {
 		d := deliverToLiveSeat(card, target, roomSteerText(st, target, text))
 		note, nerr := record(st, "note", otelServiceName, "", d.note())
 		if nerr != nil {
@@ -840,7 +841,7 @@ func answerAddress(ctx context.Context, st *State, target, text string, runner f
 		}
 		return note, nil
 	}
-	if !st.chat() {
+	if !st.chat() && !groupStrict {
 		ctx = context.WithValue(ctx, roomQuestion{}, true)
 	}
 	ev, err := runTurn(ctx, st, target, text, runner())

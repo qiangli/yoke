@@ -19,6 +19,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentlaunch"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/room"
 	"github.com/spf13/cobra"
 )
 
@@ -195,6 +196,24 @@ func TestGroupTurnReadOnly(t *testing.T) {
 
 	st := createChatRoomForTest(t, srv, "Group authority check", []string{fixtureToA, fixtureToB}, []string{fixtureCc})
 	t.Cleanup(func() { dropWarm(st.ID, "") })
+	if st.Kind != roomKindChat {
+		t.Fatalf("created group Kind = %q, want %q", st.Kind, roomKindChat)
+	}
+	stDir, err := storeDir(st.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawStateBytes, err := os.ReadFile(filepath.Join(stDir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var savedHeader map[string]any
+	if err := json.Unmarshal(rawStateBytes, &savedHeader); err != nil {
+		t.Fatalf("decode saved state.json: %v", err)
+	}
+	if savedHeader["kind"] != roomKindChat {
+		t.Fatalf("saved state.json kind = %v, want %q", savedHeader["kind"], roomKindChat)
+	}
 
 	// 1. Initial post (fixtureToA succeeds, fixtureToB fails once so it stays unread for retry).
 	resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]any{
@@ -292,8 +311,129 @@ func TestGroupTurnReadOnly(t *testing.T) {
 	if _, err := runTurn(context.Background(), unknown, "codex", "unknown kind check", fakeRunner{reply: "x"}); err != nil {
 		t.Fatalf("runTurn unknown kind: %v", err)
 	}
-	_ = assertAllInvokesGroupOneShot(t, "unknown kind turn", mu, invokes, invIdx, unknown.ID)
+	invIdx = assertAllInvokesGroupOneShot(t, "unknown kind turn", mu, invokes, invIdx, unknown.ID)
 	assertZeroSessions(t, "all group turns one-shot", mu, sessions)
+
+	// 8. Legacy resave regression (M1 / A-244): an older writer re-saves state.json
+	// without kind, chat_to, or chat_cc, leaving stored cwd under $BASHY_HOME/meet-work.
+	// The room must remain read-only one-shot (no steer, no warm, no liveSeat steer).
+	legacyGroup := createChatRoomForTest(t, srv, "Legacy resaved group", []string{fixtureToA, fixtureToB}, []string{fixtureCc})
+	t.Cleanup(func() { dropWarm(legacyGroup.ID, "") })
+	lgDir, err := storeDir(legacyGroup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSaveBytes, err := json.Marshal(map[string]any{
+		"schema":       "bashy-meet-v1",
+		"id":           legacyGroup.ID,
+		"topic":        legacyGroup.Topic,
+		"participants": []string{fixtureToA, "agy"},
+		"secretary":    "",
+		"human":        fixtureHuman,
+		"initiator":    fixtureHuman,
+		"status":       "open",
+		"cwd":          legacyGroup.Cwd,
+		"steerable":    true,
+		"turn_timeout": "15s",
+		"created":      "2026-07-08T05:40:00Z",
+		"round":        1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lgDir, "state.json"), oldSaveBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reloadedLegacy, err := loadState(legacyGroup.ID)
+	if err != nil {
+		t.Fatalf("load legacy resaved group: %v", err)
+	}
+	if reloadedLegacy.Kind != "" || len(reloadedLegacy.ChatTo) != 0 || len(reloadedLegacy.ChatCc) != 0 {
+		t.Fatalf("legacy resaved group retained markers unexpectedly: Kind=%q ChatTo=%v ChatCc=%v",
+			reloadedLegacy.Kind, reloadedLegacy.ChatTo, reloadedLegacy.ChatCc)
+	}
+	if ro, unsafe, strict := turnAuthorityFor(reloadedLegacy); !ro || unsafe || !strict {
+		t.Fatalf("legacy meet-work Cwd authority = (%v, %v, %v), want (true, false, true)", ro, unsafe, strict)
+	}
+	if _, err := runTurn(warmCtx, reloadedLegacy, fixtureToA, "legacy meet-work one-shot", nil); err != nil {
+		t.Fatalf("runTurn legacy meet-work group: %v", err)
+	}
+	invIdx = assertAllInvokesGroupOneShot(t, "legacy meet-work Cwd runTurn", mu, invokes, invIdx, reloadedLegacy.ID)
+	assertZeroSessions(t, "legacy meet-work Cwd runTurn", mu, sessions)
+
+	// Even when a live interactive seat is registered for the participant,
+	// answerAddress must not steer into it or start a warm session.
+	liveCard := room.Card{
+		ID:     room.AgentClaimID(fixtureToA),
+		Member: fixtureToA,
+		Nick:   fixtureToA,
+		Tool:   "codex",
+		Mode:   "interactive",
+		PID:    os.Getpid(),
+	}
+	if err := room.Join(liveCard); err != nil {
+		t.Fatalf("room.Join liveCard: %v", err)
+	}
+	ev, err := answerAddress(context.Background(), reloadedLegacy, fixtureToA, "legacy liveSeat check", func() chat.Runner { return nil })
+	room.Leave(liveCard.ID)
+	if err != nil {
+		t.Fatalf("answerAddress legacy meet-work group: %v", err)
+	}
+	if ev.Kind != "turn" {
+		t.Fatalf("answerAddress legacy meet-work event Kind = %q (%q), want one-shot turn (never liveSeat steer note)", ev.Kind, ev.Text)
+	}
+	_ = assertAllInvokesGroupOneShot(t, "legacy meet-work Cwd answerAddress", mu, invokes, invIdx, reloadedLegacy.ID)
+	assertZeroSessions(t, "legacy meet-work Cwd answerAddress", mu, sessions)
+
+	if _, err := sessionTurn(context.Background(), reloadedLegacy, fixtureToA, "", "steered", "q", 5*time.Second, time.Now(), nil); !errors.Is(err, errGroupRequiresOneShot) {
+		t.Fatalf("direct sessionTurn on legacy meet-work group: err=%v, want errGroupRequiresOneShot", err)
+	}
+	if _, err := sessionTurn(warmCtx, reloadedLegacy, fixtureToA, "", "warm", "q", 5*time.Second, time.Now(), nil); !errors.Is(err, errGroupRequiresOneShot) {
+		t.Fatalf("direct warm sessionTurn on legacy meet-work group: err=%v, want errGroupRequiresOneShot", err)
+	}
+	assertZeroSessions(t, "refused legacy meet-work sessionTurn/warmTurn", mu, sessions)
+
+	// 9. Stand-in launch regression on the stripped legacy group state.json:
+	// exercises real chat.Invoke + stand-in binary with runner==nil.
+	uncontainedHost(t)
+	t.Setenv(chat.UnsafeLaunchEnv, "")
+	t.Setenv("BASHY_FORCE_AGENT_SHELL", "0")
+	t.Setenv("BASHY_NO_COACH", "1")
+	t.Setenv("BASHY_ACP", "1")
+	binDir := t.TempDir()
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	agyCap := t.TempDir()
+	agyBin := writeStandIn(t, binDir, "agy", agyCap)
+	t.Setenv(fleet.ToolBinaryOverrideEnv("agy"), agyBin)
+	invokeTurnChat = chat.Invoke
+	startTurnSession = chat.Start
+
+	standInEv, err := runTurn(warmCtx, reloadedLegacy, "agy", "legacy stand-in regression", nil)
+	if err != nil || standInEv.Status != statusOK {
+		t.Fatalf("legacy meet-work stand-in turn: status=%s err=%v ev=%+v", standInEv.Status, err, standInEv)
+	}
+	standInArgv, _, standInCwd, standInCount := readCapturedStandIn(t, agyCap)
+	if standInCount != 1 {
+		t.Fatalf("legacy meet-work stand-in count = %d, want 1", standInCount)
+	}
+	if !slices.Contains(standInArgv, "-p") || slices.Contains(standInArgv, "-i") || slices.Contains(standInArgv, "acp") {
+		t.Errorf("legacy meet-work stand-in argv = %q, want one-shot -p without -i/acp", standInArgv)
+	}
+	if !sameRepoDir(standInCwd, legacyGroup.Cwd) {
+		t.Errorf("legacy meet-work stand-in cwd = %q, want %q", standInCwd, legacyGroup.Cwd)
+	}
+	settingsJSON := readSettingsArgJSON(t, standInArgv)
+	var agySettings struct {
+		Permissions struct {
+			Deny []string `json:"deny"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal([]byte(settingsJSON), &agySettings); err != nil {
+		t.Fatalf("legacy stand-in agy --settings invalid JSON: %v (%s)", err, settingsJSON)
+	}
+	if !slices.Contains(agySettings.Permissions.Deny, "write_file(*)") || !slices.Contains(agySettings.Permissions.Deny, "command(*)") {
+		t.Errorf("legacy stand-in agy --settings deny = %q, want write_file(*) and command(*)", agySettings.Permissions.Deny)
+	}
 }
 
 // A-245: Reloading a group preserves its read-only one-shot turns.
@@ -541,7 +681,49 @@ func TestExplicitRoomAuthorityUnchanged(t *testing.T) {
 	if _, err := runTurn(context.Background(), unknownState, fixtureToA, "unknown kind", fakeRunner{reply: "ok"}); err != nil {
 		t.Fatalf("unknown kind turn: %v", err)
 	}
-	_ = assertAllInvokesGroupOneShot(t, "unknown explicit kind", mu, invokes, invIdx, unknownState.ID)
+	invIdx = assertAllInvokesGroupOneShot(t, "unknown explicit kind", mu, invokes, invIdx, unknownState.ID)
+
+	// 6. Readable legacy record WITHOUT kind or chat_to/chat_cc whose stored cwd
+	// lies under BASHY_HOME/meet-work is a legacy-resaved group and stays read-only
+	// one-shot, while an older explicit room outside meet-work (above) kept authority.
+	legacyGroupID := "2026-07-08-legacy-group-2222"
+	legacyGroupDir, err := storeDir(legacyGroupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(legacyGroupDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyGroupWorkDir, err := prepareGroupWorkDir(legacyGroupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyGroupBytes, err := json.Marshal(map[string]any{
+		"schema":       "bashy-meet-v1",
+		"id":           legacyGroupID,
+		"topic":        "Legacy resaved group",
+		"participants": []string{fixtureToA},
+		"secretary":    "",
+		"human":        fixtureHuman,
+		"status":       "open",
+		"cwd":          legacyGroupWorkDir,
+		"created":      "2026-07-08T05:40:00Z",
+		"round":        1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyGroupDir, "state.json"), legacyGroupBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacyGroupState, err := loadState(legacyGroupID)
+	if err != nil {
+		t.Fatalf("load legacy group state: %v", err)
+	}
+	if _, err := runTurn(context.Background(), legacyGroupState, fixtureToA, "legacy group cwd marker", fakeRunner{reply: "ok"}); err != nil {
+		t.Fatalf("legacy group cwd marker turn: %v", err)
+	}
+	_ = assertAllInvokesGroupOneShot(t, "legacy group meet-work cwd", mu, invokes, invIdx, legacyGroupState.ID)
 	_ = sessIdx
 }
 

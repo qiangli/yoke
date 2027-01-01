@@ -76,11 +76,13 @@ func meetReadOnly() bool {
 // without copying the string.
 const ReadOnlyTurnsEnv = "BASHY_MEET_READONLY"
 
-// Explicit room kinds accepted in State.Kind. An empty Kind on a readable
-// legacy record without ChatTo/ChatCc is an older explicit meeting or sprint
+// Explicit room kinds accepted in State.Kind. roomKindChat marks a local group
+// chat room. An empty Kind on a readable legacy record without ChatTo/ChatCc
+// and outside $BASHY_HOME/meet-work is an older explicit meeting or sprint
 // room and keeps turnAuthority(). Any other explicit Kind (including "chat"
 // or an unknown value) and any unreadable state.json fails closed to read-only.
 const (
+	roomKindChat    = "chat"
 	roomKindMeeting = "meeting"
 	roomKindSprint  = "sprint"
 	roomKindBoard   = "board"
@@ -98,12 +100,13 @@ var (
 // rather than from the incoming request (A-244, A-245, A-246, A-248).
 //
 // Returns (readOnly, allowUnsafe, groupStrict):
-//   - A local group chat room (ChatTo/ChatCc present or Kind="chat"/"group"),
-//     an unknown explicit Kind, or an unreadable/missing state.json always gets
-//     ReadOnly=true, AllowUnsafe=false, groupStrict=true.
+//   - A local group chat room (ChatTo/ChatCc present, Kind="chat"/"group", or
+//     Cwd under $BASHY_HOME/meet-work), an unknown explicit Kind, or an
+//     unreadable/missing state.json always gets ReadOnly=true,
+//     AllowUnsafe=false, groupStrict=true.
 //   - A readable explicit meeting, sprint room, or legacy record without Kind
-//     and without ChatTo/ChatCc keeps turnAuthority() (where BASHY_MEET_READONLY
-//     still applies) with groupStrict=false.
+//     and without group markers keeps turnAuthority() (where
+//     BASHY_MEET_READONLY still applies) with groupStrict=false.
 func turnAuthorityFor(st *State) (readOnly, allowUnsafe, groupStrict bool) {
 	if st == nil || strings.TrimSpace(st.ID) == "" {
 		return true, false, true
@@ -123,7 +126,7 @@ func stateRequiresGroupReadOnly(s *State) bool {
 	if s == nil {
 		return true
 	}
-	if len(s.ChatTo) > 0 || len(s.ChatCc) > 0 {
+	if len(s.ChatTo) > 0 || len(s.ChatCc) > 0 || isGroupWorkDir(s.Cwd) {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(s.Kind)) {
@@ -131,6 +134,58 @@ func stateRequiresGroupReadOnly(s *State) bool {
 		return false
 	default:
 		return true
+	}
+}
+
+// isGroupWorkDir reports whether cwd lies under $BASHY_HOME/meet-work, which
+// marks a local group chat room even after an older writer re-saves state.json
+// without Kind or ChatTo/ChatCc (A-244, A-248).
+func isGroupWorkDir(cwd string) bool {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" || !filepath.IsAbs(cwd) {
+		return false
+	}
+	root, err := bashyHomeDir()
+	if err != nil {
+		return false
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	meetWork := filepath.Join(filepath.Clean(absRoot), "meet-work")
+	cleanCwd := filepath.Clean(cwd)
+	if pathWithinDir(meetWork, cleanCwd) {
+		return true
+	}
+	return pathWithinDir(resolveExistingSymlinks(meetWork), resolveExistingSymlinks(cleanCwd))
+}
+
+func pathWithinDir(dir, target string) bool {
+	rel, err := filepath.Rel(dir, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
+}
+
+func resolveExistingSymlinks(p string) string {
+	p = filepath.Clean(p)
+	var tail []string
+	cur := p
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
 	}
 }
 

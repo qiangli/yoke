@@ -46,6 +46,7 @@ func createChatRoom(opts CreateOptions) (*State, error) {
 	}
 	now := nowFn()
 	st := &State{
+		Kind: roomKindChat,
 		Room: assignRoom(), Topic: topic,
 		Participants: participants,
 		ChatTo:       append([]string(nil), to...),
