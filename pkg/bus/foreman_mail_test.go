@@ -14,7 +14,7 @@ import (
 )
 
 func TestForemanNamedMail(t *testing.T) {
-	for _, kind := range []string{"steward", "foreman", "old", "both"} {
+	for _, kind := range []string{"steward", "foreman", "old", "both", "owner"} {
 		t.Run(kind, func(t *testing.T) {
 			isolate(t)
 			t.Setenv("BASHY_HOME", t.TempDir())
@@ -38,6 +38,15 @@ func TestForemanNamedMail(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer release()
+			if kind == "owner" {
+				i, e := store.Open(fleet.Family{Name: "claude", Display: "Claude", Policy: "single", Bindings: []string{c.Binding}}, fleet.OpenOptions{Label: "claude"})
+				if e != nil {
+					t.Fatal(e)
+				}
+				if e := room.Join(room.Card{ID: "claude", Principal: i.URN(), Mode: "interactive", CtlSock: "owner", PID: os.Getpid(), Binding: c.Binding}); e != nil {
+					t.Fatal(e)
+				}
+			}
 			if kind == "old" || kind == "both" {
 				i, err := store.Open(fleet.Family{Name: name, Display: "Rilke", Policy: "single", Bindings: []string{c.Binding}}, fleet.OpenOptions{Label: "earlier"})
 				if err != nil {

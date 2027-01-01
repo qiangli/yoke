@@ -194,11 +194,11 @@ not answer by --time is killed. No agent can start until: bashy team start`,
 		if err != nil {
 			return err
 		}
+		if restart {
+			return finishRestart(cmd, st, start)
+		}
 		if err := retireStoppedMailboxes(st); err != nil {
 			return fmt.Errorf("team stopped but could not retire a mailbox: %w", err)
-		}
-		if restart {
-			return start(cmd)
 		}
 		return show(cmd, st)
 	}
@@ -480,4 +480,17 @@ func write(out io.Writer, st teamrun.State) {
 	case teamrun.Paused:
 		fmt.Fprintln(out, "go on: bashy team resume")
 	}
+}
+
+// A mailbox archive failure cannot strand the whole team after a stop.
+func finishRestart(cmd *cobra.Command, st teamrun.State, begin func(*cobra.Command) error) error {
+	cleanup := retireStoppedMailboxes(st)
+	if cleanup != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), "A stopped window's mailbox could not be archived. Restarting the agents anyway.")
+	}
+	err := begin(cmd)
+	if cleanup != nil {
+		return errors.Join(err, fmt.Errorf("mailbox cleanup failed: %w", cleanup))
+	}
+	return err
 }

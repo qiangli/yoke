@@ -343,3 +343,16 @@ func TestStoppedMailbox(t *testing.T) {
 		t.Fatal("window not retired", err)
 	}
 }
+
+func TestMailboxFailureStillRestarts(t *testing.T) {
+	private(t)
+	var warnings strings.Builder
+	cmd := &cobra.Command{}
+	cmd.SetErr(&warnings)
+	st := teamrun.State{Agents: []teamrun.Agent{{Kind: "interactive", MailInstance: "missing", State: teamrun.Killed}}}
+	started := false
+	err := finishRestart(cmd, st, func(*cobra.Command) error { started = true; return nil })
+	if !started || err == nil || !strings.Contains(err.Error(), "mailbox") || warnings.Len() == 0 {
+		t.Fatal(started, err, warnings.String())
+	}
+}
