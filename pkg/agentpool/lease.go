@@ -14,6 +14,7 @@ import (
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/teamrun"
 	"golang.org/x/term"
 )
 
@@ -263,6 +264,13 @@ func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 		} else if err := p.reconcile(ctx, s); err != nil {
 			return fmt.Errorf("pool health: %w; check bashy fleet pool status", err)
 		}
+		waiting, err := teamrun.WaitingMembers()
+		if err != nil {
+			return err
+		}
+		if waiting[r.Binding] {
+			return fmt.Errorf("%s is waiting for its manager to return", r.Binding)
+		}
 		var warm []dispatch.Agent
 		for _, x := range s.Sessions {
 			if x.Lease == "" && r.Workspace == "" {
@@ -278,6 +286,9 @@ func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 			for _, options := range [][]dispatch.Agent{warm, p.candidates(s)} {
 				var candidates []dispatch.Agent
 				for _, a := range options {
+					if waiting[a.Name] {
+						continue
+					}
 					if r.Role == "triage" && (a.Band >= 4 || pass == 0 && slices.Contains(r.AvoidTools, a.Tool)) {
 						continue
 					}

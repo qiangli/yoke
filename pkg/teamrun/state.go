@@ -44,25 +44,36 @@ const (
 	Failed = "failed" // still there although it was ended
 )
 
+// WorkerRef identifies one independent assignment at the time of a named stop.
+type WorkerRef struct {
+	Name    string `json:"name"`
+	ID      string `json:"id"`
+	Session string `json:"session"`
+	Foreman string `json:"foreman,omitempty"`
+	Task    string `json:"task,omitempty"`
+}
+
 // Agent is one session that was active at the stop, with what a start
 // needs to bring it back.
 type Agent struct {
-	MailInstance string `json:"mail_instance,omitempty"`
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Rank         int    `json:"rank"`
-	Kind         string `json:"kind"` // interactive, foreman, steward, oneshot, ...
-	Tool         string `json:"tool,omitempty"`
-	Binding      string `json:"binding,omitempty"`
-	Task         string `json:"task,omitempty"`
-	Cwd          string `json:"cwd,omitempty"`
-	Foreman      string `json:"foreman,omitempty"`
-	Log          string `json:"log,omitempty"`
-	PID          int    `json:"pid"`
-	Session      string `json:"session,omitempty"` // the live session itself: a name can be taken again
-	Start        string `json:"start,omitempty"`   // the process's start time: the pid alone can be another process later
-	Conversation string `json:"conversation,omitempty"`
-	Note         string `json:"note,omitempty"`
+	Workers      []WorkerRef `json:"workers,omitempty"`
+	Checkpoint   bool        `json:"checkpoint,omitempty"`
+	MailInstance string      `json:"mail_instance,omitempty"`
+	ID           string      `json:"id"`
+	Name         string      `json:"name"`
+	Rank         int         `json:"rank"`
+	Kind         string      `json:"kind"` // interactive, foreman, steward, oneshot, ...
+	Tool         string      `json:"tool,omitempty"`
+	Binding      string      `json:"binding,omitempty"`
+	Task         string      `json:"task,omitempty"`
+	Cwd          string      `json:"cwd,omitempty"`
+	Foreman      string      `json:"foreman,omitempty"`
+	Log          string      `json:"log,omitempty"`
+	PID          int         `json:"pid"`
+	Session      string      `json:"session,omitempty"` // the live session itself: a name can be taken again
+	Start        string      `json:"start,omitempty"`   // the process's start time: the pid alone can be another process later
+	Conversation string      `json:"conversation,omitempty"`
+	Note         string      `json:"note,omitempty"`
 	// What the session was allowed; a start gives it back, never more.
 	Began    time.Time `json:"began,omitzero"`
 	Attended bool      `json:"attended,omitempty"` // the person opened it
@@ -84,6 +95,9 @@ type Agent struct {
 func (a Agent) Done() bool { return a.State == Ended || a.State == Killed || a.State == Failed }
 
 type State struct {
+	// Named keeps the single-agent countdown independent of the launch gate.
+	Named       *State    `json:"named,omitempty"`
+	Scoped      bool      `json:"scoped,omitempty"`
 	State       string    `json:"state"`
 	By          string    `json:"by,omitempty"`
 	Words       string    `json:"words,omitempty"`
@@ -225,4 +239,28 @@ func MayStart() error {
 		return ErrPaused
 	}
 	return nil
+}
+
+// WaitingMembers are independent workers whose manager stopped. Finish an
+// existing assignment but do not lease another until the manager returns.
+func WaitingMembers() (map[string]bool, error) {
+	st, err := Load()
+	if err != nil {
+		return nil, err
+	}
+	var waiting map[string]bool
+	if st.Named != nil {
+		for _, a := range st.Named.Agents {
+			if a.Back != "" || a.State == Failed {
+				continue
+			}
+			for _, w := range a.Workers {
+				if waiting == nil {
+					waiting = map[string]bool{}
+				}
+				waiting[w.Name] = true
+			}
+		}
+	}
+	return waiting, nil
 }

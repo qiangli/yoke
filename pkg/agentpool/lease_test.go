@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/qiangli/yoke/pkg/teamrun"
 	"github.com/spf13/cobra"
 )
 
@@ -185,5 +186,31 @@ func TestPoolVendorWithoutEnabledBindingRefuses(t *testing.T) {
 	}
 	if b.started != 0 {
 		t.Fatalf("started %d processes on refused triage vendor lease", b.started)
+	}
+}
+
+func TestNamedWorkerWaitsForManager(t *testing.T) {
+	p, _ := fixture(t)
+	t.Setenv("BASHY_HOME", t.TempDir())
+	settings(t, p, `{"bindings":["ada","bob"],"vendors":{"alpha":{"max":1},"beta":{"max":1}}}`)
+	req := Request{Member: "bob", Repo: "app", Role: "worker"}
+	p.Agents[1].Quota.Headroom = nil
+	p.Agents[1].Band = 4
+	a := teamrun.Agent{Name: "boss", ID: "a", Kind: "foreman", State: teamrun.Ended, Workers: []teamrun.WorkerRef{{Name: "bob"}}}
+	_, e := teamrun.Update(func(s *teamrun.State) error {
+		s.Named = &teamrun.State{Scoped: true, State: teamrun.Stopped, Agents: []teamrun.Agent{a}}
+		return nil
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.Lease(t.Context(), req); e == nil || !strings.Contains(e.Error(), "waiting for its manager") {
+		t.Fatal(e)
+	}
+	if e := teamrun.NamedReturn(a, "back"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.Lease(t.Context(), req); e != nil {
+		t.Fatal(e)
 	}
 }

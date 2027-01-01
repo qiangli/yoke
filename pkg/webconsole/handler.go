@@ -575,6 +575,7 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		mux.Handle("GET /team", redirectTo("/team/"))
 		mux.HandleFunc("POST /api/team/add", s.handleTeamAdd)
 		mux.HandleFunc("POST /api/team/stop", s.handleTeamStop)
+		mux.HandleFunc("POST /api/team/action", s.handleTeamNamed)
 		mux.HandleFunc("POST /api/team/remove", s.handleTeamRemove)
 		mux.HandleFunc("GET /api/team/role", s.handleTeamRoleOptions)
 		mux.HandleFunc("POST /api/team/role", s.handleTeamRoleChange)

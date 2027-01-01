@@ -126,7 +126,9 @@ func TestTeamSprintStatusBrowser(t *testing.T) {
 		useChat(t, ctx, page.BringToFront(), chromedp.WaitReady("#page-counts", chromedp.ByQuery))
 		for end := time.Now().Add(8 * time.Second); ; {
 			useChat(t, ctx, chromedp.Evaluate(snapshot, &got))
-			if got["counts"] == want || time.Now().After(end) {
+			// Sprint counts and the agent list poll independently.
+			refreshed := isTeam || strings.Contains(got["silas-tm"], liveID) && (got["child-1"] == "") == after
+			if got["counts"] == want && refreshed || time.Now().After(end) {
 				break
 			}
 			time.Sleep(100 * time.Millisecond)

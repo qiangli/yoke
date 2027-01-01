@@ -174,18 +174,24 @@ func Tracked() ([]Agent, error) {
 func Forget(a Agent) { Untrack(ledgerKey(a)) }
 
 // Lost lists the sessions that were cut off.
-func Lost(now time.Time) ([]Agent, error) {
+func Lost(now time.Time) ([]Agent, error) { return lost(now, true) }
+
+// PeekLost is the read-only inventory for a named command.
+func PeekLost(now time.Time) ([]Agent, error) { return lost(now, false) }
+func lost(now time.Time, maintain bool) ([]Agent, error) {
 	all, err := Tracked()
 	var out []Agent
 	for _, a := range all {
 		if start, ok := room.PIDStart(a.PID); room.PidAlive(a.PID) && ok && start == a.Start {
-			if dir, err := ledgerDir(); err == nil {
+			if dir, err := ledgerDir(); maintain && err == nil {
 				_ = os.Chtimes(filepath.Join(dir, ledgerKey(a)+".json"), now, now)
 			}
 			continue
 		}
 		if now.Sub(a.seen) > lostFor {
-			Forget(a)
+			if maintain {
+				Forget(a)
+			}
 			continue
 		}
 		a.State, a.Why = Killed, "its session was cut off"

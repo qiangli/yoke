@@ -462,3 +462,38 @@ func TestEmptyForemanStopsImmediately(t *testing.T) {
 		t.Fatalf("ended at %v, asked %v, result %v, back %v", ended, c.asked, c.gone, st.Back())
 	}
 }
+
+func TestNamedCountdown(t *testing.T) {
+	c := newComputer(t)
+	a := Agent{ID: "a", Name: "A", Kind: "interactive", Rank: Manager}
+	st, err := Stop(context.Background(), c, func() ([]Agent, error) { return []Agent{a}, MayStart() }, Options{Named: true, Clock: func() time.Time { return c.now }, Sleep: func(d time.Duration) {
+		c.now = c.now.Add(d)
+		if c.Alive(a) {
+			c.answer(t, "a", "work saved", 0)
+		}
+	}})
+	if err != nil || len(st.Back()) != 1 || st.Back()[0].Note != "work saved" || c.gone["a"] != "exit" {
+		t.Fatal(st, err)
+	}
+	root, err := Load()
+	if err != nil || root.State != Running || len(root.Agents) != 0 || root.Named == nil || MayStart() != nil {
+		t.Fatal(root, err)
+	}
+	if err := Pause("owner", "pause", c.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := Resume(); err != nil {
+		t.Fatal(err)
+	}
+	root, _ = Load()
+	if root.Named == nil || len(root.Named.Back()) != 1 {
+		t.Fatal("pause lost the named note")
+	}
+	if err := NamedReturn(a, "started"); err != nil {
+		t.Fatal(err)
+	}
+	root, _ = Load()
+	if len(root.Named.Back()) != 0 {
+		t.Fatal("restored twice")
+	}
+}

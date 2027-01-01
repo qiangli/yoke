@@ -1,0 +1,510 @@
+package teamctl
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/agentpool"
+	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/foreman"
+	"github.com/qiangli/yoke/pkg/resources"
+	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/team"
+	"github.com/qiangli/yoke/pkg/teamrun"
+	"github.com/qiangli/yoke/pkg/weave"
+	"github.com/spf13/cobra"
+)
+
+type Window struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	State    string `json:"state"`
+	Activity string `json:"activity"`
+	Task     string `json:"task,omitempty"`
+}
+type Result struct {
+	Name     string   `json:"name"`
+	Windows  []Window `json:"windows"`
+	Messages []string `json:"messages,omitempty"`
+}
+type inventory struct {
+	live, saved []teamrun.Agent
+	members     []team.Member
+}
+
+func inventoryNow() (inventory, error) {
+	var inv inventory
+	var err error
+	inv.members, err = team.PeekMembers()
+	if err != nil {
+		return inv, err
+	}
+	inv.live, err = sessions(bus.ProvenCaller{}, time.Now())
+	if err != nil {
+		return inv, err
+	}
+	for i := range inv.live {
+		a := &inv.live[i]
+		if c, ok := room.PeekMember(a.ID); ok && sessionOf(c) == a.Session {
+			if c.Member != "" {
+				a.Name = c.Member
+			}
+			if a.Kind == "weave" && c.Principal != "" {
+				if id, ok := bus.ExplicitInstanceID(c.Principal); ok {
+					if inst, e := bus.InstanceStoreFn().Get(id); e == nil {
+						a.Name = inst.Family
+					}
+				} else {
+					a.Name = c.Principal
+				}
+			}
+		}
+		for _, m := range inv.members {
+			if m.Session == a.ID && m.Name != "" {
+				a.Name = m.Name
+			}
+		}
+	}
+	for i := range inv.live {
+		a := &inv.live[i]
+		if a.Rank == teamrun.Worker {
+			continue
+		}
+		for _, m := range inv.members {
+			if m.Starter != a.Name || !m.Working() || m.Session == "" || m.Name == a.Name {
+				continue
+			}
+			w := teamrun.WorkerRef{Name: m.Name, ID: m.Session, Task: m.Task}
+			if c, ok := room.PeekMember(m.Session); ok {
+				w.Session = sessionOf(c)
+			}
+			for _, worker := range inv.live {
+				if worker.ID == w.ID {
+					w.Foreman = worker.Foreman
+				}
+			}
+			a.Workers = append(a.Workers, w)
+		}
+	}
+	st, err := teamrun.Load()
+	if err != nil {
+		return inv, err
+	}
+	lost, err := teamrun.PeekLost(time.Now())
+	if err != nil {
+		return inv, err
+	}
+	if st.Named != nil {
+		inv.saved = st.Named.Back()
+	}
+	for _, a := range st.Restore(lost, inv.live) {
+		if !slices.ContainsFunc(inv.saved, func(b teamrun.Agent) bool { return a.ID == b.ID && a.Name == b.Name }) {
+			inv.saved = append(inv.saved, a)
+		}
+	}
+	return inv, nil
+}
+
+func (v inventory) selectName(raw string) (inventory, string, error) {
+	name := ""
+	match := func(key, alias string) error {
+		if key != "" && (strings.EqualFold(raw, key) || strings.EqualFold(raw, alias)) {
+			if name != "" && name != key {
+				return fmt.Errorf("ambiguous agent %q", raw)
+			}
+			name = key
+		}
+		return nil
+	}
+	if raw == "" || strings.TrimSpace(raw) != raw || strings.HasPrefix(raw, "+") || strings.HasPrefix(raw, "-") {
+		return inventory{}, "", errors.New("supply one agent name")
+	}
+	for _, m := range v.members {
+		if err := match(m.Name, m.Nick); err != nil {
+			return inventory{}, "", err
+		}
+	}
+	for _, group := range [][]teamrun.Agent{v.live, v.saved} {
+		for _, a := range group {
+			if err := match(a.Name, a.ID); err != nil {
+				return inventory{}, "", err
+			}
+		}
+	}
+	if name == "" {
+		return inventory{}, "", fmt.Errorf("unknown agent %q", raw)
+	}
+	var result inventory
+	for _, a := range v.live {
+		if a.Name == name {
+			result.live = append(result.live, a)
+		}
+	}
+	for _, a := range v.saved {
+		if a.Name == name {
+			result.saved = append(result.saved, a)
+		}
+	}
+	for _, m := range v.members {
+		if m.Name == name {
+			result.members = append(result.members, m)
+		}
+	}
+	return result, name, nil
+}
+func (v inventory) status(name string) Result {
+	r := Result{Name: name, Windows: []Window{}}
+	for _, a := range v.live {
+		activity := "unknown"
+		for _, m := range v.members {
+			if m.Session != a.ID {
+				continue
+			}
+			switch m.Activity {
+			case "working":
+				activity = "running"
+			case "quiet", "idle":
+				activity = "idle"
+			case "waiting_owner", "waiting_member", "requires_action":
+				activity = "requires_action"
+			}
+		}
+		if a.Empty {
+			activity = "unknown"
+		}
+		r.Windows = append(r.Windows, Window{a.ID, a.Kind, "open", activity, a.Task})
+		for _, w := range a.Workers {
+			r.Windows = append(r.Windows, Window{w.ID, "worker", "open", "running", w.Task})
+		}
+	}
+	for _, a := range v.saved {
+		r.Windows = append(r.Windows, Window{a.ID, a.Kind, "saved", "unknown", a.Task})
+	}
+	return r
+}
+
+func authorized(caller bus.ProvenCaller, a teamrun.Agent, open bool) error {
+	if caller.Person {
+		return nil
+	}
+	denied := fmt.Errorf("only %s, its superior or the owner may control this agent", a.Name)
+	if caller.Session == "" || caller.Start == "" {
+		return denied
+	}
+	target := []string{a.Name}
+	if open {
+		c, err := card(a)
+		if err != nil {
+			return err
+		}
+		if c.ID == caller.Session && c.HolderStart == caller.Start {
+			return nil
+		}
+		if c.LaunchedBy == caller.Session && c.LaunchStart == caller.Start && a.Rank == teamrun.Worker {
+			return nil
+		}
+		target = append(target, bus.CardNames(c)...)
+	}
+	ok, err := team.Above(append([]string{caller.Session}, caller.Names...), target, time.Now())
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return denied
+	}
+	return nil
+}
+
+type scopedOps struct {
+	live
+	ctx context.Context
+}
+
+func weaveOrder(ctx context.Context, id, action string) error {
+	return weave.ControlSession(ctx, id, action, func(ctx context.Context, pid int) (string, error) {
+		p, err := resources.LookupProcessIdentity(ctx, pid)
+		return p.StartID, err
+	})
+}
+func (o scopedOps) Exit(a teamrun.Agent) (string, error) {
+	if a.Kind != "weave" {
+		return o.live.Exit(a)
+	}
+	if _, err := card(a); err != nil {
+		return "", err
+	}
+	if err := weaveOrder(o.ctx, a.ID, "pause"); err != nil {
+		return "", err
+	}
+	for until := time.Now().Add(exitWait); o.Alive(a) && time.Now().Before(until); {
+		time.Sleep(100 * time.Millisecond)
+	}
+	return "", nil
+}
+func (o scopedOps) Kill(a teamrun.Agent) error {
+	if a.Kind == "weave" {
+		return errors.New("weave did not checkpoint safely")
+	}
+	return o.live.Kill(a)
+}
+
+var inspectNamed = inventoryNow
+var launchNamed = func(ctx context.Context, a teamrun.Agent) (string, error) {
+	if a.Kind == "weave" {
+		return "requested resume of the saved weave job", weaveOrder(ctx, a.ID, "resume")
+	}
+	return restoreLaunch(a, "bashy team start "+a.Name+" --steward-from-note")
+}
+
+func runNamed(ctx context.Context, caller bus.ProvenCaller, verb, raw string, opts teamrun.Options, fromNote bool) (Result, error) {
+	var r Result
+	if verb != "status" {
+		if verb != "start" && verb != "restart" && verb != "stop" {
+			return r, errors.New("unknown action")
+		}
+		release, err := teamrun.Restoring()
+		if err != nil {
+			return r, err
+		}
+		defer release()
+		if err := teamrun.MayStart(); err != nil {
+			return r, err
+		}
+	}
+	all, err := inspectNamed()
+	if err != nil {
+		return r, err
+	}
+	selected, name, err := all.selectName(raw)
+	if err != nil {
+		return r, err
+	}
+	r = selected.status(name)
+	if verb == "status" {
+		return r, nil
+	}
+	if verb == "restart" {
+		// A restart may restore only the launches whose stop was authorized.
+		// Earlier saved windows can belong to a different supervisor.
+		if len(selected.saved) > 0 {
+			return r, errors.New("this agent also has saved sessions. Stop it first and inspect its status before starting")
+		}
+	}
+	if verb != "start" {
+		if slices.ContainsFunc(selected.members, func(m team.Member) bool { return m.State == "leased" && m.Bench }) {
+			if verb != "stop" {
+				return r, errors.New("finish the current assignment before starting new work")
+			}
+			for _, a := range selected.live {
+				if !slices.ContainsFunc(selected.members, func(m team.Member) bool { return m.State == "leased" && m.Session == a.ID }) {
+					return r, errors.New("this agent has a separate session and a leased assignment; end the assignment first")
+				}
+			}
+			for _, m := range selected.members {
+				if m.State != "leased" || agentpool.HoldsLease(m.Session, caller.Session, caller.Start) {
+					continue
+				}
+				if e := authorized(caller, teamrun.Agent{Name: name}, false); e != nil {
+					return r, e
+				}
+			}
+			pool, e := resources.OpenAgentPool(ctx)
+			if e != nil {
+				return r, e
+			}
+			_, e = pool.StopMember(ctx, name)
+			if e == nil {
+				r.Messages = append(r.Messages, name+" stopped")
+			}
+			return r, e
+		}
+		if len(selected.live) == 0 {
+			return r, errors.New("no open session to stop")
+		}
+		for i, a := range selected.live {
+			if err := authorized(caller, a, true); err != nil {
+				return r, err
+			}
+			if a.Kind == "weave" {
+				selected.live[i].Checkpoint = true
+			}
+			if verb == "restart" && cannotRestart(a) {
+				return r, errors.New("cannot safely restart this launch automatically")
+			}
+		}
+		opts.Named = true
+		opts.By = caller.String()
+		opts.Say = func(s string) { r.Messages = append(r.Messages, s) }
+		st, e := teamrun.Stop(ctx, scopedOps{live{caller}, ctx}, func() ([]teamrun.Agent, error) { return selected.live, nil }, opts)
+		if e != nil {
+			return r, e
+		}
+		var stopped teamrun.State
+		for _, a := range st.Agents {
+			if a.Name != name {
+				continue
+			}
+			if a.State == teamrun.Failed {
+				return r, fmt.Errorf("could not stop %s: %s", a.ID, a.Why)
+			}
+			if strings.HasPrefix(a.Note, "(written by bashy") {
+				r.Messages = append(r.Messages, a.ID+" left no note")
+			}
+			stopped.Agents = append(stopped.Agents, a)
+		}
+		err = retireStoppedMailboxes(stopped)
+		if verb == "stop" {
+			return r, err
+		}
+		all, e = inspectNamed()
+		if e != nil {
+			return r, errors.Join(err, e)
+		}
+		selected, _, e = all.selectName(name)
+		if e != nil {
+			return r, errors.Join(err, e)
+		}
+	}
+	if len(selected.live) > 0 || slices.ContainsFunc(selected.members, func(m team.Member) bool { return m.Working() }) {
+		return r, errors.Join(err, errors.New("already running, no second copy started"))
+	}
+	if len(selected.saved) == 0 {
+		if verb == "restart" {
+			return r, errors.New("no saved session to restart")
+		}
+		if !slices.ContainsFunc(selected.members, func(m team.Member) bool { return m.Bench && !m.Working() && !m.Turn.Active(time.Now()) }) {
+			return r, errors.New("no saved session or available member")
+		}
+		selected.saved = []teamrun.Agent{{Name: name, Kind: "foreman", Rank: teamrun.Manager, Task: "wait for an assignment"}}
+	}
+	if fromNote && !slices.ContainsFunc(selected.saved, func(a teamrun.Agent) bool { return a.Kind == "steward" }) {
+		return r, errors.New("no saved steward for that name")
+	}
+	for _, a := range selected.saved {
+		if verb == "start" {
+			if e := authorized(caller, a, false); e != nil {
+				return r, e
+			}
+		}
+	}
+	for _, a := range selected.saved {
+		if e := teamrun.MayStart(); e != nil {
+			return r, errors.Join(err, e)
+		}
+		launch := a
+		for _, w := range a.Workers {
+			line := workerReport(w, all)
+			r.Messages = append(r.Messages, line)
+			launch.Note += "\n" + line
+		}
+		if fromNote && launch.Kind == "steward" {
+			launch.Conversation = ""
+		}
+		how, e := launchNamed(ctx, launch)
+		if e != nil {
+			return r, errors.Join(err, e)
+		}
+		r.Messages = append(r.Messages, a.Name+" "+how)
+		if a.ID != "" {
+			if e := teamrun.NamedReturn(a, how); e != nil {
+				return r, errors.Join(err, e)
+			}
+			teamrun.Forget(a)
+		}
+	}
+	return r, err
+}
+
+// OwnerAction is for the console after its local owner and origin checks.
+func OwnerAction(ctx context.Context, verb, name string) (Result, error) {
+	return runNamed(ctx, bus.ProvenCaller{Person: true}, verb, name, teamrun.Options{}, false)
+}
+func namedCmd(cmd *cobra.Command, name string, opts teamrun.Options, fromNote bool) error {
+	caller, err := proveCaller()
+	if err != nil {
+		return err
+	}
+	r, err := runNamed(cmd.Context(), caller, cmd.Name(), name, opts, fromNote)
+	out := cmd.OutOrStdout()
+	if asJSON(cmd) {
+		return errors.Join(err, json.NewEncoder(out).Encode(r))
+	}
+	if cmd.Name() == "status" && err == nil {
+		fmt.Fprintf(out, "%s: %d sessions\n", r.Name, len(r.Windows))
+		for _, w := range r.Windows {
+			fmt.Fprintln(out, w.ID, w.Kind, w.State, w.Activity, room.Brief(w.Task, 180))
+		}
+	}
+	for _, msg := range r.Messages {
+		fmt.Fprintln(out, msg)
+	}
+	return err
+}
+
+// Actions takes one snapshot for all local member cards. Operations recheck
+// the actual launch when the owner confirms a choice.
+func Actions() map[string][]string {
+	v, err := inspectNamed()
+	if err != nil {
+		return nil
+	}
+	enabled := teamrun.MayStart() == nil
+	out := map[string][]string{}
+	for _, m := range v.members {
+		if !m.Bench || out[m.Name] != nil {
+			continue
+		}
+		a, n, e := v.selectName(m.Name)
+		if e != nil || n != m.Name {
+			continue
+		}
+		actions := []string{"status"}
+		if enabled {
+			switch {
+			case slices.ContainsFunc(a.members, func(m team.Member) bool { return m.State == "leased" }):
+			// The existing assignment control releases the lease.
+			case len(a.live) > 0:
+				actions = append(actions, "stop")
+				if len(a.saved) == 0 && !slices.ContainsFunc(a.live, cannotRestart) {
+					actions = append(actions, "restart")
+				}
+			case len(a.saved) > 0:
+				if !slices.ContainsFunc(a.saved, func(s teamrun.Agent) bool { return s.Gated }) {
+					actions = append(actions, "start")
+				}
+			case !m.Working() && !m.Turn.Active(time.Now()):
+				actions = append(actions, "start")
+			}
+		}
+		out[n] = actions
+	}
+	return out
+}
+func cannotRestart(a teamrun.Agent) bool {
+	return a.Gated || a.Empty || a.Kind != "interactive" && a.Kind != "foreman" && a.Kind != "weave" && a.Kind != "steward"
+}
+
+func workerReport(w teamrun.WorkerRef, v inventory) string {
+	outcome := "unknown"
+	for _, a := range v.live {
+		if a.ID == w.ID && a.Session == w.Session && w.Session != "" {
+			outcome = "running"
+		}
+	}
+	if outcome == "unknown" && w.Foreman != "" {
+		if f, e := foreman.NewStore("", w.Foreman).LoadState(); e == nil && fmt.Sprintf("%d %s", f.ServePID, f.ServeStart) == w.Session {
+			switch f.Status {
+			case foreman.StatusDone:
+				outcome = "finished"
+			case foreman.StatusBlocked:
+				outcome = "blocked"
+			}
+		}
+	}
+	return fmt.Sprintf("Worker %s: %s. %s", w.Name, outcome, room.Brief(w.Task, 200))
+}

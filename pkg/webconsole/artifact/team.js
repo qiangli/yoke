@@ -625,7 +625,7 @@
       const actions = document.createElement('div');
       actions.className = 'tm-actions';
       const who = m.nick || m.name;
-      if (m.leased ?? m.working) { // a session the team did not start cannot be ended here
+      if (m.leased ?? m.working) {
         const stopBtn = document.createElement('button');
         stopBtn.type = 'button';
         stopBtn.className = 'tm-btn';
@@ -656,6 +656,18 @@
         });
       });
       actions.append(removeBtn);
+      for (const action of m.actions || []) {
+        const label = {status:'Status', start:'Start', stop:'Stop', restart:'Restart'}[action];
+        if (!label) continue;
+        const button = node('button', 'tm-btn', label);
+        button.type = 'button';
+        const run = () => postAction('api/team/action', m.name, {action});
+        button.addEventListener('click', () => {
+          if (action === 'status') return run();
+          askConfirm(label + ' ' + who + '?', 'Yes, ' + action, run);
+        });
+        actions.append(button);
+      }
 
       card.append(meta, actions);
       listEl.append(card);

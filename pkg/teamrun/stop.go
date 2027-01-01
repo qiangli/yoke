@@ -30,6 +30,7 @@ type Ops interface {
 }
 
 type Options struct {
+	Named           bool
 	By, Words, Kept string
 	Limit, Max      time.Duration
 	Now             bool
@@ -40,6 +41,30 @@ type Options struct {
 
 // ErrCancelled ends a countdown that team stop -c called off.
 var ErrCancelled = errors.New("the stop was cancelled")
+
+// Both scopes use one file lock so a global shutdown cannot race a
+// named countdown. Only the outer State controls the launch gate.
+func (o Options) update(change func(*State) error) (State, error) {
+	st, err := Update(func(s *State) error {
+		if !o.Named {
+			if s.Named != nil && s.Named.State == Stopping && !s.Named.cutOff() {
+				return errors.New("an individual stop is in progress")
+			}
+			return change(s)
+		}
+		if s.State != Running {
+			return ErrDown
+		}
+		if s.Named == nil {
+			s.Named = &State{State: Running, Scoped: true}
+		}
+		return change(s.Named)
+	})
+	if o.Named && st.Named != nil {
+		return *st.Named, err
+	}
+	return st, err
+}
 
 // Stop closes the computer for new agents, asks all to wrap up and ends
 // them lowest rank first. It returns when none is left.
@@ -67,8 +92,8 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 	var previous, waiting State
 	// Close the door before looking who is inside: an agent that starts in
 	// between would be missed.
-	st, err := Update(func(s *State) error {
-		if s.State == Stopping && !s.cutOff() || s.State == Stopped {
+	st, err := o.update(func(s *State) error {
+		if s.State == Stopping && !s.cutOff() || !o.Named && s.State == Stopped {
 			return fmt.Errorf("the agents are already %s; see: bashy team status", s.State)
 		}
 		previous = *s
@@ -79,7 +104,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 			waiting.endCutOff()
 		}
 		waiting.Agents = waiting.Back()
-		*s = State{Agents: waiting.Agents, State: Stopping, By: o.By, Words: o.Words, Kept: o.Kept, Now: o.Now, Began: began, Max: began.Add(o.Max), Driver: os.Getpid()}
+		*s = State{Named: s.Named, Scoped: o.Named, Agents: waiting.Agents, State: Stopping, By: o.By, Words: o.Words, Kept: o.Kept, Now: o.Now, Began: began, Max: began.Add(o.Max), Driver: os.Getpid()}
 		s.DriverStart, _ = room.PIDStart(s.Driver)
 		return nil
 	})
@@ -88,7 +113,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 	}
 	agents, err := list()
 	if err != nil {
-		_, undo := Update(func(s *State) error { *s = previous; return nil })
+		_, undo := o.update(func(s *State) error { *s = previous; return nil })
 		return previous, errors.Join(fmt.Errorf("nothing was ended: cannot list the agents: %w", err), undo)
 	}
 
@@ -96,7 +121,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 	defer asking.Wait()
 	add := func(agents []Agent) error {
 		first := 0
-		st, err = Update(func(s *State) error {
+		st, err = o.update(func(s *State) error {
 			if s.State != Stopping || !s.Began.Equal(began) {
 				return ErrCancelled
 			}
@@ -119,18 +144,18 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 			return err
 		}
 		for n, a := range agents {
-			if a.Empty || o.Now && a.Idle || a.Rank == Steward {
+			if a.Checkpoint || a.Empty || o.Now && a.Idle || a.Rank == Steward {
 				continue // an idle agent ends at once; the steward's own stop asks
 			}
 			asking.Go(func() {
 				if err := ops.Ask(a, Request(o)); err != nil {
-					_ = revise(began, first+n, func(x *Agent) { x.Why = "could not be asked: " + err.Error() })
+					_ = o.revise(began, first+n, func(x *Agent) { x.Why = "could not be asked: " + err.Error() })
 				}
 			})
 		}
 		return nil
 	}
-	if _, err := Update(func(s *State) error {
+	if _, err := o.update(func(s *State) error {
 		if !s.Began.Equal(began) {
 			return ErrCancelled
 		}
@@ -148,7 +173,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 			for i := range st.Agents {
 				// Ending one agent can take a minute. Look again before the next:
 				// it may have asked for more time, or the stop was called off.
-				if st, err = counting(began); err != nil {
+				if st, err = o.counting(began); err != nil {
 					return st, err
 				}
 				a := st.Agents[i]
@@ -162,7 +187,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 				switch {
 				case !ops.Alive(a):
 					act = func() Agent { return Agent{State: Ended, Why: "had already left"} }
-				case a.Empty, turn && a.Rank == Steward,
+				case a.Checkpoint, a.Empty, turn && a.Rank == Steward,
 					a.State == Ready && (turn || due),
 					o.Now && a.Idle && turn:
 					act = func() Agent { return leave(ops, a) }
@@ -172,7 +197,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 					continue
 				}
 				// The record comes first: a crash in between must not lose it.
-				if err := revise(began, i, func(x *Agent) {
+				if err := o.revise(began, i, func(x *Agent) {
 					if x.Note == "" {
 						x.Note = fmt.Sprintf("(written by bashy, not by the agent) ended at %s without its own note; it was working on: %s", now.Format(time.RFC3339), x.Task)
 					}
@@ -181,7 +206,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 				}
 				end := act()
 				o.Say(fmt.Sprintf("%s (%s): %s%s", a.Name, RankName(a.Rank), end.State, because(end.Why)))
-				if err := revise(began, i, func(x *Agent) {
+				if err := o.revise(began, i, func(x *Agent) {
 					x.State, x.Why = end.State, end.Why
 					if x.Conversation == "" {
 						x.Conversation = end.Conversation
@@ -192,6 +217,9 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 			}
 		}
 		if !left {
+			if o.Named {
+				break
+			}
 			// One that was starting when the door closed shows up only now.
 			if o.Clock().Sub(began) < settle {
 				o.Sleep(time.Second)
@@ -217,7 +245,7 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 		}
 		o.Sleep(time.Second)
 	}
-	return Update(func(s *State) error {
+	return o.update(func(s *State) error {
 		if s.State != Stopping || !s.Began.Equal(began) {
 			return ErrCancelled
 		}
@@ -227,8 +255,11 @@ func Stop(ctx context.Context, ops Ops, list func() ([]Agent, error), o Options)
 }
 
 // counting loads the record while the stop that began then still counts.
-func counting(began time.Time) (State, error) {
+func (o Options) counting(began time.Time) (State, error) {
 	st, err := Load()
+	if o.Named && st.Named != nil {
+		st = *st.Named
+	}
 	if err == nil && (st.State != Stopping || !st.Began.Equal(began)) {
 		err = ErrCancelled
 	}
@@ -270,6 +301,9 @@ func kill(ops Ops, a Agent) Agent {
 
 // Request is what every agent is told. It is one line: a terminal takes no more.
 func Request(o Options) string {
+	if o.Named {
+		return fmt.Sprintf("Stop only this agent. Keep your roles. Start no new work. Independent workers may finish their current assignment. Save your work and run bashy team ready --note 'done, unfinished, next step' within %s.", o.Limit)
+	}
 	text := fmt.Sprintf("STOP of all agents on this computer (the computer stays on), ordered by %s. Start nothing new. Let a subagent or background job end only if that takes a minute or two; stop the others and put into the note what each had done. Then commit only what you changed yourself, on your own branch (no push), release your claims, then run: bashy team ready --note 'what is done, exact commits, what is half done, the next step after the restart'. bashy then ends this session; the same conversation can be resumed. You have %s. ", o.By, o.Limit)
 	if o.Now {
 		return text + "There is no more time after that."
@@ -279,8 +313,8 @@ func Request(o Options) string {
 
 // revise changes one entry of the stop that began then, also when it was
 // called off in the meantime: who has left must stay on record.
-func revise(began time.Time, i int, change func(*Agent)) error {
-	_, err := Update(func(s *State) error {
+func (o Options) revise(began time.Time, i int, change func(*Agent)) error {
+	_, err := o.update(func(s *State) error {
 		if !s.Began.Equal(began) || i >= len(s.Agents) {
 			return ErrCancelled
 		}
@@ -295,6 +329,9 @@ func revise(began time.Time, i int, change func(*Agent)) error {
 func Answer(ids []string, note, conversation string, more time.Duration, now time.Time) (Agent, error) {
 	var got Agent
 	_, err := Update(func(s *State) error {
+		if s.State == Running && s.Named != nil {
+			s = s.Named
+		}
 		if s.State != Stopping {
 			return errors.New("no stop is counting down, so there is nothing to answer; see: bashy team status")
 		}
@@ -418,7 +455,7 @@ func (s State) Back() []Agent {
 	for rank := Assistant; rank >= Worker; rank-- {
 		for _, a := range s.Agents {
 			if a.Rank == rank && (a.State == Ended || a.State == Killed) && a.Back == "" &&
-				(a.Kind == "interactive" || a.Kind == "foreman" || a.Kind == "steward") && a.Name != "" && !a.Empty {
+				(a.Kind == "interactive" || a.Kind == "foreman" || a.Kind == "steward" || s.Scoped && a.Kind == "weave") && a.Name != "" && !a.Empty {
 				out = append(out, a)
 			}
 		}
@@ -428,8 +465,18 @@ func (s State) Back() []Agent {
 
 // CameBack records what a start did with one agent. An empty how keeps it on
 // the list for the next try, also when it was cut off and no stop had listed it.
-func CameBack(a Agent, how string) error {
+func CameBack(a Agent, how string) error    { return recordReturn(a, how, false) }
+func NamedReturn(a Agent, how string) error { return recordReturn(a, how, true) }
+func recordReturn(a Agent, how string, named bool) error {
 	_, err := Update(func(s *State) error {
+		if named && s.Named != nil {
+			for i, x := range s.Named.Agents {
+				if x.ID == a.ID && x.Session == a.Session && x.Back == "" {
+					s.Named.Agents[i].Back = how
+					return nil
+				}
+			}
+		}
 		a.Back = how
 		for i := len(s.Agents) - 1; i >= 0; i-- { // the newest entry: an older one was replaced by it
 			if s.Agents[i].same(a) {
@@ -449,7 +496,10 @@ func Pause(by, words string, now time.Time) error {
 		if s.State != Running {
 			return fmt.Errorf("the agents are already %s; see: bashy team status", s.State)
 		}
-		*s = State{State: Paused, By: by, Words: words, Began: now, Agents: s.Agents}
+		if s.Named != nil && s.Named.State == Stopping && !s.Named.cutOff() {
+			return errors.New("an individual stop is in progress")
+		}
+		*s = State{Named: s.Named, State: Paused, By: by, Words: words, Began: now, Agents: s.Agents}
 		return nil
 	})
 	return err

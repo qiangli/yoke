@@ -19,6 +19,7 @@ import (
 	"github.com/qiangli/yoke/pkg/resources"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
+	"github.com/qiangli/yoke/pkg/teamctl"
 )
 
 const teamMaxBody = 16 * 1024
@@ -31,6 +32,7 @@ var teamPoolOpen = resources.OpenAgentPool
 // teamMemberView is the public Team page record for one member. It carries no
 // session token, lease token, model identifier or internal id.
 type teamMemberView struct {
+	Actions      []string    `json:"actions,omitempty"`
 	Sessions     int         `json:"sessions,omitempty"`
 	Todo         string      `json:"todo,omitempty"`
 	Outside      bool        `json:"outside,omitempty"`
@@ -232,6 +234,10 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 	}
 	var background []map[string]any
 	if s.localViewer(r, false) {
+		actions := teamctl.Actions()
+		for i, m := range members {
+			members[i].Actions = actions[m.Name]
+		}
 		for _, m := range current {
 			if c, ok := backgroundWindow(m); ok {
 				background = append(background, map[string]any{
