@@ -10,6 +10,12 @@ package verify
 // source checkout, never the node_modules of the candidate's workspace, which
 // the agent under test could have written.
 //
+// What `npm run build` runs is the base's to say: scripts.build, its pre and
+// post hooks, and the project .npmrc, which can skip the hooks or swap the
+// shell. A candidate that changes any of them is refused, also after a contract
+// review, which approves the spec and not the build. Nothing approves such a
+// change yet.
+//
 // A build runs candidate code (scripts, vite.config, plugins), so it runs only
 // under `bashy contain --net deny --dir CLONE`: no network, no home folder or
 // keychains, writes only in the clone, a fresh environment. Where that
@@ -53,10 +59,10 @@ const buildConfinedOS = "darwin"
 var buildOS = runtime.GOOS
 
 type nodePackage struct {
-	Scripts              map[string]string `json:"scripts"`
-	Dependencies         map[string]string `json:"dependencies"`
-	DevDependencies      map[string]string `json:"devDependencies"`
-	OptionalDependencies map[string]string `json:"optionalDependencies"`
+	Scripts              map[string]string
+	Dependencies         map[string]string
+	DevDependencies      map[string]string
+	OptionalDependencies map[string]string
 }
 
 // dependencies renders the declared dependency sets in a stable form, "" for
@@ -69,7 +75,66 @@ func (p nodePackage) dependencies() string {
 	return string(b)
 }
 
+// buildScripts are the scripts `npm run build` runs.
+var buildScripts = []string{"prebuild", "build", "postbuild"}
+
+// buildInputs is what a commit says the build runs.
+type buildInputs struct {
+	scripts map[string]string
+	npmrc   string // fileState of .npmrc
+}
+
+// readBuildInputs reads dir. An unreadable package.json states no build step.
+func readBuildInputs(dir string) buildInputs {
+	p, _ := readPackage(dir)
+	return buildInputs{scripts: p.Scripts, npmrc: fileState(filepath.Join(dir, ".npmrc"))}
+}
+
+// fileState describes path without following a link: "" when it is absent.
+// Two equal states are the same file.
+func fileState(path string) string {
+	st, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	var content string
+	switch {
+	case err != nil:
+	case st.Mode()&fs.ModeSymlink != 0:
+		content, err = os.Readlink(path)
+		content = "link " + content
+	case st.Mode().IsRegular():
+		var b []byte
+		b, err = os.ReadFile(path)
+		content = "file " + string(b)
+	default:
+		content = st.Mode().Type().String()
+	}
+	if err != nil {
+		// Names the path, so it equals no other file's state.
+		return "unreadable " + err.Error()
+	}
+	return content
+}
+
+// changedBuild names what the candidate changed of the base's build, or "".
+func changedBuild(base, cand buildInputs) string {
+	for _, name := range buildScripts {
+		was, had := base.scripts[name]
+		is, has := cand.scripts[name]
+		if had != has || was != is {
+			return "scripts." + name
+		}
+	}
+	if base.npmrc != cand.npmrc {
+		return ".npmrc"
+	}
+	return ""
+}
+
 // readPackage reads dir/package.json; a missing file is an empty package.
+// Keys match exactly, as npm reads them: decoding into a struct would also take
+// "Scripts" for "scripts" and show the verifier another script than npm runs.
 func readPackage(dir string) (nodePackage, error) {
 	var p nodePackage
 	b, err := os.ReadFile(filepath.Join(dir, "package.json"))
@@ -77,7 +142,16 @@ func readPackage(dir string) (nodePackage, error) {
 		return p, nil
 	}
 	if err == nil {
-		err = json.Unmarshal(b, &p)
+		var doc map[string]json.RawMessage
+		err = json.Unmarshal(b, &doc)
+		for key, into := range map[string]*map[string]string{
+			"scripts": &p.Scripts, "dependencies": &p.Dependencies,
+			"devDependencies": &p.DevDependencies, "optionalDependencies": &p.OptionalDependencies,
+		} {
+			if raw, ok := doc[key]; ok && err == nil {
+				err = json.Unmarshal(raw, into)
+			}
+		}
 	}
 	if err != nil {
 		return nodePackage{}, fmt.Errorf("package.json cannot be read: %w", err)
@@ -91,11 +165,9 @@ var lockfiles = []string{"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.
 // build writes reaches the clone the checks are graded in. A nil check means
 // the app has no build step. A non-empty reason refuses the candidate.
 //
-// frozen is the base's build script; it replaces the candidate's, so that a
-// candidate cannot pass by weakening or removing the build (the same rule as
-// for base checks). It is "" when the base has none or the candidate's spec
-// was authorized.
-func appBuild(ctx context.Context, o Options, frozen string) (*evidence.CheckResult, string, error) {
+// base is what the base commit's build runs. A base without a build step says
+// nothing, so a candidate may add the first one.
+func appBuild(ctx context.Context, o Options, base buildInputs) (*evidence.CheckResult, string, error) {
 	dir, err := IsolatedClone(o.RepoDir, o.BaseSHA)
 	if err != nil {
 		return nil, "", err
@@ -116,12 +188,14 @@ func appBuild(ctx context.Context, o Options, frozen string) (*evidence.CheckRes
 	if err != nil {
 		return refuse("build failed: " + err.Error() + "; fix package.json in the candidate")
 	}
-	if frozen == "" && pkg.Scripts["build"] == "" {
+	frozen := base.scripts["build"] != ""
+	if !frozen && pkg.Scripts["build"] == "" {
 		return nil, "", nil
 	}
-	if frozen != "" && frozen != pkg.Scripts["build"] {
-		if err := setBuildScript(dir, frozen); err != nil {
-			return refuse("build failed: package.json cannot be read: " + err.Error() + "; restore package.json in the candidate")
+	if frozen {
+		cand := buildInputs{scripts: pkg.Scripts, npmrc: fileState(filepath.Join(dir, ".npmrc"))}
+		if what := changedBuild(base, cand); what != "" {
+			return refuse(fmt.Sprintf("the candidate changes %s, which decides what the build runs; verify builds only as the current version does: restore %s in the candidate", what, what))
 		}
 	}
 
@@ -246,30 +320,6 @@ func installedDependencies(dir, checkout, want string) string {
 		return fmt.Sprintf("the candidate changes the dependencies, which differ from those installed in %s; verify does not download dependencies, so it cannot build this candidate: make the change without changing dependencies or lockfiles", checkout)
 	}
 	return ""
-}
-
-func setBuildScript(dir, script string) error {
-	path := filepath.Join(dir, "package.json")
-	doc := map[string]any{}
-	b, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err == nil {
-		if err := json.Unmarshal(b, &doc); err != nil {
-			return err
-		}
-	}
-	scripts, _ := doc["scripts"].(map[string]any)
-	if scripts == nil {
-		scripts = map[string]any{}
-	}
-	scripts["build"] = script
-	doc["scripts"] = scripts
-	if b, err = json.Marshal(doc); err != nil {
-		return err
-	}
-	return os.WriteFile(path, b, 0o644)
 }
 
 // buildRun runs one build command on dir under `bashy contain` with no network

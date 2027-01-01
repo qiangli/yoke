@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -47,6 +48,7 @@ type appCase struct {
 	link       map[string]string // candidate files replaced by links
 	spec       string
 	deps       string
+	review     bool // the owner reviewed the candidate's spec
 }
 
 func verifyApp(t *testing.T, c appCase) (Report, int) {
@@ -92,8 +94,21 @@ func verifyApp(t *testing.T, c appCase) (Report, int) {
 		}
 	}
 	runs := 0
+	candidate := commit()
+	if c.review {
+		clone, err := IsolatedClone(dir, candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(clone)
+		contract, err := (UnitReader{}).ReadContract(clone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.spec = contract.Digest()
+	}
 	r, err := Run(context.Background(), Options{
-		Home: t.TempDir(), RepoDir: dir, BaseSHA: base, CandidateSHA: commit(),
+		Home: t.TempDir(), RepoDir: dir, BaseSHA: base, CandidateSHA: candidate,
 		Principal: "owner", Runner: passRunner{&runs}, Spec: c.spec, DepsDir: c.deps,
 	})
 	if err != nil {
@@ -171,16 +186,53 @@ func TestVerifyBuildFailureIsNotVerified(t *testing.T) {
 
 func TestVerifyBuildScriptIsFrozen(t *testing.T) {
 	useNPM(t, true)
-	for _, weakened := range []string{`{"scripts":{"build":"true"}}`, withoutBuild} {
-		r, runs := verifyApp(t, appCase{
-			base: map[string]string{"package.json": withBuild, "src/app.tsx": "ok\n"},
-			cand: map[string]string{"package.json": weakened, "src/app.tsx": "BROKEN\n"},
-		})
-		if !confined() {
-			wantRefused(t, r, runs, "cannot be confined")
-			continue
+	const hooked = `{"scripts":{"prebuild":"gen","build":"vite build","postbuild":"pack"}}`
+	src := map[string]string{"package.json": withBuild, "src/app.tsx": "ok\n"}
+	hookedSrc := map[string]string{"package.json": hooked, ".npmrc": "fund=false\n"}
+	for name, c := range map[string]struct {
+		base, cand map[string]string
+		reason     string
+	}{
+		"weakened":     {src, map[string]string{"package.json": `{"scripts":{"build":"true"}}`}, "changes scripts.build"},
+		"removed":      {src, map[string]string{"package.json": withoutBuild}, "changes scripts.build"},
+		"case variant": {src, map[string]string{"package.json": `{"scripts":{"build":"true"},"Scripts":{"build":"vite build"}}`}, "changes scripts.build"},
+		"prebuild":     {src, map[string]string{"package.json": `{"scripts":{"prebuild":"rm -r src","build":"vite build"}}`}, "changes scripts.prebuild"},
+		"postbuild":    {src, map[string]string{"package.json": `{"scripts":{"build":"vite build","postbuild":""}}`}, "changes scripts.postbuild"},
+		"hook removed": {hookedSrc, map[string]string{"package.json": withBuild}, "changes scripts.prebuild"},
+		"npmrc added":  {src, map[string]string{".npmrc": "script-shell=/usr/bin/true\n"}, "changes .npmrc"},
+		"npmrc edited": {hookedSrc, map[string]string{".npmrc": "ignore-scripts=true\n"}, "changes .npmrc"},
+	} {
+		// A contract review approves the spec, never what the build runs.
+		for _, reviewed := range []bool{false, true} {
+			app := appCase{base: c.base, cand: map[string]string{}}
+			for k, v := range c.cand {
+				app.cand[k] = v
+			}
+			if reviewed {
+				app.cand["checks/smoke.bsh"] = "true # changed\n"
+				app.review = true
+			}
+			t.Run(fmt.Sprintf("%s reviewed=%t", name, reviewed), func(t *testing.T) {
+				r, runs := verifyApp(t, app)
+				if reviewed && r.Record.SpecFrom != SpecFromCandidate {
+					t.Fatalf("the review did not apply: %+v", r.Record)
+				}
+				wantRefused(t, r, runs, c.reason)
+			})
 		}
-		wantRefused(t, r, runs, "error TS1005")
+	}
+
+	// Unchanged hooks and .npmrc are not a change, and an app gaining its
+	// first build step is built.
+	for name, c := range map[string]appCase{
+		"unchanged": {base: hookedSrc, cand: map[string]string{"src/app.tsx": "ok\n"}},
+		"first build": {base: map[string]string{"package.json": withoutBuild},
+			cand: map[string]string{"package.json": withBuild, "src/app.tsx": "ok\n"}},
+	} {
+		r, _ := verifyApp(t, c)
+		if r.Passed() != confined() {
+			t.Fatalf("%s: %+v", name, r.Record)
+		}
 	}
 }
 

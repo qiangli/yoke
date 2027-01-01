@@ -237,8 +237,7 @@ func Run(ctx context.Context, o Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	// An unreadable base package.json states no build step of its own.
-	basePackage, _ := readPackage(clone)
+	baseBuild := readBuildInputs(clone)
 	if err := detach(clone, o.CandidateSHA); err != nil {
 		return Report{}, err
 	}
@@ -349,11 +348,7 @@ func Run(ctx context.Context, o Options) (Report, error) {
 	// already recorded version and needs no rebuild, and bashy's own source
 	// checkout has its own gates.
 	if o.Spec != VersionSpec && !o.SourceCheckout {
-		frozenScript := basePackage.Scripts["build"]
-		if specFrom == SpecFromCandidate {
-			frozenScript = ""
-		}
-		built, refused, err := appBuild(ctx, o, frozenScript)
+		built, refused, err := appBuild(ctx, o, baseBuild)
 		if err != nil {
 			return Report{}, err
 		}
