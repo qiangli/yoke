@@ -194,6 +194,9 @@ not answer by --time is killed. No agent can start until: bashy team start`,
 		if err != nil {
 			return err
 		}
+		if err := retireStoppedMailboxes(st); err != nil {
+			return fmt.Errorf("team stopped but could not retire a mailbox: %w", err)
+		}
 		if restart {
 			return start(cmd)
 		}

@@ -47,6 +47,7 @@ const (
 // Agent is one session that was active at the stop, with what a start
 // needs to bring it back.
 type Agent struct {
+	MailInstance string `json:"mail_instance,omitempty"`
 	ID           string `json:"id"`
 	Name         string `json:"name"`
 	Rank         int    `json:"rank"`

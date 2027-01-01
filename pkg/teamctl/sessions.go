@@ -17,6 +17,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/foreman"
 	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
@@ -70,6 +71,9 @@ func sessions(self bus.ProvenCaller, now time.Time) ([]teamrun.Agent, error) {
 			continue
 		}
 		a := teamrun.Agent{ID: c.ID, Name: c.Nick, Kind: c.Mode, Tool: c.Tool, Binding: c.Binding, Task: c.Task, Cwd: c.Cwd, Log: c.LogPath, PID: c.PID, Start: c.HolderStart, Session: sessionOf(c)}
+		if c.Mode == "interactive" && c.SessionClaim != "" {
+			a.MailInstance, _ = bus.ExplicitInstanceID(c.Principal)
+		}
 		a.Gated = c.Mode == "interactive" // unless its record says that it asked nobody
 		if a.Name == "" {
 			a.Name = c.ID
@@ -281,4 +285,39 @@ var self = func(cwd string, args ...string) (string, error) {
 	}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// Ordinary interactive exits retire their own mailbox. A forced stop can
+// skip that defer. Use the exact window captured before stop, never a family.
+func retireStoppedMailboxes(st teamrun.State) error {
+	var failures error
+	for _, a := range st.Agents {
+		if a.MailInstance == "" || a.Kind != "interactive" || a.State != teamrun.Killed && a.State != teamrun.Ended || a.Back != "" {
+			continue
+		}
+		store := bus.InstanceStoreFn()
+		if store == nil {
+			return errors.New("cannot retire stopped mailbox without the instance store")
+		}
+		_, err := store.RetireIf(a.MailInstance, bus.InstanceMail, func(i fleet.Instance) error {
+			if i.Label != a.ID || i.Parked != "" {
+				return fmt.Errorf("window %s changed", a.ID)
+			}
+			cards, err := room.PeekMembers()
+			if err != nil {
+				return err
+			}
+			for _, c := range cards {
+				id, _ := bus.ExplicitInstanceID(c.Principal)
+				if id == i.UUID || c.ID == i.ClaimID() || c.Instance == i.UUID {
+					return fmt.Errorf("window %s still has a reader", a.ID)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			failures = errors.Join(failures, err)
+		}
+	}
+	return failures
 }

@@ -31,6 +31,7 @@ import (
 	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
+	"github.com/qiangli/yoke/pkg/room"
 )
 
 // TargetInstance is a personal recipient resolved to one conversation's UUID.
@@ -246,6 +247,9 @@ func ResolveRecipient(target string, rosters ...RecipientRoster) (Recipient, err
 	}
 	if rec, isHunt := resolveMainLineRecipient(t, all); isHunt {
 		return rec, nil
+	}
+	if rec, found, err := managedRecipient(t, all); found || err != nil {
+		return rec, err
 	}
 	if inst, found, err := resolveInstanceName(t, all); err != nil {
 		return Recipient{}, err
@@ -568,4 +572,55 @@ func roleReferenceError(t string) error {
 		msg += "\n  existing: " + strings.Join(seats, ", ")
 	}
 	return &RecipientError{Reason: ReasonRole, Target: t, msg: msg}
+}
+
+// A managed launch reads the subscriber's name, while its room ID is
+// punctuation-normalized. Require both the original name and BindInstance.
+// Merely converting a dot to a dash could target a different agent.
+func managedReader(c room.Card, name string) bool {
+	if (c.Mode != "foreman" && c.Mode != "steward") || !strings.EqualFold(c.Nick, name) || c.CtlSock == "" {
+		return false
+	}
+	sub, err := LoadSubscription(c.Nick)
+	return err == nil && sub.Instance == c.ID
+}
+
+func managedRecipient(name string, all []fleet.Instance) (Recipient, bool, error) {
+	canon, ok := resolveAgentName(name)
+	if !ok {
+		canon = name
+	}
+	cards, err := room.PeekMembers()
+	if err != nil {
+		return Recipient{}, false, nil
+	}
+	var reader string
+	for _, c := range cards {
+		if managedReader(c, canon) {
+			reader = c.Nick
+			break
+		}
+	}
+	if reader == "" {
+		return Recipient{}, false, nil
+	}
+	for _, i := range all {
+		if !strings.EqualFold(i.Family, canon) && !strings.EqualFold(i.Family, name) && !strings.EqualFold(i.FamilyID, name) {
+			// An explicit label or handle of a different family still wins.
+			if strings.EqualFold(i.Label, name) || strings.EqualFold(i.Handle, name) {
+				return Recipient{}, false, nil
+			}
+			continue
+		}
+		if !i.Active() {
+			continue
+		}
+		for _, c := range cards {
+			id, _ := ExplicitInstanceID(c.Principal)
+			if id == i.UUID || c.ID == i.ClaimID() || c.Instance == i.UUID {
+				return Recipient{}, false, &RecipientError{Reason: ReasonAmbiguous, Target: name, msg: fmt.Sprintf("failed: %q has both a running named session and a live window %s. Choose a window by UUID. Nothing was posted", name, i.UUID)}
+			}
+		}
+	}
+	return Recipient{Addr: reader, Kind: TargetAgent, Label: reader}, true, nil
 }

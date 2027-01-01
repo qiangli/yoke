@@ -1188,7 +1188,7 @@ func steerLive(agent, from, text string) Delivery {
 		instanceID, instanceTarget := ExplicitInstanceID(agent)
 		cardInstance, instanceCard := ExplicitInstanceID(c.Principal)
 		instanceMatch := instanceTarget && instanceCard && strings.EqualFold(instanceID, cardInstance)
-		if !strings.EqualFold(c.ID, agent) && !strings.EqualFold(c.Binding, agent) && !instanceMatch {
+		if !strings.EqualFold(c.ID, agent) && !strings.EqualFold(c.Binding, agent) && !instanceMatch && !managedReader(c, agent) {
 			continue
 		}
 		if strings.TrimSpace(c.CtlSock) == "" {

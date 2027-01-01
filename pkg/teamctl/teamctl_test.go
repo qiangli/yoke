@@ -16,6 +16,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/teamrun"
 )
@@ -311,5 +312,34 @@ func TestStewardResumeAtLaunch(t *testing.T) {
 	}
 	if how, err := bringBack(teamrun.Agent{Kind: "steward", Name: "fixture", Tool: "codex", Conversation: thread}); how != "" || !errors.Is(err, refused) {
 		t.Fatal(how, err)
+	}
+}
+
+func TestStoppedMailbox(t *testing.T) {
+	private(t)
+	store := fleet.NewInstanceStore(t.TempDir())
+	old := bus.InstanceStoreFn
+	bus.InstanceStoreFn = func() *fleet.InstanceStore { return store }
+	t.Cleanup(func() { bus.InstanceStoreFn = old })
+	inst, err := store.Open(fleet.Family{Name: "agent", Display: "Agent", Policy: "single", Bindings: []string{"codex:fixture"}}, fleet.OpenOptions{Label: "window"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	join(t, room.Card{ID: "window", Mode: "interactive", Principal: inst.URN(), SessionClaim: "fixture", CtlSock: "ctl"})
+	agents, err := sessions(bus.ProvenCaller{}, time.Now())
+	if err != nil || len(agents) != 1 || agents[0].MailInstance != inst.UUID {
+		t.Fatal(agents, err)
+	}
+	st := teamrun.State{Agents: agents}
+	st.Agents[0].State = teamrun.Killed
+	if retireStoppedMailboxes(st) == nil {
+		t.Fatal("retired a live window")
+	}
+	room.Leave("window")
+	if err := retireStoppedMailboxes(st); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Get(inst.UUID); err != nil || got.Active() {
+		t.Fatal("window not retired", err)
 	}
 }
