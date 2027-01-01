@@ -108,12 +108,14 @@ type approvalView struct {
 	Need      *Need            `json:"need,omitempty"`
 	Options   []ApprovalOption `json:"options,omitempty"`
 	NeedState string           `json:"need_state,omitempty"`
-	Prior     []Decision       `json:"prior_decisions,omitempty"`
-	Delivery  *Delivery        `json:"delivery,omitempty"`
-	Holder    string           `json:"holder,omitempty"`
-	HeldAt    string           `json:"held_at,omitempty"`
-	Wait      string           `json:"wait_command,omitempty"`
-	Continue  bool             `json:"continue_other_work,omitempty"`
+	// InPerson is PersonAnswered for the standing decision.
+	InPerson bool       `json:"answered_in_person,omitempty"`
+	Prior    []Decision `json:"prior_decisions,omitempty"`
+	Delivery *Delivery  `json:"delivery,omitempty"`
+	Holder   string     `json:"holder,omitempty"`
+	HeldAt   string     `json:"held_at,omitempty"`
+	Wait     string     `json:"wait_command,omitempty"`
+	Continue bool       `json:"continue_other_work,omitempty"`
 }
 
 func viewOf(r Request) approvalView {
@@ -143,6 +145,7 @@ func viewOf(r Request) approvalView {
 			v.Resume = ResumeFlag(v.Token, d)
 		} else {
 			v.NeedState = answeredNeedState(d)
+			v.InPerson = PersonAnswered(r, d)
 			if rec, ok := LoadDelivery(r.ID); ok {
 				v.Delivery = &rec
 			}
@@ -323,6 +326,9 @@ func newApproveShowCmd() *cobra.Command {
 				fmt.Fprintf(w, "decision:  %s by %s via %s%s%s\n", d.Verdict, d.By, d.Via, alwaysSuffix(d), needSuffix(d))
 				if d.Precedent != "" || d.Via == viaQuestionRefused {
 					fmt.Fprintf(w, "reason:    %s\n", d.Reason)
+				}
+				if v.InPerson {
+					fmt.Fprintf(w, "in person: %s answered this themselves (%s)\n", d.Person.Name, d.Person.Way)
 				}
 				if v.Resume != "" {
 					fmt.Fprintf(w, "resume:    %s\n", v.Resume)

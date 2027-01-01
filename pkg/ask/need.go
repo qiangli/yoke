@@ -536,6 +536,7 @@ type Caller struct {
 // who the agent acted for.
 func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 	n := r.Approval.Need
+	d.Person = nil
 	if d.OptionID != "" && !hasOption(r.Approval.Options, d.OptionID) {
 		return fmt.Errorf("approve: option %q is not one of this request's options", d.OptionID)
 	}
@@ -546,6 +547,7 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 		if d.By == "" { // keep a channel's own record of who answered (remote seat)
 			d.By = opt.Caller.Human
 		}
+		d.Person = personAnswer(opt.Caller.Human, opt)
 		return nil
 	}
 	agent := callerAgent()
@@ -567,6 +569,7 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 			}
 		}
 		d.By = needHuman()
+		d.Person = personAnswer(d.By, opt)
 		return nil
 	}
 	if _, ok := r.TerminalQuestion(); ok {

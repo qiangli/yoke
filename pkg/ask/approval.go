@@ -122,6 +122,68 @@ type Decision struct {
 	// ProposedBy is the short display label of the registered assistant that
 	// proposed this answer before the person confirmed it. Audit label only.
 	ProposedBy string `json:"proposed_by,omitempty"`
+	// Person is set when the person answered a needs request themselves. Only
+	// the answer path writes it, after it checked the person (checkNeedDecider);
+	// what a caller put here is dropped.
+	Person *PersonAnswer `json:"person,omitempty"`
+}
+
+// PersonAnswer says that the person a needs request is for gave the answer
+// themselves, and on which checked way. No agent's answer carries it: not a
+// delegate's, not the assistant's on the person's words, not a pass of bashy's
+// own, not a precedent.
+type PersonAnswer struct {
+	// Name is the person as the way that checked them named them.
+	Name string `json:"name"`
+	// Way is one of the PersonWay values.
+	Way string `json:"way"`
+}
+
+// The ways a person answers themselves. The set is closed: an answer that
+// arrives any other way is recorded without a PersonAnswer.
+const (
+	PersonWayTerminal = "terminal"    // proven at the command line (provePerson)
+	PersonWayPage     = "page"        // signed in on the page, or the owner's paired phone
+	PersonWayRemote   = "remote"      // an admitted person answering from another host
+	PersonWayChat     = "paired-chat" // a sender the person paired with the right to answer
+)
+
+// personAnswer names the person's own answer for the way it arrived on, or nil
+// for a way outside the closed set.
+func personAnswer(name string, opt DecideOpts) *PersonAnswer {
+	way := ""
+	switch {
+	case opt.Caller.Human != "" && opt.Via == ViaBoard:
+		way = PersonWayPage
+	case opt.Caller.Human != "" && opt.Via == ViaRemote:
+		way = PersonWayRemote
+	case opt.Caller.Human != "":
+	case opt.Caller.Channel == "dm":
+		way = PersonWayChat
+	case opt.Caller == (Caller{}):
+		way = PersonWayTerminal
+	}
+	if way == "" || strings.TrimSpace(name) == "" {
+		return nil
+	}
+	return &PersonAnswer{Name: name, Way: way}
+}
+
+// PersonAnswered reports whether d is the answer the person of needs request r
+// gave themselves, inside the time the request was open. A caller that must
+// have the person's own word checks this, never the via label or the name in
+// by: those also describe answers given for the person.
+func PersonAnswered(r Request, d Decision) bool {
+	if !r.IsNeed() || d.Person == nil || d.Verdict == "" {
+		return false
+	}
+	switch d.Person.Way {
+	case PersonWayTerminal, PersonWayPage, PersonWayRemote, PersonWayChat:
+	default:
+		return false
+	}
+	return sameHuman(d.Person.Name, r.Approval.Need.Human) && d.OnBehalfOf == "" && d.Instruction == "" &&
+		!d.At.IsZero() && !d.At.Before(r.Created) && d.At.Before(r.Expires)
 }
 
 // Allowed reports a positive decision.
@@ -379,6 +441,7 @@ type DecideOpts struct {
 // every later one gets ErrDecided. Chain decisions also use the route lock so
 // a timeout cannot move the request between authorization and the verdict.
 func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
+	d.Person = nil
 	if gatewayCommand() {
 		return Request{}, fmt.Errorf("%w — a person answers it in their own session", ErrNotYours)
 	}
