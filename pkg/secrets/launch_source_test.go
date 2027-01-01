@@ -23,8 +23,8 @@ func TestAgentStartsUseWorkerEnvironment(t *testing.T) {
 		"fix_session.go:finish:self":                           1, // invokes bashy fix
 		"cli.go:runEdit:editor":                                1,
 		"booth_sealed.go:boothSealedPodman:bin":                1,
-		"gateway_directive.go:planGatewayDirective:argv[0]":    1,
-		"gateway_directive.go:executeGatewayDirective:argv[0]": 1, // delegate branch uses DelegateWorkerEnv
+		"gateway_directive.go:planGatewayDirective:bin":        1, // the paired bashy, runs its own gate
+		"gateway_directive.go:executeGatewayDirective:bin":     1, // delegate branch uses DelegateWorkerEnv
 		"weave_agent.go:weaveRunWorkspacePreflight:argv[0]":    1,
 		"weave_heartbeat.go:runWeaveHeartbeat:self":            1,
 		"weave_heartbeat_unix.go:weaveHeartbeatDaemonize:self": 1,

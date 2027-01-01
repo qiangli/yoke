@@ -250,6 +250,7 @@ var packages = map[string]Package{
 	"team":       cmdPkg("team"),
 	"teamctl":    libPkg("team", "session commands under `bashy team` start, pause, resume and stop agents on this computer"),
 	"teamrun":    libPkg("team", "the order and saved state used by `bashy team` to stop and restart agents"),
+	"throttle":   libPkg("weave", "reset times and pauses after a vendor's rate limit or used-up quota, shared by weave and chat"),
 	"todo":       cmdPkg("todo"),
 	"treesitter": cmdPkg("ast"),
 	"who": libPkg("who", "PID-liveness for the bashy-owned login records `who` reads — a login row is only true "+
