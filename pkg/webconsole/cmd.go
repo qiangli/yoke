@@ -44,7 +44,7 @@ func NewAppsCmd() *cobra.Command {
 		// prints its own copy first and every failure is reported twice.
 		SilenceErrors: true,
 	}
-	cmd.AddCommand(newServeCmd(), newListCmd(),
+	cmd.AddCommand(newServeCmd(), newRunCmd(), newListCmd(),
 		newPairCmd(), newDevicesCmd(), newRevokeCmd(), newTidyCmd())
 	// Registered apps: the operator's own tiles (add · show · set · rm · edit
 	// · schema), persisted in the fleet ring beside the stock panels.
@@ -170,6 +170,40 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&pair, "pair", false,
 		"accept QR device pairings (`bashy app pair`), and keep the LAN listener open "+
 			"only while a paired device exists")
+	return cmd
+}
+
+func newRunCmd() *cobra.Command {
+	var (
+		port int
+		yes  bool
+	)
+	cmd := &cobra.Command{
+		Use:   "run APP",
+		Short: "build and serve the active version of a shaped app on this computer",
+		Long: "run builds the active revision of a registered shaped app (including\n" +
+			"brought-in Vite apps, inside a contained bashy oci container) and serves\n" +
+			"it on 127.0.0.1 only with the console's auth gate.\n\n" +
+			"Before any first-time container engine or build image download, run prints\n" +
+			"the estimated size and asks once (pass --yes to approve non-interactively).",
+		Args:          cobra.ExactArgs(1),
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(c *cobra.Command, args []string) error {
+			return runApp(c.Context(), args[0], appRunOptions{
+				Options: Options{
+					Shape:     productionShapeOptions(),
+					Operators: []string{os.Getenv("BASHY_APP_OPERATOR")},
+				},
+				Port: port,
+				Yes:  yes,
+				In:   c.InOrStdin(),
+				Out:  c.OutOrStdout(),
+			})
+		},
+	}
+	cmd.Flags().IntVar(&port, "port", 0, "loopback port to listen on (0 picks an available port on 127.0.0.1)")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "approve a first-time container/image download without prompting")
 	return cmd
 }
 

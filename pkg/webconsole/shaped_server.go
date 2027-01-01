@@ -69,6 +69,7 @@ const (
 type shapedServers struct {
 	mu             sync.Mutex
 	builds         map[string]*serverBuild
+	viteBuilds     map[string]*viteBuild
 	procs          map[string]*serverProc
 	reaper         bool
 	closed         bool

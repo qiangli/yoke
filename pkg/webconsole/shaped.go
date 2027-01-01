@@ -32,6 +32,7 @@ import (
 	"github.com/qiangli/yoke/pkg/shape/appserver"
 	"github.com/qiangli/yoke/pkg/shape/boundary"
 	"github.com/qiangli/yoke/pkg/shape/contain"
+	"github.com/qiangli/yoke/pkg/shape/nodebuild"
 	shape "github.com/qiangli/yoke/pkg/shape/state"
 	shapeverify "github.com/qiangli/yoke/pkg/shape/verify"
 	"github.com/qiangli/yoke/pkg/src"
@@ -94,6 +95,11 @@ type ShapeOptions struct {
 	// GoTool builds the server a shaped app declares in shaped.json
 	// (shaped_server.go). Empty = "go" on PATH.
 	GoTool string
+	// NodeBuildRunner overrides the contained Node/Vite builder runner seam
+	// (shaped_vite.go). Nil = nodebuild.DefaultRunner() (bashy oci).
+	NodeBuildRunner nodebuild.Runner
+	// NodeBuildImage overrides the digest-pinned Node build image.
+	NodeBuildImage string
 	// ServerIdle stops a shaped app server no request has used for this
 	// long. Zero = 10m.
 	ServerIdle time.Duration
@@ -398,6 +404,10 @@ func (a *shapedApp) serveTree(w http.ResponseWriter, r *http.Request, c *object.
 	}
 	if name, ok := strings.CutPrefix(rel, "api/"); ok {
 		a.serveAPI(w, r, tree, name, principal, dataDir, c.Hash.String())
+		return
+	}
+	if isViteTree(tree) {
+		a.serveVite(w, r, c, tree, rel)
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
