@@ -35,6 +35,11 @@ func bringBack(a teamrun.Agent) (string, error) {
 		}
 		return "", leftToOwner(fmt.Sprintf("left to the owner: it had limits that need a person at the terminal; open it with: bashy chat -i --agent %s (folder %s%s)", a.Name, a.Cwd, where))
 	}
+	var fallback string
+	if a.Kind == "steward" && a.Conversation != "" && !chat.StewardResumeSupported(a.Name, a.Tool) {
+		fallback = ": " + cmp.Or(a.Tool, "the current tool") + " cannot load a conversation at launch"
+		a.Conversation = ""
+	}
 	first := waitGoal
 	if a.Conversation == "" {
 		first = welcome(a)
@@ -69,6 +74,9 @@ func bringBack(a teamrun.Agent) (string, error) {
 		out, err = self(a.Cwd, args...)
 	}
 	if err != nil {
+		if a.Kind == "steward" && a.Conversation != "" {
+			return "", fmt.Errorf("steward conversation was not restored: %w: %s. If it is gone, run bashy team start --steward-from-note to start the team with a new steward conversation", err, strings.TrimSpace(out))
+		}
 		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(out))
 	}
 	if a.Kind != "steward" {
@@ -91,7 +99,12 @@ func bringBack(a teamrun.Agent) (string, error) {
 		return "", err
 	}
 	if a.Conversation == "" {
-		return "started new, from its note", nil
+		if a.Kind == "steward" && a.Note != "" {
+			if _, err := chat.SteerSystem(c.ID, "bashy", welcome(a)); err != nil {
+				return "", fmt.Errorf("steward started new but could not receive its note: %w", err)
+			}
+		}
+		return "started new, from its note" + fallback, nil
 	}
 	if a.Kind == "steward" {
 		// Only the restarted program can identify the active conversation.

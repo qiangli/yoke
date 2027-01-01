@@ -566,7 +566,7 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 			},
 		})
 		reportStarted(err)
-		if exit == 0 || cmd.Process == nil || s.closing.Load() {
+		if exit == 0 || cmd.Process == nil || s.closing.Load() || opt.ResumeConversation != "" && !openingDelivered.Load() {
 			teamrun.Untrack(tracked) // left in order; anything else can be brought back
 		}
 		s.mu.Lock()
@@ -602,6 +602,7 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 			err = s.Say(brief)
 		}
 		if err != nil {
+			s.closing.Store(true)
 			s.abortStart()
 			return s, fmt.Errorf("chat: could not restore steward conversation: %w", err)
 		}
