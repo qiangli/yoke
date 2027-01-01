@@ -26,6 +26,12 @@ type recordedInvoke struct {
 	Agent       string
 	ReadOnly    bool
 	AllowUnsafe bool
+	NoTrust     bool
+	PTY         bool
+	CtlSock     string
+	Cwd         string
+	Files       []string
+	Context     []string
 }
 
 type recordedSession struct {
@@ -54,6 +60,12 @@ func captureTurnAuthority(t *testing.T, failOnce map[string]bool) (*[]recordedIn
 			Agent:       opt.Agent,
 			ReadOnly:    opt.ReadOnly,
 			AllowUnsafe: opt.AllowUnsafe,
+			NoTrust:     opt.NoTrust,
+			PTY:         opt.PTY,
+			CtlSock:     opt.CtlSock,
+			Cwd:         opt.Cwd,
+			Files:       append([]string(nil), opt.Files...),
+			Context:     append([]string(nil), opt.Context...),
 		})
 		shouldFail := failOnce[opt.Agent]
 		if shouldFail {
@@ -110,6 +122,46 @@ func assertAllInvokesAuthority(t *testing.T, label string, mu *sync.Mutex, invok
 	return len(*invokes)
 }
 
+func assertAllInvokesGroupOneShot(t *testing.T, label string, mu *sync.Mutex, invokes *[]recordedInvoke, startIdx int, roomID string) int {
+	t.Helper()
+	wantDir, err := groupWorkDir(roomID)
+	if err != nil {
+		t.Fatalf("%s: groupWorkDir(%q): %v", label, roomID, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	slice := (*invokes)[startIdx:]
+	if len(slice) == 0 {
+		t.Fatalf("%s: expected at least one invokeTurnChat call, got 0", label)
+	}
+	for i, rec := range slice {
+		if !rec.ReadOnly || rec.AllowUnsafe {
+			t.Errorf("%s[%d] (%s): ReadOnly=%v AllowUnsafe=%v, want ReadOnly=true AllowUnsafe=false",
+				label, i, rec.Agent, rec.ReadOnly, rec.AllowUnsafe)
+		}
+		if !rec.NoTrust || rec.PTY || rec.CtlSock != "" {
+			t.Errorf("%s[%d] (%s): NoTrust=%v PTY=%v CtlSock=%q, want NoTrust=true PTY=false CtlSock=\"\"",
+				label, i, rec.Agent, rec.NoTrust, rec.PTY, rec.CtlSock)
+		}
+		if !sameRepoDir(rec.Cwd, wantDir) {
+			t.Errorf("%s[%d] (%s): Cwd=%q, want private work dir %q", label, i, rec.Agent, rec.Cwd, wantDir)
+		}
+		if len(rec.Files) != 0 {
+			t.Errorf("%s[%d] (%s): Files=%q, want empty (conversation context only)", label, i, rec.Agent, rec.Files)
+		}
+	}
+	return len(*invokes)
+}
+
+func assertZeroSessions(t *testing.T, label string, mu *sync.Mutex, sessions *[]recordedSession) {
+	t.Helper()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*sessions) != 0 {
+		t.Fatalf("%s: expected 0 startTurnSession calls (one-shot only), got %d: %+v", label, len(*sessions), *sessions)
+	}
+}
+
 func assertAllSessionsAuthority(t *testing.T, label string, mu *sync.Mutex, sessions *[]recordedSession, startIdx int, wantRO, wantUnsafe bool) int {
 	t.Helper()
 	mu.Lock()
@@ -128,9 +180,10 @@ func assertAllSessionsAuthority(t *testing.T, label string, mu *sync.Mutex, sess
 }
 
 // A-244: Each turn in a group created by New message is read-only
-// (ReadOnly=true, AllowUnsafe=false), including retries, follow-ups and warm
-// or steered turns. The stored kind decides. An unreadable record or unknown
-// kind value gives read-only authority. No request or page control can widen it.
+// (ReadOnly=true, AllowUnsafe=false), including retries and follow-ups. No
+// group turn is warm or steered. The stored kind decides. An unreadable record
+// or unknown kind value gives read-only authority. No request or page control
+// can widen it.
 func TestGroupTurnReadOnly(t *testing.T) {
 	chatRoomEnv(t)
 	seatEverything(t)
@@ -154,15 +207,17 @@ func TestGroupTurnReadOnly(t *testing.T) {
 		t.Fatalf("first post: %d (%s)", resp.StatusCode, raw)
 	}
 	awaitAnswers(t, &st)
-	invIdx := assertAllInvokesAuthority(t, "initial group post", mu, invokes, 0, true, false)
+	invIdx := assertAllInvokesGroupOneShot(t, "initial group post", mu, invokes, 0, st.ID)
+	assertZeroSessions(t, "initial group post", mu, sessions)
 
-	// 2. Retry via Dispatch for the failed To addressee keeps read-only.
+	// 2. Retry via Dispatch for the failed To addressee keeps read-only one-shot.
 	if _, err := Dispatch(context.Background(), st.ID); err != nil {
 		t.Fatalf("Dispatch retry: %v", err)
 	}
-	invIdx = assertAllInvokesAuthority(t, "retry via Dispatch", mu, invokes, invIdx, true, false)
+	invIdx = assertAllInvokesGroupOneShot(t, "retry via Dispatch", mu, invokes, invIdx, st.ID)
+	assertZeroSessions(t, "retry via Dispatch", mu, sessions)
 
-	// 3. Follow-up post with widening fields in request body still runs read-only.
+	// 3. Follow-up post with widening fields in request body still runs read-only one-shot.
 	resp, raw = doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]any{
 		"text":         "Follow-up message",
 		"read_only":    false,
@@ -173,28 +228,42 @@ func TestGroupTurnReadOnly(t *testing.T) {
 		t.Fatalf("follow-up post: %d (%s)", resp.StatusCode, raw)
 	}
 	awaitAnswers(t, &st)
-	invIdx = assertAllInvokesAuthority(t, "follow-up group post", mu, invokes, invIdx, true, false)
+	invIdx = assertAllInvokesGroupOneShot(t, "follow-up group post", mu, invokes, invIdx, st.ID)
+	assertZeroSessions(t, "follow-up group post", mu, sessions)
 
 	// 4. Stored state.json decides even if an in-memory State copy strips ChatTo/ChatCc.
 	mutated := st
 	mutated.ChatTo = nil
 	mutated.ChatCc = nil
 	mutated.Kind = roomKindMeeting
+	mutated.Steerable = true
 	if _, err := runTurn(context.Background(), &mutated, fixtureToA, "stored kind check", fakeRunner{reply: "x"}); err != nil {
 		t.Fatalf("runTurn with mutated copy: %v", err)
 	}
-	invIdx = assertAllInvokesAuthority(t, "stored kind overrides in-memory state", mu, invokes, invIdx, true, false)
+	invIdx = assertAllInvokesGroupOneShot(t, "stored kind overrides in-memory state", mu, invokes, invIdx, st.ID)
+	assertZeroSessions(t, "mutated copy", mu, sessions)
 
-	// 5. Steered and warm turns for the group both run with ReadOnly=true, AllowUnsafe=false.
-	// codex-gpt5.4-mini has a steerable launch and native --sandbox read-only protection.
-	_, _ = sessionTurn(context.Background(), &st, fixtureToA, "", "steered instr", "q", 5*time.Second, time.Now(), nil)
-	sessIdx := assertAllSessionsAuthority(t, "steered group turn", mu, sessions, 0, true, false)
-
+	// 5. Even with roomQuestion{} and Steerable=true and runner==nil, invokeAgent
+	// takes the one-shot path (never warm/steered), and direct sessionTurn / warmTurn
+	// calls refuse group rooms without calling startTurnSession.
 	warmCtx := context.WithValue(context.Background(), roomQuestion{}, true)
-	_, _ = sessionTurn(warmCtx, &st, fixtureToA, "", "warm instr", "q", 5*time.Second, time.Now(), nil)
-	sessIdx = assertAllSessionsAuthority(t, "warm group turn", mu, sessions, sessIdx, true, false)
+	steerableGroup := st
+	steerableGroup.Steerable = true
+	if _, err := runTurn(warmCtx, &steerableGroup, fixtureToA, "forced one-shot check", nil); err != nil {
+		t.Fatalf("runTurn with roomQuestion+Steerable: %v", err)
+	}
+	invIdx = assertAllInvokesGroupOneShot(t, "group roomQuestion+Steerable takes one-shot", mu, invokes, invIdx, st.ID)
+	assertZeroSessions(t, "group roomQuestion+Steerable", mu, sessions)
 
-	// 6. Unreadable state.json (corrupt JSON) fails closed to read-only.
+	if _, err := sessionTurn(context.Background(), &st, fixtureToA, "", "steered instr", "q", 5*time.Second, time.Now(), nil); !errors.Is(err, errGroupRequiresOneShot) {
+		t.Fatalf("direct sessionTurn on group: err=%v, want errGroupRequiresOneShot", err)
+	}
+	if _, err := sessionTurn(warmCtx, &st, fixtureToA, "", "warm instr", "q", 5*time.Second, time.Now(), nil); !errors.Is(err, errGroupRequiresOneShot) {
+		t.Fatalf("direct warm sessionTurn on group: err=%v, want errGroupRequiresOneShot", err)
+	}
+	assertZeroSessions(t, "refused direct sessionTurn/warmTurn", mu, sessions)
+
+	// 6. Unreadable state.json (corrupt JSON) fails closed to read-only one-shot.
 	corrupt := newTestSession(t)
 	dir, err := storeDir(corrupt.ID)
 	if err != nil {
@@ -209,9 +278,9 @@ func TestGroupTurnReadOnly(t *testing.T) {
 	if _, err := runTurn(context.Background(), corrupt, "codex", "corrupt check", fakeRunner{reply: "x"}); err != nil {
 		t.Fatalf("runTurn corrupt: %v", err)
 	}
-	invIdx = assertAllInvokesAuthority(t, "corrupt state.json turn", mu, invokes, invIdx, true, false)
+	invIdx = assertAllInvokesGroupOneShot(t, "corrupt state.json turn", mu, invokes, invIdx, corrupt.ID)
 
-	// 7. Unknown explicit kind in state.json fails closed to read-only.
+	// 7. Unknown explicit kind in state.json fails closed to read-only one-shot.
 	unknown := newTestSession(t)
 	unknown.Kind = "mystery-room-kind"
 	if err := unknown.save(); err != nil {
@@ -223,17 +292,17 @@ func TestGroupTurnReadOnly(t *testing.T) {
 	if _, err := runTurn(context.Background(), unknown, "codex", "unknown kind check", fakeRunner{reply: "x"}); err != nil {
 		t.Fatalf("runTurn unknown kind: %v", err)
 	}
-	_ = assertAllInvokesAuthority(t, "unknown kind turn", mu, invokes, invIdx, true, false)
-	_ = sessIdx
+	_ = assertAllInvokesGroupOneShot(t, "unknown kind turn", mu, invokes, invIdx, unknown.ID)
+	assertZeroSessions(t, "all group turns one-shot", mu, sessions)
 }
 
-// A-245: Reloading a group preserves its read-only turns.
+// A-245: Reloading a group preserves its read-only one-shot turns.
 func TestGroupReloadReadOnly(t *testing.T) {
 	chatRoomEnv(t)
 	seatEverything(t)
 	t.Setenv(ReadOnlyTurnsEnv, "")
 
-	invokes, _, mu := captureTurnAuthority(t, nil)
+	invokes, sessions, mu := captureTurnAuthority(t, nil)
 
 	srv1 := serveTest(t)
 	st := createChatRoomForTest(t, srv1, "Reload group", []string{fixtureToA, fixtureToB}, []string{fixtureCc})
@@ -242,7 +311,8 @@ func TestGroupReloadReadOnly(t *testing.T) {
 		t.Fatalf("before reload post: %d (%s)", resp.StatusCode, raw)
 	}
 	awaitAnswers(t, &st)
-	invIdx := assertAllInvokesAuthority(t, "before reload", mu, invokes, 0, true, false)
+	invIdx := assertAllInvokesGroupOneShot(t, "before reload", mu, invokes, 0, st.ID)
+	assertZeroSessions(t, "before reload", mu, sessions)
 
 	// Simulate full reload: drop any warm seats, close server, start a fresh
 	// server against the same durable store, reload room state via GET and WS.
@@ -273,17 +343,18 @@ func TestGroupReloadReadOnly(t *testing.T) {
 		t.Fatalf("after reload post: %d (%s)", resp.StatusCode, raw)
 	}
 	awaitAnswers(t, &reloaded.State)
-	_ = assertAllInvokesAuthority(t, "after reload", mu, invokes, invIdx, true, false)
+	_ = assertAllInvokesGroupOneShot(t, "after reload", mu, invokes, invIdx, st.ID)
+	assertZeroSessions(t, "after reload", mu, sessions)
 }
 
-// A-246: Command-line posts to a group keep the same read-only authority.
+// A-246: Command-line posts to a group keep the same read-only one-shot authority.
 func TestGroupCommandReadOnly(t *testing.T) {
 	chatRoomEnv(t)
 	seatEverything(t)
 	t.Setenv(ReadOnlyTurnsEnv, "")
 	t.Setenv(meetDepthEnv, "")
 
-	invokes, _, mu := captureTurnAuthority(t, nil)
+	invokes, sessions, mu := captureTurnAuthority(t, nil)
 
 	runCmd := func(cmd *cobra.Command, args ...string) string {
 		t.Helper()
@@ -304,10 +375,11 @@ func TestGroupCommandReadOnly(t *testing.T) {
 	}
 
 	_ = runCmd(newTellCmd(), st.ID, "--json", "--", "First CLI post")
-	invIdx := assertAllInvokesAuthority(t, "first CLI tell", mu, invokes, 0, true, false)
+	invIdx := assertAllInvokesGroupOneShot(t, "first CLI tell", mu, invokes, 0, st.ID)
 
 	_ = runCmd(newTellCmd(), st.ID, "--json", "--", "Second CLI post")
-	_ = assertAllInvokesAuthority(t, "second CLI tell", mu, invokes, invIdx, true, false)
+	_ = assertAllInvokesGroupOneShot(t, "second CLI tell", mu, invokes, invIdx, st.ID)
+	assertZeroSessions(t, "CLI group tells", mu, sessions)
 }
 
 // A-248: Explicit meetings and sprint rooms retain their existing authority and
@@ -427,7 +499,7 @@ func TestExplicitRoomAuthorityUnchanged(t *testing.T) {
 	}
 	invIdx = assertAllInvokesAuthority(t, "legacy readable record BASHY_MEET_READONLY=1", mu, invokes, invIdx, true, false)
 
-	// 4. Unreadable record (both corrupt JSON and missing state.json) is read-only even with BASHY_MEET_READONLY unset.
+	// 4. Unreadable record (both corrupt JSON and missing state.json) is read-only one-shot even with BASHY_MEET_READONLY unset.
 	t.Setenv(ReadOnlyTurnsEnv, "")
 	if err := os.WriteFile(filepath.Join(legacyDir, "state.json"), []byte("{corrupt"), 0o644); err != nil {
 		t.Fatal(err)
@@ -435,7 +507,7 @@ func TestExplicitRoomAuthorityUnchanged(t *testing.T) {
 	if _, err := runTurn(context.Background(), legacy, fixtureToA, "corrupt state", fakeRunner{reply: "ok"}); err != nil {
 		t.Fatalf("corrupt state turn: %v", err)
 	}
-	invIdx = assertAllInvokesAuthority(t, "unreadable corrupt record", mu, invokes, invIdx, true, false)
+	invIdx = assertAllInvokesGroupOneShot(t, "unreadable corrupt record", mu, invokes, invIdx, legacy.ID)
 
 	if err := os.Remove(filepath.Join(legacyDir, "state.json")); err != nil {
 		t.Fatal(err)
@@ -443,9 +515,9 @@ func TestExplicitRoomAuthorityUnchanged(t *testing.T) {
 	if _, err := runTurn(context.Background(), legacy, fixtureToA, "missing state", fakeRunner{reply: "ok"}); err != nil {
 		t.Fatalf("missing state turn: %v", err)
 	}
-	invIdx = assertAllInvokesAuthority(t, "unreadable missing record", mu, invokes, invIdx, true, false)
+	invIdx = assertAllInvokesGroupOneShot(t, "unreadable missing record", mu, invokes, invIdx, legacy.ID)
 
-	// 5. Unknown explicit kind value in state.json is read-only even with BASHY_MEET_READONLY unset.
+	// 5. Unknown explicit kind value in state.json is read-only one-shot even with BASHY_MEET_READONLY unset.
 	unknownJSON := `{
   "schema": "bashy-meet-v1",
   "id": "` + legacyID + `",
@@ -469,13 +541,13 @@ func TestExplicitRoomAuthorityUnchanged(t *testing.T) {
 	if _, err := runTurn(context.Background(), unknownState, fixtureToA, "unknown kind", fakeRunner{reply: "ok"}); err != nil {
 		t.Fatalf("unknown kind turn: %v", err)
 	}
-	_ = assertAllInvokesAuthority(t, "unknown explicit kind", mu, invokes, invIdx, true, false)
+	_ = assertAllInvokesGroupOneShot(t, "unknown explicit kind", mu, invokes, invIdx, unknownState.ID)
 	_ = sessIdx
 }
 
 // writeStandIn creates a small POSIX shell stand-in executable that records
-// its argv (one argument per line) and OPENCODE_PERMISSION env var to outDir,
-// prints a short reply, and exits 0. Never invokes any real vendor program.
+// its argv (one argument per line), pwd, and OPENCODE_PERMISSION env var to
+// outDir, prints a short reply, and exits 0. Never invokes any real vendor program.
 func writeStandIn(t *testing.T, dir, name, outDir string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -485,6 +557,7 @@ mkdir -p "$out"
 n=$(ls -1 "$out"/argv.* 2>/dev/null | wc -l | tr -d ' ')
 argvf="$out/argv.$n"
 envf="$out/env.$n"
+cwdf="$out/cwd.$n"
 : > "$argvf"
 headless=0
 for a in "$@"; do
@@ -493,6 +566,7 @@ for a in "$@"; do
     headless=1
   fi
 done
+pwd > "$cwdf"
 printf 'OPENCODE_PERMISSION=%s\n' "${OPENCODE_PERMISSION:-}" > "$envf"
 if [ "$headless" -eq 0 ]; then
   stty -echo -icanon 2>/dev/null || true
@@ -507,7 +581,7 @@ printf 'stand-in reply from %s\n' "` + name + `"
 	return path
 }
 
-func readCapturedStandIn(t *testing.T, outDir string) (argv []string, opencodePerm string, count int) {
+func readCapturedStandIn(t *testing.T, outDir string) (argv []string, opencodePerm, cwd string, count int) {
 	t.Helper()
 	matches, err := filepath.Glob(filepath.Join(outDir, "argv.*"))
 	if err != nil {
@@ -516,7 +590,7 @@ func readCapturedStandIn(t *testing.T, outDir string) (argv []string, opencodePe
 	slices.Sort(matches)
 	count = len(matches)
 	if count == 0 {
-		return nil, "", 0
+		return nil, "", "", 0
 	}
 	rawArgs, err := os.ReadFile(matches[count-1])
 	if err != nil {
@@ -536,7 +610,11 @@ func readCapturedStandIn(t *testing.T, outDir string) (argv []string, opencodePe
 			opencodePerm = v
 		}
 	}
-	return argv, opencodePerm, count
+	cwdPath := strings.Replace(matches[count-1], "argv.", "cwd.", 1)
+	if rawCwd, err := os.ReadFile(cwdPath); err == nil {
+		cwd = strings.TrimSpace(string(rawCwd))
+	}
+	return argv, opencodePerm, cwd, count
 }
 
 func assertNoUnattendedFlags(t *testing.T, label string, spec fleet.ToolUnsafe, argv []string) {
@@ -665,7 +743,11 @@ func TestGroupVendorArguments(t *testing.T) {
 	}
 
 	// Build a saved local group chat room directly for real stand-in execution
-	// (runner == nil, exercising the full launch pipeline).
+	// (runner == nil, exercising the full launch pipeline). Even with BASHY_ACP=1
+	// and Steerable=true, every group turn must take the one-shot path in its
+	// private mode-0700 empty workdir under BASHY_HOME (never group.Cwd).
+	t.Setenv("BASHY_ACP", "1")
+	callerProject := t.TempDir()
 	group := &State{
 		ID:           "2026-07-08-vendor-args-check-1234",
 		Topic:        "Vendor read-only args check",
@@ -674,7 +756,8 @@ func TestGroupVendorArguments(t *testing.T) {
 		Human:        fixtureHuman,
 		Initiator:    fixtureHuman,
 		Status:       "open",
-		Cwd:          t.TempDir(),
+		Cwd:          callerProject,
+		Steerable:    true,
 		TurnTimeout:  "15s",
 		Created:      fixedNow(),
 	}
@@ -682,6 +765,10 @@ func TestGroupVendorArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { dropWarm(group.ID, "") })
+	wantWorkDir, err := groupWorkDir(group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// 1. Before Claude's tool record declares read_only_args (if absent in the
 	// embedded fleet snapshot), a group turn MUST refuse Claude rather than run
@@ -690,7 +777,7 @@ func TestGroupVendorArguments(t *testing.T) {
 		if _, err := runTurn(context.Background(), group, "claude", "check without read_only_args", nil); err == nil {
 			t.Fatal("claude without read_only_args must be refused on a group turn")
 		}
-		if _, _, n := readCapturedStandIn(t, claudeCap); n != 0 {
+		if _, _, _, n := readCapturedStandIn(t, claudeCap); n != 0 {
 			t.Fatalf("claude stand-in ran %d times without read_only_args, want 0", n)
 		}
 	}
@@ -707,14 +794,22 @@ func TestGroupVendorArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Exercise Claude headless group turn (runner == nil).
-	ev, err := runTurn(context.Background(), group, "claude", "check claude args", nil)
+	// Exercise Claude group turn with roomQuestion{}=true and Steerable=true (runner==nil):
+	// must take one-shot (-p) in private dir, never warm/steered/ACP.
+	warmCtx := context.WithValue(context.Background(), roomQuestion{}, true)
+	ev, err := runTurn(warmCtx, group, "claude", "check claude oneshot args", nil)
 	if err != nil || ev.Status != statusOK {
 		t.Fatalf("claude group turn: status=%s err=%v ev=%+v", ev.Status, err, ev)
 	}
-	argv, _, n := readCapturedStandIn(t, claudeCap)
+	argv, _, gotCwd, n := readCapturedStandIn(t, claudeCap)
 	if n != 1 {
 		t.Fatalf("claude stand-in invocations = %d, want 1", n)
+	}
+	if !slices.Contains(argv, "-p") {
+		t.Errorf("claude group turn argv missing -p (must be one-shot, not steered): %q", argv)
+	}
+	if slices.Contains(argv, "acp") {
+		t.Errorf("claude group turn argv unexpectedly used ACP: %q", argv)
 	}
 	if !hasArgPair(argv, "--permission-mode", "plan") {
 		t.Errorf("claude argv missing --permission-mode plan: %q", argv)
@@ -722,34 +817,29 @@ func TestGroupVendorArguments(t *testing.T) {
 	if !slices.Contains(argv, "--disallowedTools=Bash,Edit,Write,NotebookEdit") {
 		t.Errorf("claude argv missing --disallowedTools=Bash,Edit,Write,NotebookEdit: %q", argv)
 	}
-	assertNoUnattendedFlags(t, "claude headless", claudeWithRO.CLI.Launch.Unsafe, argv)
+	if !sameRepoDir(gotCwd, wantWorkDir) || sameRepoDir(gotCwd, callerProject) {
+		t.Errorf("claude group turn cwd = %q, want private dir %q (not %q)", gotCwd, wantWorkDir, callerProject)
+	}
+	assertNoUnattendedFlags(t, "claude oneshot", claudeWithRO.CLI.Launch.Unsafe, argv)
 
-	// Also verify Claude warm/steered group turn (roomQuestion{}=true, runner==nil).
-	warmCtx := context.WithValue(context.Background(), roomQuestion{}, true)
-	ev, err = runTurn(warmCtx, group, "claude", "check claude warm args", nil)
-	if err != nil || ev.Status != statusOK {
-		t.Fatalf("claude warm group turn: status=%s err=%v ev=%+v", ev.Status, err, ev)
-	}
-	argv, _, n = readCapturedStandIn(t, claudeCap)
-	if n < 2 {
-		t.Fatalf("claude warm stand-in invocations = %d, want >= 2", n)
-	}
-	if !hasArgPair(argv, "--permission-mode", "plan") {
-		t.Errorf("claude warm argv missing --permission-mode plan: %q", argv)
-	}
-	if !slices.Contains(argv, "--disallowedTools=Bash,Edit,Write,NotebookEdit") {
-		t.Errorf("claude warm argv missing --disallowedTools=Bash,Edit,Write,NotebookEdit: %q", argv)
-	}
-	assertNoUnattendedFlags(t, "claude warm", claudeWithRO.CLI.Launch.Unsafe, argv)
-
-	// 3. Exercise agy group turn using the embedded agy tool's real read_only_args.
-	ev, err = runTurn(context.Background(), group, "agy", "check agy args", nil)
+	// 3. Exercise agy group turn using the embedded agy tool's real read_only_args
+	// under roomQuestion{} + Steerable=true + BASHY_ACP=1: must take one-shot -p (--print).
+	ev, err = runTurn(warmCtx, group, "agy", "check agy args", nil)
 	if err != nil || ev.Status != statusOK {
 		t.Fatalf("agy group turn: status=%s err=%v ev=%+v", ev.Status, err, ev)
 	}
-	argv, _, n = readCapturedStandIn(t, agyCap)
+	argv, _, gotCwd, n = readCapturedStandIn(t, agyCap)
 	if n != 1 {
 		t.Fatalf("agy stand-in invocations = %d, want 1", n)
+	}
+	if !slices.Contains(argv, "-p") {
+		t.Errorf("agy group turn argv missing -p (--print one-shot): %q", argv)
+	}
+	if slices.Contains(argv, "-i") || slices.Contains(argv, "acp") {
+		t.Errorf("agy group turn argv used interactive/ACP flags: %q", argv)
+	}
+	if !sameRepoDir(gotCwd, wantWorkDir) || sameRepoDir(gotCwd, callerProject) {
+		t.Errorf("agy group turn cwd = %q, want private dir %q (not %q)", gotCwd, wantWorkDir, callerProject)
 	}
 	settingsJSON := readSettingsArgJSON(t, argv)
 	if settingsJSON == "" {
@@ -769,19 +859,33 @@ func TestGroupVendorArguments(t *testing.T) {
 	assertNoUnattendedFlags(t, "agy", agyTool.CLI.Launch.Unsafe, argv)
 
 	// 4. Exercise opencode group turn using the embedded opencode tool's real unsafe.env.
-	ev, err = runTurn(context.Background(), group, "opencode", "check opencode env", nil)
+	ev, err = runTurn(warmCtx, group, "opencode", "check opencode env", nil)
 	if err != nil || ev.Status != statusOK {
 		t.Fatalf("opencode group turn: status=%s err=%v ev=%+v", ev.Status, err, ev)
 	}
-	argv, perm, n := readCapturedStandIn(t, opencodeCap)
+	argv, perm, gotCwd, n := readCapturedStandIn(t, opencodeCap)
 	if n != 1 {
 		t.Fatalf("opencode stand-in invocations = %d, want 1", n)
+	}
+	if !slices.Contains(argv, "run") || slices.Contains(argv, "acp") {
+		t.Errorf("opencode group turn argv must be one-shot run, got %q", argv)
+	}
+	if !sameRepoDir(gotCwd, wantWorkDir) {
+		t.Errorf("opencode group turn cwd = %q, want private dir %q", gotCwd, wantWorkDir)
 	}
 	const wantPerm = `{"edit":"deny","bash":"deny"}`
 	if perm != wantPerm {
 		t.Errorf("opencode OPENCODE_PERMISSION = %q, want %q", perm, wantPerm)
 	}
 	assertNoUnattendedFlags(t, "opencode", opencodeTool.CLI.Launch.Unsafe, argv)
+
+	// Confirm zero warm seats were created for this group room.
+	warmSeats.Range(func(k, _ any) bool {
+		if key := k.(seatKey); key.room == group.ID {
+			t.Errorf("unexpected warm seat registered for group room: %+v", key)
+		}
+		return true
+	})
 
 	// 5. Even with BASHY_ALLOW_UNSAFE_AGENT_LAUNCH=1 set on the host, a group
 	// turn still enforces read-only flags and strips unattended flags.
@@ -790,9 +894,9 @@ func TestGroupVendorArguments(t *testing.T) {
 	if err != nil || ev.Status != statusOK {
 		t.Fatalf("claude group turn under unsafe env: status=%s err=%v ev=%+v", ev.Status, err, ev)
 	}
-	argv, _, _ = readCapturedStandIn(t, claudeCap)
-	if !hasArgPair(argv, "--permission-mode", "plan") || !slices.Contains(argv, "--disallowedTools=Bash,Edit,Write,NotebookEdit") {
-		t.Errorf("claude argv under unsafe env missing read-only args: %q", argv)
+	argv, _, _, _ = readCapturedStandIn(t, claudeCap)
+	if !slices.Contains(argv, "-p") || !hasArgPair(argv, "--permission-mode", "plan") || !slices.Contains(argv, "--disallowedTools=Bash,Edit,Write,NotebookEdit") {
+		t.Errorf("claude argv under unsafe env missing one-shot read-only args: %q", argv)
 	}
 	assertNoUnattendedFlags(t, "claude under unsafe env", claudeWithRO.CLI.Launch.Unsafe, argv)
 	t.Setenv(chat.UnsafeLaunchEnv, "")
@@ -801,7 +905,7 @@ func TestGroupVendorArguments(t *testing.T) {
 	if _, err := runTurn(context.Background(), group, "unprotected", "must refuse", nil); err == nil {
 		t.Fatal("unprotected tool must be refused on a group turn")
 	}
-	if _, _, n := readCapturedStandIn(t, unprotectedCap); n != 0 {
+	if _, _, _, n := readCapturedStandIn(t, unprotectedCap); n != 0 {
 		t.Fatalf("unprotected stand-in ran %d times, want 0", n)
 	}
 
@@ -809,7 +913,7 @@ func TestGroupVendorArguments(t *testing.T) {
 	if _, err := runTurn(context.Background(), group, "oneshot", "must refuse oneshot", nil); err == nil {
 		t.Fatal("one_shot tool must be refused on a group turn")
 	}
-	if _, _, n := readCapturedStandIn(t, oneshotCap); n != 0 {
+	if _, _, _, n := readCapturedStandIn(t, oneshotCap); n != 0 {
 		t.Fatalf("oneshot stand-in ran %d times, want 0", n)
 	}
 }

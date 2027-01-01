@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -158,21 +159,26 @@ func TestGroupTrustFilesUnchanged(t *testing.T) {
 
 	runAllGroupTurns := func(t *testing.T, label string) {
 		t.Helper()
-		// 1. Headless one-shot PTY (claude) and pipe (agy, opencode, codex).
+		// 1. Standard one-shot turns for all four tools.
 		for _, agent := range []string{"claude", "agy", "opencode", "codex"} {
-			ev, err := runTurn(context.Background(), group, agent, label+" headless", nil)
+			ev, err := runTurn(context.Background(), group, agent, label+" oneshot", nil)
 			if err != nil || ev.Status != statusOK {
-				t.Fatalf("%s headless %s: status=%s err=%v ev=%+v", label, agent, ev.Status, err, ev)
+				t.Fatalf("%s oneshot %s: status=%s err=%v ev=%+v", label, agent, ev.Status, err, ev)
 			}
 		}
-		// 2. Warm/steerable PTY sessions (start, answer, stop).
+		// 2. Even with roomQuestion{}, Steerable=true, and BASHY_ACP=1, group turns
+		// take one-shot (never warm/steered/ACP) and never write trust files.
+		t.Setenv("BASHY_ACP", "1")
 		warmCtx := context.WithValue(context.Background(), roomQuestion{}, true)
+		steerableGroup := *group
+		steerableGroup.Steerable = true
 		for _, agent := range []string{"claude", "agy", "opencode", "codex"} {
-			ev, err := runTurn(warmCtx, group, agent, label+" warm", nil)
+			ev, err := runTurn(warmCtx, &steerableGroup, agent, label+" forced-oneshot", nil)
 			if err != nil || ev.Status != statusOK {
-				t.Fatalf("%s warm %s: status=%s err=%v ev=%+v", label, agent, ev.Status, err, ev)
+				t.Fatalf("%s forced-oneshot %s: status=%s err=%v ev=%+v", label, agent, ev.Status, err, ev)
 			}
 		}
+		t.Setenv("BASHY_ACP", "0")
 		// 3. Stored kind overrides an in-memory State copy that claims explicit meeting.
 		mutated := *group
 		mutated.ChatTo = nil
@@ -181,7 +187,25 @@ func TestGroupTrustFilesUnchanged(t *testing.T) {
 		if ev, err := runTurn(context.Background(), &mutated, "claude", label+" mutated", nil); err != nil || ev.Status != statusOK {
 			t.Fatalf("%s mutated state claude: status=%s err=%v", label, ev.Status, err)
 		}
-		dropWarm(group.ID, "")
+		// Confirm no warm seats were created and the private mode-0700 workdir stayed empty.
+		warmSeats.Range(func(k, _ any) bool {
+			if key := k.(seatKey); key.room == group.ID {
+				t.Errorf("%s: unexpected warm seat registered for group room: %+v", label, key)
+			}
+			return true
+		})
+		privDir, err := groupWorkDir(group.ID)
+		if err != nil {
+			t.Fatalf("%s: groupWorkDir: %v", label, err)
+		}
+		if entries, err := os.ReadDir(privDir); err != nil || len(entries) != 0 {
+			t.Errorf("%s: private group dir %s entries=%d err=%v, want empty", label, privDir, len(entries), err)
+		}
+		if info, err := os.Lstat(privDir); err != nil {
+			t.Errorf("%s: stat private group dir %s: %v", label, privDir, err)
+		} else if info.Mode().Perm() != 0o700 {
+			t.Errorf("%s: private group dir %s mode=%04o, want 0700", label, privDir, info.Mode().Perm())
+		}
 	}
 
 	// Phase 1: absent trust/permission files stay absent through start, answer, stop.
@@ -292,18 +316,29 @@ func TestGroupTrustFilesUnchanged(t *testing.T) {
 	}
 }
 
-func writePermissionStandIn(t *testing.T, dir, name, traceFile, promptBody string) string {
+func writePermissionStandIn(t *testing.T, dir, name, traceFile, promptBody string, toStderr, hangAfterPrompt bool) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
-	script := `#!/bin/sh
-stty -echo -icanon min 1 time 0 2>/dev/null || true
-echo "PROMPTED" >> ` + shellQuote(traceFile) + `
-printf '%s' ` + shellQuote(promptBody) + `
-key=$(dd bs=1 count=1 2>/dev/null || true)
+	redir := ""
+	if toStderr {
+		redir = " >&2"
+	}
+	waitCmd := `key=$(dd bs=1 count=1 2>/dev/null || true)
 if [ -n "$key" ]; then
   echo "ACCEPTED:$key" >> ` + shellQuote(traceFile) + `
   printf 'SHOULD_NOT_ACCEPT\r\n'
-fi
+fi`
+	if hangAfterPrompt {
+		waitCmd += "\nsleep 20\n"
+	}
+	script := `#!/bin/sh
+echo "PROMPTED" >> ` + shellQuote(traceFile) + `
+printf 'PWD:%s\n' "$(pwd)" >> ` + shellQuote(traceFile) + `
+for a in "$@"; do
+  printf 'ARGV:%s\n' "$a" >> ` + shellQuote(traceFile) + `
+done
+printf '%s' ` + shellQuote(promptBody) + redir + `
+` + waitCmd + `
 `
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -320,30 +355,25 @@ func shellQuote(s string) string {
 // your permission first)" and the other participants can still answer.
 func TestGroupPermissionStopsTurn(t *testing.T) {
 	cases := []struct {
-		name           string
-		disableSteer   bool
-		promptBody     string
-		sensitiveToken string
+		name            string
+		toStderr        bool
+		hangAfterPrompt bool
+		promptBody      string
+		sensitiveToken  string
 	}{
 		{
-			name:         "warm_session_trust_prompt",
-			disableSteer: false,
+			name:            "oneshot_trust_prompt_kills_promptly",
+			toStderr:        false,
+			hangAfterPrompt: true,
 			promptBody: "Quick safety check: Do you trust the files in /private/secret-trust-leak-9911/repo?\r\n" +
 				"  1. Yes, I trust this folder\r\n" +
 				"❯ 2. No, exit\r\n",
 			sensitiveToken: "secret-trust-leak-9911",
 		},
 		{
-			name:         "oneshot_pty_trust_prompt",
-			disableSteer: true,
-			promptBody: "Quick safety check: Do you trust the files in /private/secret-oneshot-leak-7733/repo?\r\n" +
-				"  1. Yes, I trust this folder\r\n" +
-				"❯ 2. No, exit\r\n",
-			sensitiveToken: "secret-oneshot-leak-7733",
-		},
-		{
-			name:         "approval_prompt_no_auto_accept",
-			disableSteer: false,
+			name:            "oneshot_approval_menu_on_stderr",
+			toStderr:        true,
+			hangAfterPrompt: true,
 			promptBody: "Do you want to allow running /private/secret-cmd-leak-4422?\r\n" +
 				"  1. Allow once\r\n" +
 				"  2. Always allow\r\n" +
@@ -354,26 +384,28 @@ func TestGroupPermissionStopsTurn(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			shortHome, binDir, claudeRO := setupGroupTrustStandIns(t)
+			shortHome, binDir, _ := setupGroupTrustStandIns(t)
 			seatEverything(t)
-
-			if tc.disableSteer {
-				claudeRO.CLI.Launch.SteerExec = ""
-				claudeRO.CLI.Launch.SupportsSay = false
-				if err := fleet.New().SaveTool(claudeRO); err != nil {
-					t.Fatal(err)
-				}
-			}
+			t.Setenv("BASHY_ACP", "1") // prove group turns stay one-shot, never ACP
 
 			traceFile := filepath.Join(t.TempDir(), "claude-perm.trace")
-			claudeBin := writePermissionStandIn(t, binDir, "claude", traceFile, tc.promptBody)
+			claudeBin := writePermissionStandIn(t, binDir, "claude", traceFile, tc.promptBody, tc.toStderr, tc.hangAfterPrompt)
 			codexBin := writeGroupTrustStandIn(t, binDir, "codex")
 
 			t.Setenv(fleet.ToolBinaryOverrideEnv("claude"), claudeBin)
 			t.Setenv(fleet.ToolBinaryOverrideEnv("codex"), codexBin)
 
+			var hookMu sync.Mutex
+			var hookedTail string
+			restoreHook := chat.SetPermissionPromptTestHook(func(_ string, tail string) {
+				hookMu.Lock()
+				hookedTail = tail
+				hookMu.Unlock()
+			})
+			defer restoreHook()
+
 			// Exercise the full real answerPost -> answerAddress -> runTurn ->
-			// invokeAgent -> chat pipeline with our synthetic stand-ins.
+			// invokeAgent -> chat.Invoke one-shot pipeline with synthetic stand-ins.
 			oldRunner := apiRunner
 			apiRunner = func() chat.Runner { return nil }
 			t.Cleanup(func() { apiRunner = oldRunner })
@@ -385,6 +417,10 @@ func TestGroupPermissionStopsTurn(t *testing.T) {
 			if err := st.save(); err != nil {
 				t.Fatal(err)
 			}
+			wantWorkDir, err := groupWorkDir(st.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
 
 			start := time.Now()
 			resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{
@@ -394,20 +430,38 @@ func TestGroupPermissionStopsTurn(t *testing.T) {
 				t.Fatalf("post: status %d (%s)", resp.StatusCode, raw)
 			}
 			awaitAnswers(t, &st)
-			if elapsed := time.Since(start); elapsed > 12*time.Second {
+			if elapsed := time.Since(start); elapsed > 10*time.Second {
 				t.Errorf("turn took %s — permission prompt should stop promptly, not wait for timeout", elapsed)
 			}
 
-			// 1. Prompt was never auto-accepted and .claude.json stayed absent.
+			// 1. One-shot (-p) ran in private dir, prompt was never auto-accepted,
+			// .claude.json stayed absent, and test hook captured synthetic prompt.
 			traceBytes, err := os.ReadFile(traceFile)
 			if err != nil {
 				t.Fatalf("stand-in did not run or write trace: %v", err)
 			}
-			if strings.Contains(string(traceBytes), "ACCEPTED") {
-				t.Fatalf("permission prompt was accepted automatically: trace=%q", string(traceBytes))
+			traceText := string(traceBytes)
+			if !strings.Contains(traceText, "ARGV:-p\n") {
+				t.Errorf("group turn did not launch one-shot (-p): trace=%q", traceText)
+			}
+			if strings.Contains(traceText, "ACCEPTED") {
+				t.Fatalf("permission prompt was accepted automatically: trace=%q", traceText)
+			}
+			for _, line := range strings.Split(traceText, "\n") {
+				if pwd, ok := strings.CutPrefix(line, "PWD:"); ok {
+					if !sameRepoDir(pwd, wantWorkDir) {
+						t.Errorf("permission stand-in cwd = %q, want private dir %q", pwd, wantWorkDir)
+					}
+				}
 			}
 			if _, statErr := os.Stat(filepath.Join(shortHome, ".claude.json")); !os.IsNotExist(statErr) {
 				t.Errorf(".claude.json was created during permission-blocked group turn: %v", statErr)
+			}
+			hookMu.Lock()
+			gotHookTail := hookedTail
+			hookMu.Unlock()
+			if !strings.Contains(gotHookTail, tc.sensitiveToken) {
+				t.Errorf("test diagnostic hook did not receive synthetic prompt tail: %q", gotHookTail)
 			}
 
 			// 2. The other participant still answered cleanly.
