@@ -2,6 +2,7 @@ package meet
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/bus"
@@ -59,6 +60,16 @@ func assistantTarget(out []TodaySeat, cards []room.Card, holder string) {
 		s.card = eligible[0]
 	} else if len(eligible) == 0 {
 		s.launchable = true
+	} else {
+		var names []string
+		for _, c := range eligible {
+			name := c.ID
+			if opaqueWindow.MatchString(name) {
+				name = windowNick(c) + " (" + windowKey(c)[:6] + ")"
+			}
+			names = append(names, name)
+		}
+		s.unavailable = fmt.Sprintf("Your assistant is open in %d windows (%s). Close the extra windows and try again.", len(names), strings.Join(names, ", "))
 	}
 	if s.card.PID <= 0 || s.card.HolderStart == "" || !chat.SteerableCard(s.card) {
 		s.card = room.Card{}
@@ -114,4 +125,25 @@ func StopAssistantAnswer(human, id, window string) error {
 		return AppendEvent(dm.room.ID, Event{Kind: "today-status", Speaker: "Brief", TS: nowFn(), Status: "stopped", Today: e.Today})
 	}
 	return ErrTodaySeat
+}
+
+// AssistantUnavailable contains only a display-safe reason, never a launcher error.
+type AssistantUnavailable string
+
+func (e AssistantUnavailable) Error() string { return string(e) }
+func (e AssistantUnavailable) Unwrap() error { return ErrTodaySeat }
+func (s TodaySeat) assistantError(liveOnly bool) error {
+	if s.unavailable != "" {
+		return AssistantUnavailable(s.unavailable)
+	}
+	if s.Stopped != "" {
+		return AssistantUnavailable("Your assistant is stopped. Resume it on your computer first.")
+	}
+	if s.holder == "" {
+		return AssistantUnavailable("No assistant is assigned. Choose one on Team.")
+	}
+	if liveOnly {
+		return AssistantUnavailable("Your assistant is not running. Start it on your computer first.")
+	}
+	return AssistantUnavailable("Your assistant is not running and could not be started. Check Team and try again.")
 }

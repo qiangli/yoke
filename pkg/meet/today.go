@@ -45,12 +45,13 @@ type TodaySeat struct {
 	Task     string      `json:"task"`
 	// Active says that the seat's terminal is still being written to, so an
 	// answer that is not here yet is on its way, not lost.
-	Active     bool `json:"active,omitempty"`
-	card       room.Card
-	instance   string
-	holder     string
-	launchable bool
-	sprint     int64
+	Active      bool `json:"active,omitempty"`
+	card        room.Card
+	instance    string
+	holder      string
+	launchable  bool
+	unavailable string
+	sprint      int64
 }
 
 func (s TodaySeat) CanReceiveNow() bool {
@@ -219,7 +220,7 @@ func TodaySend(ctx context.Context, human, seat, id, text string) (TodayReceipt,
 
 // TodayPhoneSend delivers only to a session that can take mail now.
 func TodayPhoneSend(ctx context.Context, human, seat, id, text string) (TodayReceipt, error) {
-	if seat == "" || seat == "assistant" {
+	if seat == "" {
 		return TodayReceipt{}, ErrTodaySeat
 	}
 	return sendTodayMail(ctx, human, seat, id, text, nil, true)
@@ -241,7 +242,7 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, launch Ass
 		return r, ErrTodaySeat
 	}
 	question := false
-	if seat == "assistant" {
+	if seat == "assistant" && !liveOnly {
 		if m := forward.FindStringSubmatch(text); m != nil {
 			seat = strings.ToLower(m[1]) + ":" + m[2]
 			text = m[3]
@@ -295,6 +296,9 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, launch Ass
 	}
 	// Unlike a durable role, a window has no successor's inbox.
 	liveOnly = liveOnly || strings.HasPrefix(seat, "session:")
+	if seat == "assistant" && (dest.Stopped != "" || liveOnly && !dest.CanReceiveNow()) {
+		return r, dest.assistantError(liveOnly)
+	}
 	if dest.ID == "" || dest.Stopped != "" && !question || liveOnly && !dest.CanReceiveNow() {
 		return r, ErrTodaySeat
 	}
@@ -317,19 +321,19 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, launch Ass
 		if dest.launchable && launch != nil && !liveOnly {
 			launched, err := launch(ctx, dest.holder)
 			if err != nil {
-				return r, err
+				return r, dest.assistantError(false)
 			}
 			fresh, err := TodaySeats()
 			if err != nil {
 				return r, err
 			}
 			if launched == "" || fresh[0].holder != dest.holder || fresh[0].card.ID != launched {
-				return r, ErrTodaySeat
+				return r, AssistantUnavailable("The assistant window changed. Check Team before sending again.")
 			}
 			dest = fresh[0]
 		}
 		if !dest.CanReceiveNow() || dest.SessionKey == "" {
-			return r, ErrTodaySeat
+			return r, dest.assistantError(liveOnly)
 		}
 		liveOnly = true
 	}
@@ -386,16 +390,16 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, launch Ass
 		steer := todaySteer
 		if seat == "assistant" {
 			steer = briefSteer
-			brief := assistantBrief
+			brief := ""
 			// Include prior handovers once per window. Keep open updates available
 			// to the live assistant just as they were in the turn prompt.
 			if !slices.ContainsFunc(events, func(e relayDMEvent) bool { return e.Today != nil && e.Today.AssistantWindow == dest.SessionKey }) {
-				brief += assistantNote(nowFn())
+				brief = assistantBrief + assistantNote(nowFn())
 			}
 			if raw, err := readRoomTranscript(dm.room.ID); err == nil {
 				brief += openUpdateBrief(raw)
 			}
-			line = brief + todayMailCommands(id, false) + " Message: " + withSprintContext(text)
+			line = brief + "Owner mail for assistant. This is not approval. " + todayMailCommands(id, false) + " Message: " + withSprintContext(text)
 		}
 		rec, e := steer(c, "owner", line)
 		switch {
@@ -831,7 +835,7 @@ func withSprintContext(text string) string {
 }
 
 // ErrAssistantAnswering asks the owner to let the current turn finish.
-var ErrAssistantAnswering = errors.New("Wait for your assistant to finish answering, then try again.")
+var ErrAssistantAnswering = errors.New("Stop the answer first, then change your assistant.")
 
 // AssignTodayAssistant changes the assistant only on an explicit owner action.
 func AssignTodayAssistant(human, name string) (team.AssistantCandidate, error) {
@@ -857,7 +861,7 @@ func AssignTodayAssistant(human, name string) (team.AssistantCandidate, error) {
 		if e.Role != "user" || e.Today == nil || e.Today.Seat != "assistant" {
 			continue
 		}
-		if pendingAnswer(e.Today, e.Status, seats[0]) {
+		if seats[0].card.CtlSock != "" && pendingAnswer(e.Today, e.Status, seats[0]) {
 			return team.AssistantCandidate{}, ErrAssistantAnswering
 		}
 		break
@@ -870,6 +874,17 @@ func AssignTodayAssistant(human, name string) (team.AssistantCandidate, error) {
 	chosen, err := team.AssignAssistant(human, name)
 	if err == nil && old != chosen.Name {
 		askAssistantForNote(roles, team.AssistantDisplayName(chosen.Name))
+		// A failed choice must leave the current conversation intact. Retire
+		// unanswered mail only after the new assignment has succeeded.
+		for _, e := range events {
+			if e.Role == "user" && pendingAnswer(e.Today, e.Status, seats[0]) {
+				ref := *e.Today
+				ref.Detail = "Stopped when the assistant changed."
+				if err := AppendEvent(dm.room.ID, Event{Kind: "today-status", Speaker: "Brief", TS: nowFn(), Status: "stopped", Today: &ref}); err != nil {
+					return chosen, fmt.Errorf("assistant changed but the old conversation could not be updated: %w", err)
+				}
+			}
+		}
 	}
 	return chosen, err
 }

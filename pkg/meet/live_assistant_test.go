@@ -4,18 +4,20 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 )
 
 func TestLiveAssistantChat(t *testing.T) {
 	const instance = "ae8a7a01-7caa-4a0c-8326-557793c2e8ba"
-	for _, kind := range []string{"name", "instance", "sibling-claim", "replacement", "launch", "failure", "wrong-launch", "missing-instance", "ambiguous", "stop"} {
+	for _, kind := range []string{"name", "hosted", "instance", "sibling-claim", "replacement", "launch", "failure", "wrong-launch", "missing-instance", "ambiguous", "stop"} {
 		t.Run(kind, func(t *testing.T) {
 			cards := todayFixture(t)
 			t.Setenv("BASHY_MEET_DIR", t.TempDir())
@@ -85,14 +87,27 @@ func TestLiveAssistantChat(t *testing.T) {
 				if target.ID != "window" || from != "owner" || !strings.Contains(line, "reply ") {
 					t.Fatal(target, line)
 				}
+				if strings.Contains(line, assistantBrief) != (sends == 0) || !strings.Contains(line, "This is not approval") {
+					t.Fatal(line)
+				}
 				sends++
 				return chat.SteerReceipt{Queued: true}, nil
 			}
 			send := func(id string) error {
+				if kind == "hosted" {
+					_, err := (TodayRequest{Op: "send", Seat: "assistant", ID: id, Text: "question " + id}).Run(t.Context(), "owner", nil)
+					return err
+				}
 				_, err := TodaySendWithLauncher(t.Context(), "owner", "assistant", id, "question "+id, launch)
 				return err
 			}
 			err := send("first")
+			if kind == "ambiguous" && (err == nil || !strings.Contains(err.Error(), "window") || !strings.Contains(err.Error(), "other")) {
+				t.Fatal(err)
+			}
+			if kind == "failure" && (err == nil || !strings.Contains(err.Error(), "could not be started")) {
+				t.Fatal(err)
+			}
 			if kind == "wrong-launch" || kind == "failure" || kind == "missing-instance" || kind == "ambiguous" {
 				if err == nil || sends != 0 {
 					t.Fatalf("send %d %v", sends, err)
@@ -116,7 +131,7 @@ func TestLiveAssistantChat(t *testing.T) {
 				return
 			}
 			if kind == "stop" {
-				if _, err := AssignTodayAssistant("owner", "other"); err != ErrAssistantAnswering {
+				if _, err := AssignTodayAssistant("owner", "other"); err != ErrAssistantAnswering || !strings.Contains(err.Error(), "Stop the answer first") {
 					t.Fatal(err)
 				}
 				view, err := TodayView("owner")
@@ -170,5 +185,48 @@ func TestLiveAssistantChat(t *testing.T) {
 				t.Fatal(msgs)
 			}
 		})
+	}
+}
+
+func TestAssistantInboxChange(t *testing.T) {
+	cards := todayFixture(t)
+	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	dir := filepath.Join(os.Getenv("BASHY_HOME"), "fleet", "pool")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"bindings":["fern","moss"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"fern", "moss"} {
+		if err := fleet.New().SaveAgent(fleet.Agent{Name: name, Tool: "claude", Model: "fixture"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := AssignTodayAssistant("owner", "fern"); err != nil {
+		t.Fatal(err)
+	}
+	start, _ := room.PIDStart(os.Getpid())
+	*cards = []room.Card{{ID: "window", Member: "fern", PID: os.Getpid(), HolderStart: start, Caps: []string{chat.SteerInboxPrefix + "fixture"}}}
+	old := briefSteer
+	t.Cleanup(func() { briefSteer = old })
+	briefSteer = func(room.Card, string, string) (chat.SteerReceipt, error) {
+		return chat.SteerReceipt{Queued: true}, nil
+	}
+	for _, id := range []string{"first", "second"} {
+		if _, err := TodaySend(t.Context(), "owner", "assistant", id, "help"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := AssignTodayAssistant("owner", "invalid"); err == nil {
+		t.Fatal("bad choice accepted")
+	}
+	if _, err := AssignTodayAssistant("owner", "moss"); err != nil {
+		t.Fatal(err)
+	}
+	_, msgs, _, err := AssistantChatMessages("owner")
+	if err != nil || len(msgs) != 2 || msgs[0].Status != "stopped" || msgs[1].Status != "stopped" {
+		t.Fatal(msgs, err)
 	}
 }

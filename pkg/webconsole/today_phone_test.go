@@ -1,6 +1,7 @@
 package webconsole
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/agentpool"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/coopauth"
 )
 
@@ -145,5 +148,62 @@ func TestTodayPhoneMountedManifest(t *testing.T) {
 	w := teamReq(h, "GET", "/today/today.webmanifest", "localhost", "", "", c, false)
 	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/manifest+json" {
 		t.Fatalf("mounted manifest: %d %q", w.Code, w.Header().Get("Content-Type"))
+	}
+}
+
+func TestPhoneLiveAssistant(t *testing.T) {
+	h, s, c, id := todayPhoneFixture(t)
+	liveChatFixture(t, "fern")
+	original := teamPoolOpen
+	t.Cleanup(func() { teamPoolOpen = original })
+	teamPoolOpen = func(context.Context) (*agentpool.Pool, error) { t.Fatal("phone tried to launch"); return nil, nil }
+	request := func(method, path, body string, code int) string {
+		t.Helper()
+		w := teamReq(h, method, "/api/today/chat/"+path, "localhost", "http://localhost", body, c, false)
+		if w.Code != code {
+			t.Fatalf("%s got %d %s", path, w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	if body := request("GET", "messages", "", 200); !strings.Contains(body, `"id":"assistant"`) {
+		t.Fatal(body)
+	}
+	const text = `{"seat":"assistant","id":"phone","text":"Tell the manager of sprint 9 to do X!"}`
+	request("POST", "messages", text, 202)
+	request("POST", "messages", text, 202)
+	request("POST", "assistant", `{"name":"fern"}`, 403)
+	request("POST", "stop", `{"id":"phone","window":"x"}`, 403)
+	request("POST", "session", `{"name":"fern"}`, 403)
+	if err := s.pairing.mutate(func(st *pairState) error {
+		for i := range st.Devices {
+			if st.Devices[i].ID == id {
+				st.Devices[i].Scope = []string{"today.chat.read"}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	request("POST", "messages", `{"seat":"assistant","text":"blocked"}`, 403)
+	posts, _, _, err := bus.Unseen("chat-steer-fixture", 10)
+	if err != nil || len(posts) != 1 || !strings.Contains(posts[0].Body, "Tell the manager of sprint 9 to do X!") {
+		t.Fatal(posts, err)
+	}
+	if err := s.pairing.mutate(func(st *pairState) error {
+		for i := range st.Devices {
+			if st.Devices[i].ID == id {
+				st.Devices[i].Scope = []string{"today"}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	if body := request("GET", "messages", "", 200); strings.Contains(body, `"id":"assistant"`) {
+		t.Fatal(body)
+	}
+	if body := request("POST", "messages", `{"seat":"assistant","text":"offline"}`, 403); !strings.Contains(body, "not running") {
+		t.Fatal(body)
 	}
 }
