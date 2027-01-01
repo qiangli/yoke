@@ -928,6 +928,9 @@ func (s *State) save() error {
 		return err
 	}
 	s.Schema = schemaVersion
+	if s.Participants == nil {
+		s.Participants = []string{}
+	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
@@ -953,6 +956,9 @@ func loadState(id string) (*State, error) {
 	var s State
 	if err := json.Unmarshal(b, &s); err != nil {
 		return nil, err
+	}
+	if s.Participants == nil {
+		s.Participants = []string{}
 	}
 	return &s, nil
 }

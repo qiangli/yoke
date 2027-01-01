@@ -419,6 +419,9 @@ func handleRelayDMList(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, err)
 		return
 	}
+	if items == nil {
+		items = []relayDM{}
+	}
 	writeJSON(w, http.StatusOK, items)
 }
 
@@ -440,6 +443,9 @@ func handleRelayDMGet(w http.ResponseWriter, r *http.Request) {
 	if isOwnerRequest(r, caller) {
 		sprint, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("sprint")), 10, 64)
 		st.applyChainStatus(sprint)
+	}
+	if events == nil {
+		events = []relayDMEvent{}
 	}
 	writeJSON(w, http.StatusOK, relayDMDetail{State: st, Events: events})
 }

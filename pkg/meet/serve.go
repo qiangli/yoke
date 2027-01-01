@@ -508,9 +508,12 @@ func handleRoomList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	visible := rooms[:0]
+	visible := make([]RoomSummary, 0, len(rooms))
 	for _, room := range rooms {
 		if room.dmRole == "" {
+			if room.Members == nil {
+				room.Members = []string{}
+			}
 			visible = append(visible, room)
 		}
 	}
@@ -522,6 +525,9 @@ func handleAgentList(w http.ResponseWriter, r *http.Request) {
 	if len(errs) > 0 {
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("meet: read agent catalog: %w", errors.Join(errs...)))
 		return
+	}
+	if agents == nil {
+		agents = []AgentOption{}
 	}
 	writeJSON(w, http.StatusOK, agents)
 }
@@ -912,6 +918,9 @@ func handleActionList(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, err)
 		return
 	}
+	if views == nil {
+		views = []ActionView{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"actions": views})
 }
 
@@ -955,6 +964,9 @@ func handleActionReconcile(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		apiErr(w, err)
 		return
+	}
+	if findings == nil {
+		findings = []ReconcileFinding{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"affected": findings, "preview": !req.Confirm})
 }

@@ -345,9 +345,13 @@ func (sf *sessionFlags) newState() (*State, error) {
 		return nil, err
 	}
 	cwd, _ := os.Getwd()
+	participants := sf.participants
+	if participants == nil {
+		participants = []string{}
+	}
 	st := &State{
 		ID: newID(sf.topic, nowFn()), Room: assignRoom(), Topic: sf.topic, Agenda: sf.agenda,
-		Participants: sf.participants, Secretary: sf.secretary, Chair: sf.chair,
+		Participants: participants, Secretary: sf.secretary, Chair: sf.chair,
 		Observers:    attendees,
 		Human:        sf.humanSeat(),
 		Initiator:    sf.initiator,

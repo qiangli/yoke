@@ -44,7 +44,11 @@ func viewOf(st *State) any {
 		return nil
 	}
 	owner, title := ownerOf(st)
-	view := roomView{State: st, Owner: owner, OwnerTitle: title}
+	stateCopy := *st
+	if stateCopy.Participants == nil {
+		stateCopy.Participants = []string{}
+	}
+	view := roomView{State: &stateCopy, Owner: owner, OwnerTitle: title}
 	cat := fleet.New()
 	view.MemberLabels = map[string]string{}
 	for _, name := range append(append([]string{}, st.Participants...), st.Chair, st.Secretary, owner) {

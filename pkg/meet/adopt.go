@@ -474,7 +474,7 @@ func reconcileAdoptedLocked(room string, st *issue.Store, current []agreedAction
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	var findings []reconcileFinding
+	findings := make([]reconcileFinding, 0)
 	staleIdx := map[string]int{}
 	for _, id := range ids {
 		it := adopted[id]
