@@ -198,6 +198,7 @@
   #today-chat-card .tc-room-row[aria-current=true]{background:var(--muted)}
   .tc-room-row[aria-current=true]::after{content:'✓';margin-left:auto}
   .tc-room-title{font-size:14px;font-weight:600}
+  #today-chat-team-hint{padding:4px 16px 0;color:var(--muted-foreground);font-size:13px}
   `));
   const account = slot.dataset.hosted;
   // The hub sets data-terminal="off" when the browser terminal is off.
@@ -212,6 +213,9 @@
   const tabs = el('div', {class:'tc-tabs', role:'group', 'aria-label':'View'}, chat, terminal);
   const phoneHint = el('small', {}, 'Allow Terminal for this phone in Phone access on your computer.');
   phoneHint.hidden = true;
+  const teamHint = el('small', {id: 'today-chat-team-hint', role: 'status'},
+    'Allow Team in Phone access on your computer to choose people for a new group.');
+  teamHint.hidden = true;
   const viewer = el('section', {class:'tc-viewer', 'aria-label':'Agent terminal'},
     el('div', {class:'tc-controls'}, el('span', {role:'status'}), button('keyboard', 'Take the keyboard')),
     el('p', {class:'tc-partial'}, 'Showing recent output. Parts of the picture may be missing.'),
@@ -315,7 +319,7 @@
   }, tabs, soundBtn);
   const card = el('div', {
     id: 'today-chat-card'
-  }, backBar, head, to, recipients, people, historyBar, list, phoneHint, availability, notice, launch, alertHost, form, viewer, idle, off);
+  }, backBar, head, to, recipients, people, historyBar, list, phoneHint, teamHint, availability, notice, launch, alertHost, form, viewer, idle, off);
   slot.replaceChildren(card);
   // A question that newly starts waiting on the person shows above the
   // input (A-183/A-184). The light Needs read says what is newest; the
@@ -1305,11 +1309,17 @@
   // conversations (A-267): chat_read shows the list, groups and the way
   // back; chat_write also the composer, new group and rename. The owner's
   // computer and the directly paired phone use the same page.
+  let teamDenied = false;
   function canUseLocalRooms() {
     return !account && !!view.chat_read;
   }
   function canWriteRooms() {
     return canUseLocalRooms() && !!view.chat_write;
+  }
+  function canWriteDirect() {
+    // A paired phone with only the chat read right reads direct chat too,
+    // without a composer (A-267). Other callers keep direct messaging.
+    return !(!account && !!view.phone && !!view.chat_read && !view.chat_write);
   }
   // A-268: access ended while the page is open (the phone or its right was
   // removed, or the owner signed out). The room stream ends and titles and
@@ -1325,6 +1335,8 @@
     view = {};
     agents = [];
     active = '';
+    ended = null;
+    teamDenied = false;
     members = background = chain = [];
     setBack(null);
     renderRecipientsBar();
@@ -1334,8 +1346,12 @@
     historyBar.replaceChildren();
     rendered = roomTitleSig = '';
     agent.textContent = 'Assistant';
+    input.value = '';
+    replying.onclick();
     form.hidden = true;
     newMsgBtn.hidden = true;
+    phoneHint.hidden = true;
+    teamHint.hidden = true;
     launch.hidden = true;
     availability.hidden = true;
     showBadge(null);
@@ -1801,6 +1817,7 @@
     newMsgBtn.setAttribute('aria-expanded', String(roomMode === 'compose'));
     terminal.hidden = true;
     phoneHint.hidden = true;
+    teamHint.hidden = !(view.phone && canWriteRooms() && teamDenied);
     launch.hidden = true;
     availability.hidden = true;
     showBadge(null);
@@ -2359,7 +2376,7 @@
       }
     } else if (!active) choose(agents.find(a => a.seats.includes(pending?.seat)) || drafts.agent() || agents[0], false);
     else if (current()) {
-      if (current().busy || current().stopped) {
+      if (current().busy || current().stopped || !canWriteDirect()) {
         launch.hidden = true;
         send.disabled = true;
         start = null;
@@ -2438,7 +2455,7 @@
     if (leavingRoom || focus || !input.value) input.value = drafts.get(key()) ?? (a.seats.includes(pending?.seat) ? pending
       .text : '');
     send.disabled = false;
-    if (a.busy || a.stopped) {
+    if (a.busy || a.stopped || !canWriteDirect()) {
       send.disabled = true;
       start = null
     } else if (!a.seat) prepareStart(a).catch(() => {
@@ -2447,7 +2464,7 @@
     draw();
     drawBack();
     if (!ended && !a.stopped && failures.has(key())) showFailed();
-    if (focus) (a.busy || a.stopped ? agent : input).focus({
+    if (focus) (a.busy || a.stopped || !canWriteDirect() ? agent : input).focus({
       preventScroll: true
     });
   }
@@ -2607,12 +2624,14 @@
     if (olderHistoryKey && olderHistoryKey !== key()) olderHistoryKey = '';
     newMsgBtn.hidden = !(canWriteRooms() && teamMembers().length >= 2);
     newMsgBtn.setAttribute('aria-expanded', String(roomMode === 'compose'));
+    teamHint.hidden = !(view.phone && canWriteRooms() && teamDenied);
     renderRecipientsBar();
     terminalButton(a);
-    form.hidden = !!a.one_shot || !!a.busy || !!ended || !!a.stopped;
-    if (ended || a.stopped) {
+    const directReadOnly = !canWriteDirect();
+    form.hidden = directReadOnly || !!a.one_shot || !!a.busy || !!ended || !!a.stopped;
+    if (directReadOnly || ended || a.stopped) {
       send.disabled = true;
-      notice.replaceChildren();
+      if (ended || a.stopped) notice.replaceChildren();
     } else if (roomMode === 'compose' && !composeTo.length) {
       send.disabled = true;
     } else if (roomMode === 'compose' && composeTo.length === 1 && !a.busy && !a.stopped && !ended) {
@@ -2657,7 +2676,7 @@
     const canWatch = overdue && !terminal.hidden && !terminal.disabled && !!a.session_key;
     const recent = preview && preview.key === (a.session_key || a.window) ? preview.lines : '';
     // The day is part of it: "Today" turns into "Yesterday" at midnight.
-    const hash = JSON.stringify([new Date().toDateString(), view.assistant_turn, a.session_key, recent, showingOlder, olderCount, messages, working(a), !!ended, a.stopped, overdue, late && minutes, canWatch]);
+    const hash = JSON.stringify([new Date().toDateString(), view.assistant_turn, a.session_key, recent, showingOlder, olderCount, messages, working(a), !!ended, a.stopped, directReadOnly, overdue, late && minutes, canWatch]);
     if (rendered === hash) return;
     const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
     rendered = hash;
@@ -2673,7 +2692,7 @@
       });
       (own ? appendSafeText : appendAnswer)(box, m.text || '');
       if (m.recipient) box.append(el('div', {class:'tc-who'}, 'To ' + m.recipient));
-      if (m.update_id && !ended && !a.stopped && a.seats.includes(m.seat)) {
+      if (m.update_id && !directReadOnly && !ended && !a.stopped && a.seats.includes(m.seat)) {
         const reply = el('button', {type:'button', class:'tc-msg-retry'}, 'Reply to ' + (m.speaker || a.nick));
         reply.onclick = () => {
           replying.dataset.update = m.update_id;
@@ -2683,7 +2702,7 @@
         };
         box.append(reply);
       }
-      if (m.status === 'error' && last && !ended && !a.stopped) {
+      if (m.status === 'error' && last && !directReadOnly && !ended && !a.stopped) {
         const text = last,
           retry = el('button', {
             type: 'button',
@@ -2734,7 +2753,7 @@
     else if (working(a)) list.append(el('div', {
       class: 'tc-empty'
     }, a.nick + ' is working…'));
-    else if (!messages.length && !ended && !a.stopped) list.append(el('div', {
+    else if (!messages.length && !directReadOnly && !ended && !a.stopped) list.append(el('div', {
       class: 'tc-empty'
     }, olderCount > 0 ? 'No messages in the last 24 hours.' : 'Write to ' + a.nick + ' below.'));
     if (!account && !view.phone && !ended && !a.stopped && a.seat === 'assistant' && a.session_key && view.assistant_turn) {
@@ -2784,9 +2803,14 @@
   }
   const schedule = working => {
     clearTimeout(timer);
+    // On a paired phone the existing poll is at most 4s so removal clears
+    // within 5s while visible (A-268); desktop cadence is unchanged.
     timer = setTimeout(() => document.hidden || slot.hidden ? schedule(false) : load(), working ? (account ? 4000 :
-      1500) : (agents.some(a => a.running) ? 4000 : 15000))
+      1500) : (view.phone || agents.some(a => a.running) ? 4000 : 15000))
   };
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !slot.hidden && !account && view.phone) load();
+  });
   async function load() {
     const n = ++epoch;
     try {
@@ -2810,10 +2834,14 @@
       if (!account && (data.can_start || data.chat_write)) {
         // Assignment and starting a session are separate owner actions.
         const team = await fetch('/api/team', {cache: 'no-store'}).catch(() => null);
+        teamDenied = !!data.phone && (team?.status === 401 || team?.status === 403);
         ({members = [], chain = [], background = []} = team?.ok ? await team.json() : {});
         members ||= [];
         chain ||= [];
-      } else members = background = chain = [];
+      } else {
+        teamDenied = false;
+        members = background = chain = [];
+      }
       if (n !== epoch) return;
       if (canUseLocalRooms()) {
         const roomsRes = await fetch('/meet/api/rooms', {cache: 'no-store', credentials: 'same-origin'}).catch(() => null);
@@ -3091,7 +3119,7 @@
   }
   async function deliver(text, seat, id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join(
     '-'), draft = text) {
-    if (send.disabled || !seat || current()?.stopped || ended) return;
+    if (send.disabled || !seat || current()?.stopped || ended || !canWriteDirect()) return;
     send.disabled = agent.disabled = computer.disabled = true;
     epoch++;
     clearTimeout(timer);
@@ -3183,6 +3211,7 @@
       return postToRoom(activeRoom.id, text);
     }
     if (roomMode === 'compose') {
+      if (!canWriteRooms()) return;
       if (!composeTo.length) {
         status('Choose at least one team member in To.');
         return;
@@ -3216,6 +3245,7 @@
       }
       draw();
     }
+    if (!canWriteDirect()) return;
     const a = current();
     if (a?.one_shot || a?.stopped || ended) return;
     if (!a) {

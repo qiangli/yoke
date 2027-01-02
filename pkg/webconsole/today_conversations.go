@@ -44,7 +44,10 @@ func (s *server) handleConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, canWrite := s.chatAccess(r, true)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversations": list, "chat_read": true, "chat_write": canWrite})
+	user, _ := s.userOf(r)
+	_, _, device := splitDeviceSubject(user)
+	phone := todayDevice(r) != "" || device
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversations": list, "chat_read": true, "chat_write": canWrite, "phone": phone})
 }
 
 // GET /api/today/conversations/open?id=ID checks readership again at open
