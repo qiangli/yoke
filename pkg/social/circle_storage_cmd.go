@@ -9,8 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/feed"
 	"github.com/qiangli/yoke/pkg/feed/gitstore"
 	"github.com/qiangli/yoke/pkg/feed/rclonestore"
+	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/spf13/cobra"
 )
 
@@ -213,7 +215,18 @@ func newCircleStorageCmd(client func() (*Client, error), writeClient func(*cobra
 				retry += " --reader " + quoteStorageArg(readers)
 			}
 			expected := strings.FieldsFunc(readers, func(r rune) bool { return r == ',' })
+			// This is also the command that tries a store again before its
+			// delay ends: for a person only, one fetch at a time.
+			fetched := func(bool) {}
+			if !rclonestore.ValidAddress(address) {
+				guarded, done, err := feed.BeginDirectFetch(ctx, address, principal.ResolveCaller().Agent != "")
+				if err != nil {
+					return storageCheckError("address", retry, err)
+				}
+				ctx, fetched = guarded, done
+			}
 			report, _, err := checkCircleStore(ctx, address, false, verifyWrite, expected, file, retry, ownerOnly)
+			fetched(report.Pull)
 			logStorageTestOverride(cmd.ErrOrStderr(), report)
 			if err != nil {
 				return err

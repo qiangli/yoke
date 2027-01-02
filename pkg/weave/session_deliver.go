@@ -128,7 +128,7 @@ func DeliverRemoteMail(ctx context.Context, repoRoot, reader string) (DeliveryRe
 	rep, err := deliverRemoteMail(ctx, repoRoot, reader, true)
 	// Inbox renders delivery errors as warnings and does not consume Held.
 	for _, held := range rep.Held {
-		if strings.HasPrefix(held, "meet-storage-intake: [minimal-envelope-held]") || strings.HasPrefix(held, "meet-storage-intake: [group-post-held]") {
+		if strings.HasPrefix(held, "meet-storage-intake: [minimal-envelope-held]") || strings.HasPrefix(held, "meet-storage-intake: [group-post-held]") || strings.HasPrefix(held, meet.StoreNotSynced) {
 			err = errors.Join(err, errors.New(held))
 		}
 	}
