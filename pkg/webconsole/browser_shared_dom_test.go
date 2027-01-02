@@ -269,6 +269,9 @@ func (b *pageBrowser) sharedRoot(t testing.TB) context.Context {
 	if b.root != nil && b.root.Err() == nil {
 		return b.root
 	}
+	if b.launches > 0 {
+		t.Logf("the shared %s stopped (%v); starting it again", b.name, b.root.Err())
+	}
 	b.stopLocked()
 	opts := b.opts(t)
 	// The browser outlives the test that starts it, so its profile and
@@ -298,6 +301,20 @@ func (b *pageBrowser) sharedRoot(t testing.TB) context.Context {
 		stopRoot()
 		stopAlloc()
 		t.Fatalf("start the shared %s: %v", b.name, err)
+	}
+	if b == fullBrowser {
+		// Chrome for Testing quits when its last window closes, and each
+		// test's browser context closes its own window when it ends. One
+		// kept window (no test closes it) keeps the process for the next
+		// test. With --headless=new it is never shown.
+		ctx, cancel := context.WithTimeout(root, 30*time.Second)
+		_, err := target.CreateTarget("about:blank").WithNewWindow(true).Do(cdp.WithExecutor(ctx, chromedp.FromContext(root).Browser))
+		cancel()
+		if err != nil {
+			stopRoot()
+			stopAlloc()
+			t.Fatalf("kept window of the shared %s: %v", b.name, err)
+		}
 	}
 	b.root = root
 	b.stop = func() { stopRoot(); stopAlloc() }
