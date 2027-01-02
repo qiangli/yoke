@@ -2,6 +2,8 @@ package meet
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -486,14 +488,49 @@ func Post(ref, author, text string) (Event, error) {
 // In board rooms the author is the participant seat, so it is mandatory and
 // must already be invited.
 func PostAs(ref, author, to, text string) (Event, error) {
+	return PostAsReply(ref, author, to, "", text)
+}
+
+// PostAsReply appends a caller-attributed message optionally tied to a
+// specific message ID being answered in a chat room.
+func PostAsReply(ref, author, to, replyTo, text string) (Event, error) {
 	st, err := roomOf(ref)
 	if err != nil {
 		return Event{}, err
 	}
-	return postAs(st, author, to, text, nil)
+	return postAsReply(st, author, to, replyTo, text, nil)
 }
 
 func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event, error) {
+	return postAsReply(st, author, to, "", text, client)
+}
+
+func newMessageID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("m-%d", nowFn().UnixNano())
+	}
+	return "m-" + hex.EncodeToString(b[:])
+}
+
+func validateChatReplyTarget(st *State, who, replyTo string) error {
+	events, err := readRoomTranscript(st.ID)
+	if err != nil {
+		return err
+	}
+	for _, e := range events {
+		if e.ID != replyTo {
+			continue
+		}
+		if e.Kind != "human" || authoredBy(e, who) || !directedEvent(e, who) {
+			return fmt.Errorf("meet: message %q in room %s is not addressed to %s", replyTo, st.ID, who)
+		}
+		return nil
+	}
+	return fmt.Errorf("meet: message %q not found in room %s", replyTo, st.ID)
+}
+
+func postAsReply(st *State, author, to, replyTo, text string, client *RoomOAuthClient) (Event, error) {
 	if strings.TrimSpace(text) == "" {
 		return Event{}, fmt.Errorf("meet: an empty message is not a contribution")
 	}
@@ -689,13 +726,24 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 	}
 	role, kind := string(RoleHuman), "human"
 	status := ""
+	msgID := ""
+	trimmedReplyTo := strings.TrimSpace(replyTo)
 	if client != nil && client.verifiedSeat != "" || client == nil && !st.humanAttendee(who) {
 		role, kind = string(RoleParticipant), "message"
 		if st.chat() {
 			status = "answered"
+			if trimmedReplyTo != "" {
+				if err := validateChatReplyTarget(st, who, trimmedReplyTo); err != nil {
+					return Event{}, err
+				}
+			}
 		}
+	} else if st.chat() {
+		msgID = newMessageID()
+		trimmedReplyTo = ""
 	}
 	ev := Event{
+		ID: msgID, ReplyTo: trimmedReplyTo,
 		Round: st.Round, Speaker: who, Role: role,
 		Kind: kind, To: target, AlsoTo: alsoTo, Text: text, Status: status, TS: nowFn(),
 		ToParty: toParty, Warning: warning, OAuthClient: client, Channel: channel,
@@ -703,11 +751,7 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 	if client == nil {
 		ev.FromParty = bus.SenderParty(who)
 	}
-	recorded, err := recordFull(st, ev)
-	if err == nil && st.chat() && kind == "message" && !st.humanAttendee(who) {
-		markAnswered(st, who)
-	}
-	return recorded, err
+	return recordFull(st, ev)
 }
 
 func resolveParticipantSeat(st *State, name string) (string, bool) {
@@ -830,17 +874,21 @@ func addressJob(ctx context.Context, ref, agent, text string, j *liveJob) (Event
 // answerAddress runs the reply half of Address. A gateway or page post
 // already has an attributed record and must not append a second question.
 func answerAddress(ctx context.Context, st *State, target, text string, runner func() chat.Runner) (Event, error) {
+	return answerAddressFor(ctx, st, target, "", text, runner)
+}
+
+func answerAddressFor(ctx context.Context, st *State, target, msgID, text string, runner func() chat.Runner) (Event, error) {
 	// For the computer's owner in a group chat, an addressed agent with a
 	// running session that can take messages receives the group message there
 	// through 1:1 mail delivery, keeping it unread until it answers (A-271).
 	// Non-owners and unsteerable/offline seats keep the read-only copy path.
 	if st.chat() {
 		if speaker, ok := chatOwnerSpeaker(ctx); ok {
-			if handled, derr := deliverGroupToRunningSession(st, target, speaker, text); handled {
-				if derr != nil {
-					return Event{Round: st.Round, Speaker: target, Role: string(RoleParticipant), Kind: "turn", Status: statusError, TS: nowFn()}, derr
+			if handled, dev, derr := deliverGroupToRunningSession(st, target, speaker, text, msgID); handled {
+				if err := appendEvent(st.ID, dev); err != nil && derr == nil {
+					return dev, err
 				}
-				return Event{Kind: "message", Speaker: target, Status: "ok"}, nil
+				return dev, derr
 			}
 		}
 	}
@@ -862,14 +910,14 @@ func answerAddress(ctx context.Context, st *State, target, text string, runner f
 	if !st.chat() && !groupStrict {
 		ctx = context.WithValue(ctx, roomQuestion{}, true)
 	}
-	ev, err := runTurn(ctx, st, target, text, runner())
+	ev, err := runTurnFor(ctx, st, target, msgID, text, runner())
 	if err != nil {
 		// The question stays UNREAD deliberately: the agent never answered it, so
 		// the next `meet dispatch` should still deliver it. Same rule Dispatch
 		// applies to its own failed turns.
 		return ev, err
 	}
-	if !st.chat() || ev.Status == statusOK || ev.Status == statusShort {
+	if !st.chat() || (msgID == "" && (ev.Status == statusOK || ev.Status == statusShort)) {
 		markAnswered(st, target)
 	}
 	return ev, nil

@@ -35,6 +35,10 @@ func TestGroupFreshCopyKnowsIdentity(t *testing.T) {
 	if err := os.WriteFile(shortHome+"/fleet/pool/settings.json", []byte(settings), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	state := `{"sessions":[{"id":"sess-copy-1","agent":{"name":"` + fixtureToA + `","nick":"Rilke","tool":"claude","model":"sonnet5"},"state":"leased","lease":"tok","holder":"lead","request":{"role":"manager","sprint":1006,"task_todo":"5f06f3dac43e","task":"secret freeform task title"}}]}`
+	if err := os.WriteFile(shortHome+"/fleet/pool/state.json", []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	oldSeats := role.SprintSeats
 	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
 		return []role.SprintSeat{{
@@ -81,12 +85,17 @@ func TestGroupFreshCopyKnowsIdentity(t *testing.T) {
 	if strings.Contains(prompt, "sapphire") {
 		t.Errorf("copy prompt leaked 1:1 chat memory:\n%s", prompt)
 	}
+	for _, forbidden := range []string{"Install pages as an app", "secret freeform task title"} {
+		if strings.Contains(prompt, forbidden) {
+			t.Errorf("copy prompt leaked free-form title/task %q:\n%s", forbidden, prompt)
+		}
+	}
 	for _, want := range []string{
 		"Rilke",
 		fixtureToA,
 		"manager",
-		"1006",
-		"Install pages as an app",
+		"sprint 1006",
+		"story 5f06f3dac43e",
 		"You are a fresh session of Rilke; say so if you do not know something.",
 	} {
 		if !strings.Contains(prompt, want) {

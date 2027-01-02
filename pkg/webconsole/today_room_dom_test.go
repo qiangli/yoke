@@ -897,7 +897,7 @@ func TestDOMRoomFreshAgentsNotice(t *testing.T) {
 	_, ctx := startRoomDOM(t, srv)
 
 	const (
-		wantPrivateSentence  = "Agents start fresh here and do not get your private 1:1 chats."
+		wantPrivateSentence  = "A running agent answers with what it already knows; an offline agent starts fresh. Your private 1:1 chats are not copied in."
 		wantReadOnlySentence = "Agents here read and answer. To have work done, write to one agent."
 		wantFullNotice       = wantPrivateSentence + " " + wantReadOnlySentence
 	)
@@ -1814,5 +1814,68 @@ func TestDOMGroupWritingAndTimeout(t *testing.T) {
 		clickStill("#today-chat-people .tc-agent[data-agent='key-ada']"),
 		seeChat("Recent Ada hello"),
 		chromedp.Poll(`document.querySelector('#today-chat-title')?.textContent==='Ada'&&document.querySelector('#today-chat-agent .tc-state')?.textContent==='ready'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+}
+
+// A-277: Mixed failure and delivery states: one failed agent never hides another
+// that is still waiting (queued or handed over unconfirmed), and a late answer
+// still arrives and clears the waiting state.
+func TestDOMGroupMixedFailureAndDeliveryStates(t *testing.T) {
+	srv := newMockChatmailServer()
+	_, ctx := startRoomDOM(t, srv)
+
+	pollState := func(want string) chromedp.Action {
+		return chromedp.Poll(fmt.Sprintf(
+			`document.querySelector('#today-chat-agent .tc-state')?.textContent===%q`, want),
+			nil, chromedp.WithPollingTimeout(5*time.Second))
+	}
+
+	// 1. Open group To: Ada, Biba; Cc: Cai. Post question -> Ada queued, Biba failed + note.
+	useChat(t, ctx,
+		seeChat("Recent Ada hello"),
+		clickStill("#today-chat-new-message"),
+		chromedp.WaitVisible("#today-chat-add-to", chromedp.ByQuery),
+		selectOption("#today-chat-add-to", "biba"),
+		selectOption("#today-chat-add-cc", "cai"),
+		typeChat("Check mixed failure"),
+		clickStill("#today-chat-send"),
+		seeChat("Check mixed failure"),
+	)
+	srv.waitSub(t, "room-1")
+	srv.pushEvent("room-1", mockRoomEvent{Speaker: "ada", Kind: "delivery", Status: "queued", TS: time.Now().UTC().Format(time.RFC3339Nano)})
+	srv.pushEvent("room-1", mockRoomEvent{Speaker: "biba", Kind: "delivery", Status: "failed", TS: time.Now().UTC().Format(time.RFC3339Nano)})
+	srv.pushEvent("room-1", mockRoomEvent{Speaker: "meet", Kind: "note", Text: "Biba did not answer this message: its turn stopped.", TS: time.Now().UTC().Format(time.RFC3339Nano)})
+	useChat(t, ctx,
+		pollState("Ada queued"),
+		chromedp.Poll(`(()=>{
+			const notes=[...document.querySelectorAll('#today-chat-list .tc-room-note')].map(n=>n.textContent.trim());
+			return notes.length===1&&notes[0]==='Biba did not answer this message: its turn stopped.'&&
+				document.querySelectorAll('#today-chat-list .tc-msg').length===1;
+		})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+	)
+
+	// 2. Late live answer from Ada arrives -> visible and clears state to open.
+	srv.pushEvent("room-1", mockRoomEvent{Speaker: "ada", Kind: "message", Status: "answered", Text: "Ada late live reply", TS: time.Now().UTC().Format(time.RFC3339Nano)})
+	useChat(t, ctx,
+		seeChat("Ada late live reply"),
+		pollState("open"),
+	)
+
+	// 3. Second round: Ada handed over but unconfirmed, Biba failed -> state shows unconfirmed, then late answer clears.
+	useChat(t, ctx,
+		typeChat("Check unconfirmed"),
+		clickStill("#today-chat-send"),
+		seeChat("Check unconfirmed"),
+	)
+	srv.pushEvent("room-1", mockRoomEvent{Speaker: "ada", Kind: "delivery", Status: "unconfirmed", TS: time.Now().UTC().Format(time.RFC3339Nano)})
+	srv.pushEvent("room-1", mockRoomEvent{Speaker: "biba", Kind: "delivery", Status: "failed", TS: time.Now().UTC().Format(time.RFC3339Nano)})
+	srv.pushEvent("room-1", mockRoomEvent{Speaker: "meet", Kind: "note", Text: "Biba did not answer this message: its turn stopped.", TS: time.Now().UTC().Format(time.RFC3339Nano)})
+	useChat(t, ctx,
+		pollState("Ada handed over (unconfirmed)"),
+	)
+	srv.pushEvent("room-1", mockRoomEvent{Speaker: "ada", Kind: "message", Status: "answered", Text: "Ada unconfirmed late reply", TS: time.Now().UTC().Format(time.RFC3339Nano)})
+	useChat(t, ctx,
+		seeChat("Ada unconfirmed late reply"),
+		pollState("open"),
 	)
 }

@@ -85,6 +85,7 @@ func postRoomRelayFor(ref, member, text string, origin RoomRelayOrigin, client *
 			// A chat room's post carries its FIXED To line (A-236/A-237), so a
 			// relayed page post is answered by the room's addressees exactly
 			// like a direct one.
+			event.ID = newMessageID()
 			event.To, event.AlsoTo = st.chatAddressLine()
 		} else {
 			if containsFold(st.ChatCc, event.Speaker) {
@@ -93,12 +94,10 @@ func postRoomRelayFor(ref, member, text string, origin RoomRelayOrigin, client *
 			if !containsFold(st.ChatTo, event.Speaker) {
 				return Event{}, fmt.Errorf("meet: %s is not an answering member of chat room %s", event.Speaker, st.roomRef())
 			}
+			event.Status = "answered"
 		}
 	}
 	accepted := func(err error) (Event, error) {
-		if err == nil && st.chat() && event.Kind == "message" && !st.humanAttendee(event.Speaker) {
-			markAnswered(st, event.Speaker)
-		}
 		if err == nil && (origin.Source == RoomRelayWeb || origin.Source == RoomRelayVendor) {
 			answerPostFor(st, event, allowLive)
 		}

@@ -80,10 +80,11 @@ func briefRef(e Event) string {
 func sanitizeTurn(s string) string { return chat.SanitizeTurn(s) }
 
 func transcriptContext(events []Event) string {
-	// Keep only the relevant events (agenda is already in turnPrompt).
+	// Keep only the relevant events (agenda is already in turnPrompt, and
+	// delivery receipts are transport metadata).
 	rel := make([]Event, 0, len(events))
 	for _, e := range events {
-		if e.Kind != "agenda" {
+		if e.Kind != "agenda" && e.Kind != "delivery" {
 			rel = append(rel, e)
 		}
 	}
@@ -170,15 +171,11 @@ func groupCopyPrompt(st *State, name, question string) string {
 			for _, seat := range m.Seats {
 				addRole(seat)
 			}
-			if m.Sprint > 0 && m.Task != "" {
-				addWork(fmt.Sprintf("sprint %d (%s)", m.Sprint, m.Task))
-			} else if m.Sprint > 0 {
+			if m.Sprint > 0 {
 				addWork(fmt.Sprintf("sprint %d", m.Sprint))
 			}
 			if m.Todo != "" {
 				addWork("story " + m.Todo)
-			} else if m.Task != "" && m.Sprint == 0 {
-				addWork(m.Task)
 			}
 		}
 	}
@@ -193,11 +190,11 @@ func groupCopyPrompt(st *State, name, question string) string {
 				}
 				if fleet.SameMember(s.Holder, name) || fleet.SameMember(s.Holder, agentID) {
 					addRole("manager")
-					addWork(fmt.Sprintf("sprint %d (%s)", s.Number, s.Title))
+					addWork(fmt.Sprintf("sprint %d", s.Number))
 				}
 				if fleet.SameMember(s.Reviewer, name) || fleet.SameMember(s.Reviewer, agentID) {
 					addRole("supervisor")
-					addWork(fmt.Sprintf("sprint %d (%s)", s.Number, s.Title))
+					addWork(fmt.Sprintf("sprint %d", s.Number))
 				}
 			}
 		}
@@ -482,6 +479,10 @@ func classifyTurn(st *State, name, question, out string, exit int, err error, el
 // is unchanged: a failed append is still returned in preference to the turn's
 // own error.
 func runTurn(ctx context.Context, st *State, name, question string, runner chat.Runner) (Event, error) {
+	return runTurnFor(ctx, st, name, "", question, runner)
+}
+
+func runTurnFor(ctx context.Context, st *State, name, replyTo, question string, runner chat.Runner) (Event, error) {
 	var aerr error
 	var recorded *Event
 	var unknown []string
@@ -491,6 +492,9 @@ func runTurn(ctx context.Context, st *State, name, question string, runner chat.
 	}
 	ev, err := invokeAgent(ctx, st, name, "", instruction, question, runner,
 		func(e Event) (Event, error) {
+			if replyTo != "" {
+				e.ReplyTo = replyTo
+			}
 			e, unknown = annotateTurnMentions(st, e)
 			aerr = appendEvent(st.ID, e)
 			if aerr == nil {

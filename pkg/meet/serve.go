@@ -744,7 +744,12 @@ func handleRoomCreate(w http.ResponseWriter, r *http.Request) {
 // participant's actionable inbox, and waking no one. The CLI could already say
 // it (`meet tell --to`); the room's own web UI could not. `all` broadcasts.
 func handlePost(w http.ResponseWriter, r *http.Request) {
-	var body struct{ Author, Text, To string }
+	var body struct {
+		Author  string
+		Text    string
+		To      string
+		ReplyTo string `json:"reply_to"`
+	}
 	if err := decodeBody(r, &body); err != nil {
 		apiErr(w, err)
 		return
@@ -784,7 +789,7 @@ func handlePost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ev, err := postAs(st, author, body.To, body.Text, nil)
+	ev, err := postAsReply(st, author, body.To, body.ReplyTo, body.Text, nil)
 	if err != nil {
 		apiErr(w, err)
 		return

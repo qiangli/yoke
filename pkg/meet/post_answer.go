@@ -107,7 +107,7 @@ func answerPostFor(st *State, ev Event, allowLive bool) func() {
 				// Only the one-shot path requests a runner. Give it the
 				// same visible acknowledgement as a live delivery, even
 				// when the observer misses the transient speaking frame.
-				answer, aerr := answerAddress(turnCtx, current, name, ev.Text, func() chat.Runner {
+				answer, aerr := answerAddressFor(turnCtx, current, name, ev.ID, ev.Text, func() chat.Runner {
 					if !isChat && len(targets) > 1 {
 						_, _ = record(current, "note", otelServiceName, "", "starting a turn for "+name)
 					}

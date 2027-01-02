@@ -54,6 +54,13 @@ const (
 
 // Event is one append-only entry in a meeting transcript.
 type Event struct {
+	// ID uniquely identifies a recorded room message when present (used to tie
+	// group answers to the exact triggering message without clearing newer mail).
+	ID string `json:"id,omitempty"`
+
+	// ReplyTo names the Event.ID this answer responds to in a chat room.
+	ReplyTo string `json:"reply_to,omitempty"`
+
 	// DMRequest identifies a question in append order, independent of wall time.
 	DMRequest string `json:"dm_request,omitempty"`
 

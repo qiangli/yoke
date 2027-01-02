@@ -148,9 +148,15 @@ func TestGroupRunningSessionGetsMessageOnce(t *testing.T) {
 		if !strings.Contains(strings.ToLower(line), "not approval") {
 			t.Errorf("delivered message missing non-approval guard: %q", line)
 		}
-		wantCmd := "bashy meet tell " + st.ID + " --as " + fixtureToA
+		wantCmd := "bashy meet tell " + st.ID + " --as " + fixtureToA + " --reply-to "
 		if !strings.Contains(line, wantCmd) {
 			t.Errorf("delivered message missing answer command %q: %q", wantCmd, line)
+		}
+		if !strings.Contains(line, "do not put anything from private chats into the group") {
+			t.Errorf("delivered message missing private-chat boundary: %q", line)
+		}
+		if !strings.Contains(line, "do not agree to work without a record") {
+			t.Errorf("delivered message missing no-unrecorded-work boundary: %q", line)
 		}
 		if !strings.Contains(line, "status check and eta") {
 			t.Errorf("delivered message missing question text: %q", line)
@@ -166,9 +172,13 @@ func TestGroupRunningSessionGetsMessageOnce(t *testing.T) {
 		if err != nil || len(directed) != 1 || directed[0].Event.Text != "status check and eta" {
 			t.Fatalf("unread mail while waiting = %+v, err=%v", directed, err)
 		}
+		qID := directed[0].Event.ID
+		if qID == "" || !strings.Contains(line, "--reply-to "+qID) {
+			t.Fatalf("expected message ID %q in delivered reply command %q", qID, line)
+		}
 
-		// Running session answers into the group under its name.
-		ans, err := PostAs(st.ID, fixtureToA, "", "ETA is 14:00")
+		// Running session answers into the group under its name naming the message.
+		ans, err := PostAsReply(st.ID, fixtureToA, "", qID, "ETA is 14:00")
 		if err != nil {
 			t.Fatalf("agent answer PostAs: %v", err)
 		}
@@ -459,7 +469,7 @@ func TestGroupTwoAddressedAgents(t *testing.T) {
 		t.Fatalf("Cc agent got turns")
 	}
 
-	if _, err := PostAs(st.ID, fixtureToA, "", "live answer from A"); err != nil {
+	if _, err := PostAsReply(st.ID, fixtureToA, "", dirA[0].Event.ID, "live answer from A"); err != nil {
 		t.Fatal(err)
 	}
 	dirA, _, _, _, err = UnreadRecords(st.ID, fixtureToA, 0)
@@ -526,4 +536,260 @@ type fakeRunnerFunc func(agent string) string
 
 func (f fakeRunnerFunc) Run(_ context.Context, agent string, _ []string, _ string) (string, int, error) {
 	return f(agent), 0, nil
+}
+
+// Gita point 1: An answer is tied to the room, the agent, and the exact message
+// it answers. Answering one question never clears another, also not newer mail.
+func TestGroupTwoQuestionsReplyTiedToMessage(t *testing.T) {
+	t.Run("two-questions-and-out-of-order", func(t *testing.T) {
+		chatRoomEnv(t)
+		seatEverything(t)
+		t.Setenv("BASHY_PRINCIPAL", "dhnt:person/"+fixtureHuman)
+
+		cardA := liveCardFor(t, fixtureToA, "groupreal-sock-a")
+		setupGroupRealCards(t, []room.Card{cardA})
+		steers, steerMu := captureGroupSteers(t, nil)
+
+		srv := serveTest(t)
+		st := createChatRoomForTest(t, srv, "Two questions", []string{fixtureToA}, []string{fixtureCc})
+		other := createChatRoomForTest(t, srv, "Other group", []string{fixtureToA}, []string{fixtureCc})
+
+		resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "first question ETA?"})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("post 1: %d (%s)", resp.StatusCode, raw)
+		}
+		awaitAnswers(t, &st)
+
+		resp, raw = doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "second question tests?"})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("post 2: %d (%s)", resp.StatusCode, raw)
+		}
+		awaitAnswers(t, &st)
+
+		directed, _, _, _, err := UnreadRecords(st.ID, fixtureToA, 0)
+		if err != nil || len(directed) != 2 {
+			t.Fatalf("unread before reply = %d (%+v), err=%v, want 2", len(directed), directed, err)
+		}
+		q1ID, q2ID := directed[0].Event.ID, directed[1].Event.ID
+		if q1ID == "" || q2ID == "" || q1ID == q2ID {
+			t.Fatalf("distinct message IDs required: q1=%q q2=%q", q1ID, q2ID)
+		}
+		steerMu.Lock()
+		gotSteers := append([]steerCall(nil), *steers...)
+		steerMu.Unlock()
+		if len(gotSteers) != 2 ||
+			!strings.Contains(gotSteers[0].Line, "--reply-to "+q1ID) ||
+			!strings.Contains(gotSteers[1].Line, "--reply-to "+q2ID) {
+			t.Fatalf("expected --reply-to IDs in steers: %+v", gotSteers)
+		}
+
+		// Untargeted post (no reply-to) must not clear either question.
+		if _, err := PostAs(st.ID, fixtureToA, "", "untargeted note"); err != nil {
+			t.Fatal(err)
+		}
+		directed, _, _, _, err = UnreadRecords(st.ID, fixtureToA, 0)
+		if err != nil || len(directed) != 2 {
+			t.Fatalf("untargeted post cleared unread mail: len=%d", len(directed))
+		}
+
+		// Wrong room or wrong agent cannot use q1ID.
+		if _, err := PostAsReply(other.ID, fixtureToA, "", q1ID, "wrong room"); err == nil {
+			t.Fatal("accepted reply-to from a different room")
+		}
+		if _, err := PostAsReply(st.ID, fixtureCc, "", q1ID, "cc reply"); err == nil {
+			t.Fatal("accepted reply-to from Cc agent")
+		}
+
+		// Reply to Q1 via CLI `meet tell --as ... --reply-to q1ID`: Q2 must stay unread!
+		tell := newTellCmd()
+		tell.SetArgs([]string{st.ID, "--as", fixtureToA, "--reply-to", q1ID, "ETA is 14:00"})
+		if err := tell.Execute(); err != nil {
+			t.Fatalf("meet tell --reply-to: %v", err)
+		}
+		directed, _, _, _, err = UnreadRecords(st.ID, fixtureToA, 0)
+		if err != nil || len(directed) != 1 || directed[0].Event.ID != q2ID {
+			t.Fatalf("unread after replying Q1 = %+v (err=%v), want only Q2 (%s)", directed, err, q2ID)
+		}
+
+		// Post Q3, then reply to Q3 out of order -> Q2 must STILL remain unread!
+		resp, raw = doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "third question deploy?"})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("post 3: %d (%s)", resp.StatusCode, raw)
+		}
+		awaitAnswers(t, &st)
+		directed, _, _, _, err = UnreadRecords(st.ID, fixtureToA, 0)
+		if err != nil || len(directed) != 2 {
+			t.Fatalf("unread with Q2+Q3 = %+v, want 2", directed)
+		}
+		q3ID := directed[1].Event.ID
+		if _, err := PostAsReply(st.ID, fixtureToA, "", q3ID, "deploy ready"); err != nil {
+			t.Fatal(err)
+		}
+		directed, _, _, _, err = UnreadRecords(st.ID, fixtureToA, 0)
+		if err != nil || len(directed) != 1 || directed[0].Event.ID != q2ID {
+			t.Fatalf("out-of-order reply to Q3 cleared Q2: %+v, err=%v", directed, err)
+		}
+
+		// Finally reply to Q2 -> 0 unread.
+		if _, err := PostAsReply(st.ID, fixtureToA, "", q2ID, "tests pass"); err != nil {
+			t.Fatal(err)
+		}
+		directed, _, _, _, err = UnreadRecords(st.ID, fixtureToA, 0)
+		if err != nil || len(directed) != 0 {
+			t.Fatalf("unread after answering all = %+v, err=%v, want 0", directed, err)
+		}
+	})
+
+	t.Run("copy-reply-does-not-clear-newer-mail", func(t *testing.T) {
+		chatRoomEnv(t)
+		seatEverything(t)
+		setupGroupRealCards(t, nil)
+
+		entered := make(chan struct{}, 1)
+		release := make(chan struct{})
+		var calls int
+		oldRunner := apiRunner
+		apiRunner = func() chat.Runner {
+			return concurrentCopyRunner{onRun: func() string {
+				calls++
+				if calls == 1 {
+					entered <- struct{}{}
+					<-release
+				}
+				return "copy answer"
+			}}
+		}
+		t.Cleanup(func() { apiRunner = oldRunner })
+
+		srv := serveTest(t)
+		st := createChatRoomForTest(t, srv, "Concurrent copy", []string{fixtureToB}, []string{fixtureCc})
+
+		resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "first copy question"})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("post 1: %d (%s)", resp.StatusCode, raw)
+		}
+		<-entered
+
+		// Post a second question directly while the first copy turn is in flight
+		// (without running a second turn yet, simulating newer mail arriving before reply).
+		q2, err := PostAs(st.ID, st.Human, "", "newer mail while copy runs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		close(release)
+		awaitAnswers(t, &st)
+
+		directed, _, _, _, err := UnreadRecords(st.ID, fixtureToB, 0)
+		if err != nil || len(directed) != 1 || directed[0].Event.ID != q2.ID {
+			t.Fatalf("completed copy cleared newer mail: unread=%+v err=%v, want only %s", directed, err, q2.ID)
+		}
+	})
+}
+
+type concurrentCopyRunner struct {
+	onRun func() string
+}
+
+func (b concurrentCopyRunner) Run(_ context.Context, _ string, _ []string, _ string) (string, int, error) {
+	return b.onRun(), 0, nil
+}
+
+// Gita point 3: queued, handed over but not confirmed, answered, and failed are
+// distinct states using SteerReceipt; one failed agent never hides another
+// that is still waiting, and a late answer still arrives.
+func TestGroupDeliveryStatesAndMixedFailureLateAnswer(t *testing.T) {
+	chatRoomEnv(t)
+	seatEverything(t)
+	t.Setenv("BASHY_PRINCIPAL", "dhnt:person/"+fixtureHuman)
+
+	cardA := liveCardFor(t, fixtureToA, "groupreal-sock-a")
+	cardB := liveCardFor(t, fixtureToB, "groupreal-sock-b")
+	setupGroupRealCards(t, []room.Card{cardA, cardB})
+
+	receipts := map[string]chat.SteerReceipt{
+		fixtureToA: {ID: fixtureToA, Queued: true},
+		fixtureToB: {ID: fixtureToB}, // handed over, not confirmed
+	}
+	errs := map[string]error{}
+	todaySteer = func(c room.Card, _ string, _ string) (chat.SteerReceipt, error) {
+		if e := errs[c.ID]; e != nil {
+			return chat.SteerReceipt{}, e
+		}
+		return receipts[c.ID], nil
+	}
+	briefSteer = todaySteer
+
+	srv := serveTest(t)
+	st := createChatRoomForTest(t, srv, "States check", []string{fixtureToA, fixtureToB}, []string{fixtureCc})
+	resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "check states"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("post: %d (%s)", resp.StatusCode, raw)
+	}
+	awaitAnswers(t, &st)
+
+	var dA, dB Event
+	for _, e := range mustTranscript(t, st.ID) {
+		if e.Kind == "delivery" && e.Speaker == fixtureToA {
+			dA = e
+		}
+		if e.Kind == "delivery" && e.Speaker == fixtureToB {
+			dB = e
+		}
+	}
+	if dA.Status != "queued" {
+		t.Fatalf("queued steer receipt recorded status %q, want %q", dA.Status, "queued")
+	}
+	if dB.Status != "unconfirmed" {
+		t.Fatalf("unconfirmed steer receipt recorded status %q, want %q", dB.Status, "unconfirmed")
+	}
+
+	// Mixed failure + late answer: B fails, A stays queued, note names only B,
+	// and A's late answer still arrives and clears only A's unread mail.
+	errs[fixtureToB] = errors.New("broken pipe")
+	stMix := createChatRoomForTest(t, srv, "Mixed failure", []string{fixtureToA, fixtureToB}, []string{fixtureCc})
+	resp, raw = doJSON(t, srv, "POST", "/api/rooms/"+stMix.ID+"/post", map[string]string{"text": "mixed check"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("post mixed: %d (%s)", resp.StatusCode, raw)
+	}
+	awaitAnswers(t, &stMix)
+
+	var mixA, mixB Event
+	var notes []Event
+	for _, e := range mustTranscript(t, stMix.ID) {
+		if e.Kind == "delivery" && e.Speaker == fixtureToA {
+			mixA = e
+		}
+		if e.Kind == "delivery" && e.Speaker == fixtureToB {
+			mixB = e
+		}
+		if e.Kind == "note" {
+			notes = append(notes, e)
+		}
+	}
+	if mixA.Status != "queued" || mixB.Status != "failed" {
+		t.Fatalf("mixed delivery states: A=%q B=%q, want A=queued B=failed", mixA.Status, mixB.Status)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0].Text, fixtureToB) || strings.Contains(notes[0].Text, fixtureToA) {
+		t.Fatalf("mixed failure note = %+v, want note naming only %s", notes, fixtureToB)
+	}
+
+	dirA, _, _, _, err := UnreadRecords(stMix.ID, fixtureToA, 0)
+	if err != nil || len(dirA) != 1 {
+		t.Fatalf("A unread before late answer = %+v err=%v", dirA, err)
+	}
+	ans, err := PostAsReply(stMix.ID, fixtureToA, "", dirA[0].Event.ID, "late answer from A")
+	if err != nil {
+		t.Fatalf("late answer PostAsReply: %v", err)
+	}
+	if ans.Status != "answered" {
+		t.Fatalf("late answer status = %q, want answered", ans.Status)
+	}
+	dirA, _, _, _, err = UnreadRecords(stMix.ID, fixtureToA, 0)
+	if err != nil || len(dirA) != 0 {
+		t.Fatalf("A unread after late answer = %+v err=%v", dirA, err)
+	}
+	dirB, _, _, _, err := UnreadRecords(stMix.ID, fixtureToB, 0)
+	if err != nil || len(dirB) != 1 {
+		t.Fatalf("B unread after A answered = %+v err=%v, want 1", dirB, err)
+	}
 }
