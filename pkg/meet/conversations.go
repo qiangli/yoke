@@ -160,7 +160,7 @@ func groupConversation(st *State) Conversation {
 	c := Conversation{
 		ID: "group:" + st.ID, Kind: "group", Recipients: to, Cc: cc,
 		LastActivity: st.Created, Room: st.ID,
-		Closed: st.Status == "closed" || st.Status == "abandoned",
+		Closed:  st.Status == "closed" || st.Status == "abandoned",
 		lastOwn: true, // the owner started it; nothing new yet
 	}
 	events, _ := readRoomTranscript(st.ID)
