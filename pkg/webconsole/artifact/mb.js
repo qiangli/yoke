@@ -369,7 +369,7 @@ async function send(e) {
 // never as HTML. Selecting a row continues that exact chat in Today; an
 // ended direct chat is read here, without a composer.
 
-const cv = { list: [], stamp: "", chosen: false };
+const cv = { list: [], stamp: "", chosen: false, editing: false };
 
 function postFilterInHash() {
   const f = readHash();
@@ -414,14 +414,60 @@ function conversationRow(c) {
   if (c.closed) side.append(el("span", "cv-closed", "Closed"));
   side.append(el("time", "cv-at", when(c.last_activity)));
   side.lastChild.dateTime = c.last_activity || "";
+  const rename = el("button", "cv-rename", "Rename");
+  rename.type = "button";
+  rename.setAttribute("aria-label", "Rename " + c.title);
+  rename.addEventListener("click", () => editTitle(row, c));
+  side.append(rename);
   row.append(open, side);
   return row;
 }
 
-function drawConversations() {
+// Rename changes only the owner's local title: no message, order or ID
+// changes and nothing is sent. An empty title brings back the automatic one.
+function editTitle(row, c) {
+  if (row.querySelector(".cv-edit")) return;
+  const form = el("form", "cv-edit");
+  const input = el("input");
+  input.value = c.title;
+  input.maxLength = 80;
+  input.setAttribute("aria-label", "Title");
+  const save = el("button", "btn primary", "Save");
+  save.type = "submit";
+  const cancel = el("button", "btn", "Cancel");
+  cancel.type = "button";
+  const note = el("span", "cv-who");
+  form.append(input, save, cancel, note);
+  const close = () => { form.remove(); cv.editing = false; drawConversations(true); };
+  cancel.addEventListener("click", close);
+  input.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    save.disabled = true;
+    const res = await fetch(url("api/today/conversations/title"), {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: c.id, title: input.value }),
+    }).catch(() => null);
+    const d = res ? await res.json().catch(() => ({})) : {};
+    save.disabled = false;
+    if (!res || !res.ok) {
+      note.textContent = d.error || "The title was not saved.";
+      return;
+    }
+    cv.list = cv.list.map((x) => (x.id === c.id ? d.conversation : x));
+    close();
+  });
+  cv.editing = true;
+  row.append(form);
+  input.focus();
+  input.select();
+}
+
+function drawConversations(force) {
   const list = $("cv-list");
   const stamp = JSON.stringify(cv.list);
-  if (stamp === cv.stamp && list.childElementCount) return;
+  if (cv.editing || (!force && stamp === cv.stamp && list.childElementCount)) return;
   cv.stamp = stamp;
   if (!cv.list.length) {
     list.replaceChildren(el("p", "empty", "No conversations on this computer yet."));
@@ -479,7 +525,10 @@ async function readClosed(c) {
 function init() {
   let tab = "conversations";
   try { tab = sessionStorage.getItem("mb.tab") || tab; } catch (_) {}
-  if (postFilterInHash()) tab = "posts";
+  // A filtered board link opens Posts; a reload keeps the tab chosen.
+  let reload = false;
+  try { reload = performance.getEntriesByType("navigation")[0]?.type === "reload"; } catch (_) {}
+  if (postFilterInHash() && !reload) tab = "posts";
   $("tab-posts").addEventListener("click", () => showTab("posts", true));
   $("tab-conversations").addEventListener("click", () => showTab("conversations", true));
   addEventListener("hashchange", () => { if (postFilterInHash()) showTab("posts", false); });

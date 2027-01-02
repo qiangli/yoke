@@ -596,6 +596,7 @@ body.no-needs.no-stats #top-strip { display: none !important; }
 .cv-title { font-weight: 600; font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cv-who { font-size: .78rem; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cv-side { grid-column: 2; display: flex; align-items: center; gap: .4rem; font-size: .75rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) { .cv-side { flex-direction: column; align-items: flex-end; gap: .2rem; } .cv-row { align-items: start; } }
 .cv-closed { border: 1px solid var(--border); border-radius: .3rem; padding: 0 .35rem; font-size: .68rem; }
 .cv-rename { font: inherit; font-size: .72rem; color: var(--muted-foreground); background: none; border: 1px solid var(--border); border-radius: .35rem; padding: .1rem .4rem; cursor: pointer; }
 .cv-edit { grid-column: 1 / -1; display: flex; gap: .4rem; margin-top: .35rem; }

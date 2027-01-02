@@ -208,6 +208,43 @@ func TestDOMMessageConversations(t *testing.T) {
 				chromedp.Poll(`!document.querySelector('#mb-conversations').hidden&&document.querySelectorAll('#cv-list .cv-row').length===5`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 			)
 
+			// Rename: a local title, drawn as text, that survives a reload
+			// and changes neither order nor ID; Cancel changes nothing.
+			useChat(t, ctx,
+				clickStill(`.cv-row[data-conversation="group:room-a"] .cv-rename`),
+				chromedp.WaitVisible(`.cv-row[data-conversation="group:room-a"] .cv-edit input`, chromedp.ByQuery),
+				chromedp.Click(`.cv-row[data-conversation="group:room-a"] .cv-edit .btn:not(.primary)`, chromedp.ByQuery),
+				chromedp.Poll(`!document.querySelector('.cv-edit')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+				clickStill(`.cv-row[data-conversation="group:room-a"] .cv-rename`),
+				chromedp.WaitVisible(`.cv-row[data-conversation="group:room-a"] .cv-edit input`, chromedp.ByQuery),
+				chromedp.SetValue(`.cv-row[data-conversation="group:room-a"] .cv-edit input`, "Release <b>plan</b>", chromedp.ByQuery),
+				chromedp.Click(`.cv-row[data-conversation="group:room-a"] .cv-edit .btn.primary`, chromedp.ByQuery),
+				chromedp.Poll(`!document.querySelector('.cv-edit')&&document.querySelector('.cv-row[data-conversation="group:room-a"] .cv-title').textContent==='Release <b>plan</b>'`,
+					nil, chromedp.WithPollingTimeout(5*time.Second)),
+				chromedp.Reload(),
+				chromedp.Poll(`[...document.querySelectorAll('#cv-list .cv-row')].map(r=>r.dataset.conversation).join(',')==='group:room-b,direct:key-ada,group:room-a,group:room-c,direct:key-dora'&&
+					document.querySelector('.cv-row[data-conversation="group:room-a"] .cv-title').textContent==='Release <b>plan</b>'&&
+					!document.querySelector('#cv-list b')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+			)
+			maybeCaptureChatmailShot(t, ctx, fmt.Sprintf("messages-renamed-%d.png", width))
+			fix.mu.Lock()
+			renames := strings.Join(fix.renames, ",")
+			fix.mu.Unlock()
+			if renames != "group:room-a=Release <b>plan</b>" {
+				t.Fatalf("renames = %q", renames)
+			}
+			// The renamed group opens in Today and its way back carries the
+			// local title.
+			useChat(t, ctx,
+				clickStill(`.cv-row[data-conversation="group:room-a"] .cv-open`), leavePage(),
+				chromedp.Poll(`document.querySelector('#today-chat-list')?.innerText.includes('Answer in room-a')`, nil, chromedp.WithPollingTimeout(8*time.Second)),
+				clickStill(`#today-chat-recipients .tc-rcpt-summary button.tc-chip-name[data-member="biba"]`),
+				chromedp.Poll(`!document.querySelector('#today-chat-back').hidden&&document.querySelector('#today-chat-back-title').textContent==='Release <b>plan</b>'`,
+					nil, chromedp.WithPollingTimeout(5*time.Second)),
+				chromedp.Navigate(base+"/mb/"),
+				chromedp.Poll(`document.querySelectorAll('#cv-list .cv-row').length===5`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+			)
+
 			// The second group continues in Today, in that exact room.
 			useChat(t, ctx,
 				clickStill(`.cv-row[data-conversation="group:room-b"] .cv-open`), leavePage(),
@@ -232,7 +269,7 @@ func TestDOMMessageConversations(t *testing.T) {
 			fix.mu.Lock()
 			opens := strings.Join(fix.opens, ",")
 			fix.mu.Unlock()
-			if posts+creates+dm != 0 || opens != "group:room-b,direct:key-ada" {
+			if posts+creates+dm != 0 || opens != "group:room-a,group:room-b,direct:key-ada" {
 				t.Fatalf("opening sent something or skipped the check: posts=%d creates=%d dm=%d opens=%s", posts, creates, dm, opens)
 			}
 		})

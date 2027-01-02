@@ -5,6 +5,7 @@ package webconsole
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -72,7 +73,14 @@ func TestConversationAccess(t *testing.T) {
 	conversationStore(t)
 	const host, origin = "127.0.0.1:8080", "http://127.0.0.1:8080"
 	do := func(path string, cookie *http.Cookie, mutate func(*http.Request)) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodGet, "http://"+host+path, nil)
+		method, body := http.MethodGet, ""
+		if path == "rename" {
+			method, path, body = http.MethodPost, "/api/today/conversations/title", `{"id":"group:g-one","title":"Taken over"}`
+		}
+		r := httptest.NewRequest(method, "http://"+host+path, strings.NewReader(body))
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
 		r.RemoteAddr, r.Host = "127.0.0.1:5555", host
 		r.Header.Set("Origin", origin)
 		if cookie != nil {
@@ -153,13 +161,33 @@ func TestConversationAccess(t *testing.T) {
 		"foreign origin":         {ownerCookie, func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }},
 	}
 	for name, c := range refused {
-		for _, path := range []string{"/api/today/conversations", open} {
+		for _, path := range []string{"/api/today/conversations", open, "rename"} {
 			w := do(path, c.cookie, c.mutate)
 			if w.Code == http.StatusOK || strings.Contains(w.Body.String(), "key-ada") || strings.Contains(w.Body.String(), "PRIVATE") ||
 				strings.Contains(w.Body.String(), "group question") {
 				t.Fatalf("%s got %s: %d %s", name, path, w.Code, w.Body.String())
 			}
 		}
+	}
+
+	// Nobody but the owner renamed anything; the owner can, only their own.
+	if w := do("/api/today/conversations", ownerCookie, nil); strings.Contains(w.Body.String(), "Taken over") {
+		t.Fatalf("a refused caller renamed: %s", w.Body.String())
+	}
+	post := func(body string) *httptest.ResponseRecorder {
+		return do("", ownerCookie, func(r *http.Request) {
+			r.Method, r.URL.Path, r.Body = http.MethodPost, "/api/today/conversations/title", io.NopCloser(strings.NewReader(body))
+		})
+	}
+	if w := post(`{"id":"group:g-mallory","title":"mine"}`); w.Code != http.StatusNotFound {
+		t.Fatalf("owner renamed another person's group: %d %s", w.Code, w.Body.String())
+	}
+	if w := post(`{"id":"group:g-one","title":"<i>First</i>"}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"renamed":true`) {
+		t.Fatalf("owner rename = %d %s", w.Code, w.Body.String())
+	}
+	if w := do("/api/today/conversations", ownerCookie, nil); !strings.Contains(w.Body.String(), `"title":"\u003ci\u003eFirst\u003c/i\u003e"`) ||
+		!strings.Contains(w.Body.String(), `"direct:key-ada"`) {
+		t.Fatalf("renamed title not kept: %s", w.Body.String())
 	}
 
 	// Direct chats never appear to a group or on the board.

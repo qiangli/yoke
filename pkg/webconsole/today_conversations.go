@@ -4,7 +4,9 @@
 package webconsole
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -71,4 +73,33 @@ func (s *server) handleConversationOpen(w http.ResponseWriter, r *http.Request) 
 		body["messages"] = msgs
 	}
 	writeJSON(w, http.StatusOK, body)
+}
+
+// POST /api/today/conversations/title {"id","title"} sets the owner's local
+// title; an empty title restores the automatic one. It changes no message,
+// order or ID and sends nothing.
+func (s *server) handleConversationTitle(w http.ResponseWriter, r *http.Request) {
+	owner, ok := s.conversationOwner(w, r, true)
+	if !ok {
+		return
+	}
+	var body struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Send an id and a title."})
+		return
+	}
+	c, err := meet.RenameConversation(owner, strings.TrimSpace(body.ID), body.Title)
+	if errors.Is(err, meet.ErrNoConversation) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "This conversation is not available."})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "The title was not saved. Use at most 80 characters."})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversation": c})
 }
