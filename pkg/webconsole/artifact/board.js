@@ -2023,7 +2023,9 @@ function init() {
   state.runbook = params.get("runbook") || "";
   restoreFilter(params);
   writeHash();
-  window.bashyFacet.bind($("f-private"));
+  // The Today board frame inlines this file without facet.js (and without
+  // the switch): there the page is the owner's view and has nothing to bind.
+  window.bashyFacet?.bind($("f-private"));
   $("f-all").checked = state.all;
   $("f-all").addEventListener("change", () => {
     state.all = $("f-all").checked;

@@ -21,7 +21,8 @@
   // "Show private": the Sprint page's switch, remembered in this browser.
   // Off, the server leaves private sprints and members' work out of the record.
   // (facet.js adds facet=visitor to every request of this page.)
-  window.bashyFacet.bind(document.getElementById('team-private-box'));
+  // The Today board frame inlines this file without facet.js: nothing to bind.
+  window.bashyFacet?.bind(document.getElementById('team-private-box'));
 
   let pendingAction = null;
   let openRole = '';
