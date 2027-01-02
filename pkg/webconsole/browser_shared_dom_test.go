@@ -28,7 +28,9 @@
 // The five tests in fullChromeTests depend on one of those. They, and only
 // they, get the second allowed program: the checksum-pinned Chrome for
 // Testing "chrome" of the same build (binmgr.ChromeForTestingTool), started
-// with --headless=new so it opens no window. It has its own shared process.
+// with --headless=new so it opens no window. It has its own shared process,
+// and it keeps each test's browser context until the program ends (see
+// newTab: closing a window crashes it on a macOS host without a display).
 // An installed Chrome (Google Chrome.app) is never started.
 
 package webconsole
@@ -305,20 +307,6 @@ func (b *pageBrowser) sharedRoot(t testing.TB) context.Context {
 		stopAlloc()
 		t.Fatalf("start the shared %s: %v", b.name, err)
 	}
-	if b == fullBrowser {
-		// Chrome for Testing quits when its last window closes, and each
-		// test's browser context closes its own window when it ends. One
-		// kept window (no test closes it) keeps the process for the next
-		// test. With --headless=new it is never shown.
-		ctx, cancel := context.WithTimeout(root, 30*time.Second)
-		_, err := target.CreateTarget("about:blank").WithNewWindow(true).Do(cdp.WithExecutor(ctx, chromedp.FromContext(root).Browser))
-		cancel()
-		if err != nil {
-			stopRoot()
-			stopAlloc()
-			t.Fatalf("kept window of the shared %s: %v", b.name, err)
-		}
-	}
 	b.root = root
 	b.stop = func() { stopRoot(); stopAlloc() }
 	b.launches++
@@ -362,55 +350,49 @@ func newTestTab(t testing.TB) (context.Context, context.CancelFunc) {
 }
 
 // newTab opens a tab in a fresh browser context of this program's shared
-// process. The returned cancel closes the tab and disposes the context; it
-// may be called more than once.
+// process. The returned cancel closes the tab; it may be called more than
+// once.
 //
-// Chrome for Testing with --headless=new keeps windows: a browser context
-// has none until a tab is opened in a new window, and Target.createTarget
-// without newWindow then fails with "Failed to open new tab - no browser is
-// open" (chromedp's own WithNewBrowserContext never sets it). So for the
-// full browser the helper creates the context and its first tab itself, in
-// a new (invisible) window. Tabs the test opens later from this tab land in
-// the same context and window, where they can be behind one another, which
-// is what the five need. chrome-headless-shell has no windows and keeps
-// chromedp's way.
+// chrome-headless-shell has no windows: chromedp's own WithNewBrowserContext
+// serves, and the cancel disposes the context too.
+//
+// Chrome for Testing with --headless=new keeps windows, and that needs two
+// things chromedp does not do:
+//   - a fresh browser context has no window, and Target.createTarget without
+//     newWindow fails there with "Failed to open new tab - no browser is
+//     open". The helper opens the context's first tab in a new (invisible)
+//     window itself, and the test's tab beside it in that window; tabs the
+//     test opens from its tab join the same context and window, where they
+//     can be behind one another, which is what the five need.
+//   - closing a window crashes it on a macOS host without a display (SIGSEGV
+//     after "CVDisplayLinkCreateWithCGDisplay failed", seen on the test host
+//     2 Jan 2027, build 156), so the shared process died after every test.
+//     The first tab therefore stays, and the context with it, until the
+//     program ends: the cancel closes only the test's tab. Each test still
+//     gets its own context; there are only the five.
 func (b *pageBrowser) newTab(t testing.TB) (context.Context, context.CancelFunc) {
 	t.Helper()
 	root := b.sharedRoot(t)
 	if b != fullBrowser {
 		return chromedp.NewContext(root, chromedp.WithNewBrowserContext())
 	}
-	browser := chromedp.FromContext(root).Browser
 	ctx, cancel := context.WithTimeout(root, 30*time.Second)
 	defer cancel()
-	exec := cdp.WithExecutor(ctx, browser)
+	exec := cdp.WithExecutor(ctx, chromedp.FromContext(root).Browser)
 	id, err := target.CreateBrowserContext().WithDisposeOnDetach(true).Do(exec)
 	if err != nil {
 		t.Fatalf("new browser context in the shared %s: %v", b.name, err)
 	}
-	dispose := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = target.DisposeBrowserContext(id).Do(cdp.WithExecutor(ctx, browser))
+	if _, err := target.CreateTarget("about:blank").WithBrowserContextID(id).WithNewWindow(true).Do(exec); err != nil {
+		t.Fatalf("window of a new browser context in the shared %s: %v", b.name, err)
 	}
-	pageID, err := target.CreateTarget("about:blank").WithBrowserContextID(id).WithNewWindow(true).Do(exec)
+	pageID, err := target.CreateTarget("about:blank").WithBrowserContextID(id).Do(exec)
 	if err != nil {
-		dispose()
-		t.Fatalf("first tab of a new browser context in the shared %s: %v", b.name, err)
+		t.Fatalf("tab of a new browser context in the shared %s: %v", b.name, err)
 	}
 	tab, closeTab := chromedp.NewContext(root, chromedp.WithTargetID(pageID))
 	// WithTargetID leaves the context's BrowserContextID empty; set it so
 	// chromedp.NewContext(tab) opens further tabs in this context.
 	chromedp.FromContext(tab).BrowserContextID = id
-	var once sync.Once
-	return tab, func() {
-		once.Do(func() {
-			// chromedp.Cancel waits until the tab is closed; the plain
-			// cancel func closes it later, racing the dispose below.
-			if err := chromedp.Cancel(tab); err != nil {
-				closeTab()
-			}
-			dispose()
-		})
-	}
+	return tab, closeTab
 }
