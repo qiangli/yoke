@@ -331,7 +331,10 @@ func TestCopySheetRequiredAndDuplicateLabels(t *testing.T) {
 	if !strings.Contains(s, `id="start-over"`) || !strings.Contains(s, `role="status"`) || !strings.Contains(s, "Copy again") {
 		t.Fatalf("missing copy-again/start-over/status controls:\n%s", s)
 	}
-	if strings.Count(s, "data-k=\"Billing\x1fName\"") != 1 || strings.Count(s, "data-k=\"Shipping\x1fName\"") != 1 {
-		t.Fatalf("expected distinct section-qualified data-k keys:\n%s", s)
+	if strings.Count(s, `data-k="s0-f0"`) != 1 || strings.Count(s, `data-k="s1-f0"`) != 1 || strings.Count(s, `data-k="s1-f1"`) != 1 {
+		t.Fatalf("expected distinct section-and-position data-k keys:\n%s", s)
+	}
+	if strings.Contains(s, `data-k="Billing`) || strings.Contains(s, `data-k="Shipping`) || strings.Contains(s, `data-k="Name`) {
+		t.Fatalf("data-k should not embed section or field names:\n%s", s)
 	}
 }

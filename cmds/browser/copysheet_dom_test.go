@@ -104,11 +104,11 @@ func TestDOMCopySheetCopyAgainRequiredReloadStartOverAndRefused(t *testing.T) {
 
 	// 1. Initial state: 0 of 6 copied, 3 required left with jump links, Start over hidden.
 	var state struct {
-		Progress   string   `json:"progress"`
-		ReqStatus  string   `json:"reqStatus"`
-		ReqLinks   []string `json:"reqLinks"`
-		StartHide  bool     `json:"startHide"`
-		LinksHref  []string `json:"linksHref"`
+		Progress  string   `json:"progress"`
+		ReqStatus string   `json:"reqStatus"`
+		ReqLinks  []string `json:"reqLinks"`
+		StartHide bool     `json:"startHide"`
+		LinksHref []string `json:"linksHref"`
 	}
 	runCopySheetStep(t, ctx, "check initial state",
 		chromedp.Evaluate(`({
@@ -204,10 +204,10 @@ func TestDOMCopySheetCopyAgainRequiredReloadStartOverAndRefused(t *testing.T) {
 
 	// 6. Reload survival: all 3 marks, count, All required fields copied, last highlight, Copy again buttons survive.
 	var reloadState struct {
-		Progress  string `json:"progress"`
-		ReqStatus string `json:"reqStatus"`
-		DoneCount int    `json:"doneCount"`
-		LastID    string `json:"lastID"`
+		Progress  string   `json:"progress"`
+		ReqStatus string   `json:"reqStatus"`
+		DoneCount int      `json:"doneCount"`
+		LastID    string   `json:"lastID"`
 		Btns      []string `json:"btns"`
 	}
 	runCopySheetStep(t, ctx, "reload sheet and check persisted marks",
@@ -330,5 +330,202 @@ func TestDOMCopySheetCopyAgainRequiredReloadStartOverAndRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+func TestDOMCopySheetRepeatedAndSuffixLabels(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	svc := live.New(port)
+	if err := svc.EnsureReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	s := &copySheet{
+		Title: "Address labels",
+		Sections: []copySection{{
+			Fields: []copyField{
+				{Label: "Address", Value: "100 First St"},
+				{Label: "Address", Value: "200 Second St"},
+				{Label: "Address#2", Value: "300 Third St", Required: true},
+			},
+		}},
+	}
+	if err := os.MkdirAll(live.SheetDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(live.SheetDir(), fmt.Sprintf("dom-addr-labels-%d.html", time.Now().UnixNano()))
+	if err := os.WriteFile(path, []byte(renderCopySheet(s, nil, false)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(path) })
+
+	body, _ := json.Marshal(map[string]string{"path": path})
+	resp, err := http.Post(fmt.Sprintf("http://127.0.0.1:%d/sheet", port), "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reg struct{ URL string }
+	_ = json.NewDecoder(resp.Body).Decode(&reg)
+	resp.Body.Close()
+	if reg.URL == "" {
+		t.Fatalf("register sheet: %s", resp.Status)
+	}
+
+	ctx, _ := newHeadlessShellTab(t)
+	origin := fmt.Sprintf("http://127.0.0.1:%d", port)
+	focusCopySheet(t, ctx, reg.URL, origin)
+
+	var keys []string
+	var initState struct {
+		Progress  string   `json:"progress"`
+		ReqStatus string   `json:"reqStatus"`
+		ReqLinks  []string `json:"reqLinks"`
+		ReqHrefs  []string `json:"reqHrefs"`
+	}
+	runCopySheetStep(t, ctx, "check initial keys and required state",
+		chromedp.Evaluate(`Array.from(document.querySelectorAll('.f[data-k]')).map(f => f.dataset.k)`, &keys),
+		chromedp.Evaluate(`({
+			progress: document.getElementById('progress').textContent,
+			reqStatus: document.getElementById('req-status').textContent,
+			reqLinks: Array.from(document.querySelectorAll('#req-links a')).map(a => a.textContent),
+			reqHrefs: Array.from(document.querySelectorAll('#req-links a')).map(a => a.getAttribute('href'))
+		})`, &initState),
+	)
+	if len(keys) != 3 || keys[0] == keys[1] || keys[1] == keys[2] || keys[0] == keys[2] {
+		t.Fatalf("expected 3 distinct data-k keys, got %v", keys)
+	}
+	for _, k := range keys {
+		if strings.Contains(k, "Address") {
+			t.Fatalf("data-k should not be built from label %q: %v", k, keys)
+		}
+	}
+	if initState.Progress != "0 of 3 copied" || initState.ReqStatus != "1 required left:" || strings.Join(initState.ReqLinks, ",") != "Address#2" || strings.Join(initState.ReqHrefs, ",") != "#f-2" {
+		t.Fatalf("unexpected initial state: %+v", initState)
+	}
+
+	// Copy the second Address field (#f-1).
+	var clipVal, storageVal string
+	var afterCopy struct {
+		Progress  string `json:"progress"`
+		ReqStatus string `json:"reqStatus"`
+		F1Done    bool   `json:"f1Done"`
+		F1Last    bool   `json:"f1Last"`
+		F2Done    bool   `json:"f2Done"`
+		F2Last    bool   `json:"f2Last"`
+	}
+	runCopySheetStep(t, ctx, "copy second Address field",
+		chromedp.Click(`#f-1 .copy`, chromedp.ByQuery),
+		chromedp.Poll(`document.getElementById('progress').textContent === '1 of 3 copied'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Evaluate(`navigator.clipboard.readText()`, &clipVal, func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }),
+		chromedp.Evaluate(`localStorage.getItem('bashy-copysheet:' + location.pathname) || ''`, &storageVal),
+		chromedp.Evaluate(`({
+			progress: document.getElementById('progress').textContent,
+			reqStatus: document.getElementById('req-status').textContent,
+			f1Done: document.getElementById('f-1').classList.contains('done'),
+			f1Last: document.getElementById('f-1').classList.contains('last'),
+			f2Done: document.getElementById('f-2').classList.contains('done'),
+			f2Last: document.getElementById('f-2').classList.contains('last')
+		})`, &afterCopy),
+	)
+	if clipVal != "200 Second St" || afterCopy.Progress != "1 of 3 copied" || afterCopy.ReqStatus != "1 required left:" || !afterCopy.F1Done || !afterCopy.F1Last || afterCopy.F2Done || afterCopy.F2Last {
+		t.Fatalf("unexpected state after copying second field: clip=%q state=%+v", clipVal, afterCopy)
+	}
+	if strings.Contains(storageVal, "Address") {
+		t.Fatalf("storage should not persist field labels: %s", storageVal)
+	}
+
+	// Reload: only the second field (#f-1) must stay marked; Address#2 (#f-2) must remain required and unmarked.
+	var afterReload struct {
+		Progress  string   `json:"progress"`
+		ReqStatus string   `json:"reqStatus"`
+		ReqLinks  []string `json:"reqLinks"`
+		LastCount int      `json:"lastCount"`
+		F0Done    bool     `json:"f0Done"`
+		F1Done    bool     `json:"f1Done"`
+		F1Last    bool     `json:"f1Last"`
+		F1Btn     string   `json:"f1Btn"`
+		F2Done    bool     `json:"f2Done"`
+		F2Last    bool     `json:"f2Last"`
+		F2Btn     string   `json:"f2Btn"`
+	}
+	runCopySheetStep(t, ctx, "reload sheet and check only second field is marked",
+		chromedp.Reload(),
+		chromedp.Poll(`document.getElementById('progress') && document.getElementById('progress').textContent !== ''`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Evaluate(`({
+			progress: document.getElementById('progress').textContent,
+			reqStatus: document.getElementById('req-status').textContent,
+			reqLinks: Array.from(document.querySelectorAll('#req-links a')).map(a => a.textContent),
+			lastCount: document.querySelectorAll('.f.last').length,
+			f0Done: document.getElementById('f-0').classList.contains('done'),
+			f1Done: document.getElementById('f-1').classList.contains('done'),
+			f1Last: document.getElementById('f-1').classList.contains('last'),
+			f1Btn: document.querySelector('#f-1 .copy').textContent,
+			f2Done: document.getElementById('f-2').classList.contains('done'),
+			f2Last: document.getElementById('f-2').classList.contains('last'),
+			f2Btn: document.querySelector('#f-2 .copy').textContent
+		})`, &afterReload),
+	)
+	if afterReload.Progress != "1 of 3 copied" || afterReload.ReqStatus != "1 required left:" || strings.Join(afterReload.ReqLinks, ",") != "Address#2" ||
+		afterReload.LastCount != 1 || afterReload.F0Done || !afterReload.F1Done || !afterReload.F1Last || afterReload.F1Btn != "Copy again" ||
+		afterReload.F2Done || afterReload.F2Last || afterReload.F2Btn != "Copy" {
+		t.Fatalf("reload mismatch: %+v", afterReload)
+	}
+
+	// Start over clears marks and stays cleared on reload.
+	var afterReset struct {
+		Progress  string   `json:"progress"`
+		ReqStatus string   `json:"reqStatus"`
+		ReqLinks  []string `json:"reqLinks"`
+		DoneCount int      `json:"doneCount"`
+		LastCount int      `json:"lastCount"`
+		Storage   string   `json:"storage"`
+	}
+	runCopySheetStep(t, ctx, "start over and reload",
+		chromedp.Click(`#start-over`, chromedp.ByQuery),
+		chromedp.Poll(`document.getElementById('progress').textContent === '0 of 3 copied'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Reload(),
+		chromedp.Poll(`document.getElementById('progress') && document.getElementById('progress').textContent === '0 of 3 copied'`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Evaluate(`({
+			progress: document.getElementById('progress').textContent,
+			reqStatus: document.getElementById('req-status').textContent,
+			reqLinks: Array.from(document.querySelectorAll('#req-links a')).map(a => a.textContent),
+			doneCount: document.querySelectorAll('.f.done').length,
+			lastCount: document.querySelectorAll('.f.last').length,
+			storage: localStorage.getItem('bashy-copysheet:' + location.pathname) || ''
+		})`, &afterReset),
+	)
+	if afterReset.Progress != "0 of 3 copied" || afterReset.ReqStatus != "1 required left:" || strings.Join(afterReset.ReqLinks, ",") != "Address#2" ||
+		afterReset.DoneCount != 0 || afterReset.LastCount != 0 || afterReset.Storage != "" {
+		t.Fatalf("start over reload mismatch: %+v", afterReset)
+	}
+
+	// Restored marks must be checked by exact boolean true, not truthy strings or numbers.
+	var nonBool struct {
+		Progress  string `json:"progress"`
+		ReqStatus string `json:"reqStatus"`
+		DoneCount int    `json:"doneCount"`
+		LastCount int    `json:"lastCount"`
+	}
+	runCopySheetStep(t, ctx, "reject non-boolean restored marks on reload",
+		chromedp.Evaluate(fmt.Sprintf(`localStorage.setItem('bashy-copysheet:' + location.pathname, JSON.stringify({copied:{%q:"true",%q:1},last:%q}))`, keys[2], keys[0], keys[2]), nil),
+		chromedp.Reload(),
+		chromedp.Poll(`document.getElementById('progress') && document.getElementById('progress').textContent !== ''`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Evaluate(`({
+			progress: document.getElementById('progress').textContent,
+			reqStatus: document.getElementById('req-status').textContent,
+			doneCount: document.querySelectorAll('.f.done').length,
+			lastCount: document.querySelectorAll('.f.last').length
+		})`, &nonBool),
+	)
+	if nonBool.Progress != "0 of 3 copied" || nonBool.ReqStatus != "1 required left:" || nonBool.DoneCount != 0 || nonBool.LastCount != 0 {
+		t.Fatalf("non-boolean restored marks should not be accepted: %+v", nonBool)
 	}
 }

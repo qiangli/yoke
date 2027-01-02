@@ -233,21 +233,12 @@ button.ghost{background:transparent;color:var(--acc);box-shadow:inset 0 0 0 1px 
 	}
 	b.WriteString(`<div class="bar" id="bar"><div class="bar-top"><span class="progress" id="progress"></span><span class="req-status" id="req-status" hidden></span><button type="button" class="ghost reset" id="start-over" hidden>Start over</button></div><div class="req-links" id="req-links" hidden></div><p class="status" id="status" role="status" aria-live="polite" aria-atomic="true"></p></div>`)
 	n, fid := 0, 0
-	seenKeys := map[string]int{}
-	for _, sec := range s.Sections {
+	for si, sec := range s.Sections {
 		if sec.Name != "" {
 			fmt.Fprintf(&b, `<h2>%s</h2>`, esc(sec.Name))
 		}
-		for _, f := range sec.Fields {
-			baseKey := f.Label
-			if sec.Name != "" {
-				baseKey = sec.Name + "\x1f" + f.Label
-			}
-			seenKeys[baseKey]++
-			key := baseKey
-			if seenKeys[baseKey] > 1 {
-				key = fmt.Sprintf("%s#%d", baseKey, seenKeys[baseKey])
-			}
+		for fi, f := range sec.Fields {
+			key := fmt.Sprintf("s%d-f%d", si, fi)
 			reqAttr, reqTag := "", ""
 			if f.Required {
 				reqAttr = ` data-required`
@@ -271,7 +262,7 @@ button.ghost{background:transparent;color:var(--acc);box-shadow:inset 0 0 0 1px 
 	}
 	b.WriteString(`</main><script>
 const KEY='bashy-copysheet:'+location.pathname;
-function load(){try{const raw=JSON.parse(localStorage.getItem(KEY)||'{}');if(raw&&typeof raw==='object'&&raw.copied&&typeof raw.copied==='object')return {copied:raw.copied,last:typeof raw.last==='string'?raw.last:''};}catch(e){}return {copied:{},last:''};}
+function load(){try{const raw=JSON.parse(localStorage.getItem(KEY)||'{}');if(raw&&typeof raw==='object'&&raw.copied&&typeof raw.copied==='object'&&!Array.isArray(raw.copied)){const copied=Object.create(null);for(const k of Object.keys(raw.copied)){if(raw.copied[k]===true)copied[k]=true;}return {copied,last:typeof raw.last==='string'?raw.last:''};}}catch(e){}return {copied:Object.create(null),last:''};}
 function save(d){try{if(!d.last&&Object.keys(d.copied).length===0)localStorage.removeItem(KEY);else localStorage.setItem(KEY,JSON.stringify({copied:d.copied,last:d.last}));}catch(e){}}
 const state=load();
 try{const y=sessionStorage.getItem(KEY+':y');if(y)scrollTo(0,+y);addEventListener('scroll',()=>sessionStorage.setItem(KEY+':y',scrollY))}catch(e){}
@@ -319,11 +310,11 @@ async function copyFieldText(f,btn){
   if(!document.execCommand('copy'))throw new Error('refused');sel.removeAllRanges();copied(btn);}catch(_){copyRefused(label);}
 }
 startOverBtn.addEventListener('click',()=>{
- state.copied={};state.last='';save(state);
+ state.copied=Object.create(null);state.last='';save(state);
  fields.forEach(f=>{f.classList.remove('done','last');const btn=f.querySelector('.copy');clearTimeout(feedbackTimers.get(btn));btn.classList.remove('ok');setBtnLabel(btn,'Copy',fieldLabel(f));});
  updateSummary();announce('Cleared copy marks, 0 of '+total+' copied',false);
 });
-fields.forEach(f=>{if(state.copied[f.dataset.k])markDone(f);});
+fields.forEach(f=>{if(state.copied[f.dataset.k]===true)markDone(f);});
 applyLast();
 updateSummary();
 // Secrets by reference: the value comes from the bashy hub on a click and is
