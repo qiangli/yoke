@@ -1226,6 +1226,22 @@
     const t = String(text || '').replace(/\s+/g, ' ').trim();
     return t.length > max ? t.slice(0, max - 1).trimEnd() + '…' : t;
   }
+  // A meeting is ended when closed or abandoned (A-266): read-only, marked
+  // closed, no composer. Its own status stays as it is.
+  const roomEnded = room => room?.status === 'closed' || room?.status === 'abandoned';
+  // The owner's renamed titles, by durable room ID, from the one record
+  // behind Messages (A-263); nothing is kept in the page. A room without a
+  // local title keeps its automatic one (meetingTitle).
+  async function ownerRoomTitles() {
+    const titles = new Map();
+    if (!canUseLocalRooms()) return titles;
+    const res = await fetch('/api/today/conversations', {cache: 'no-store', credentials: 'same-origin'}).catch(() => null);
+    const body = res?.ok ? await res.json().catch(() => null) : null;
+    for (const c of Array.isArray(body?.conversations) ? body.conversations : [])
+      if (c?.kind === 'group' && c.room && c.renamed && c.title) titles.set(c.room, String(c.title));
+    return titles;
+  }
+  const titledRoom = (room, titles) => room && {...room, title: titles.get(room.id) || ''};
   function meetingTitle(room, events = []) {
     if (!room) return 'Conversation';
     if (room.title) return shortTitle(room.title);
@@ -1244,7 +1260,9 @@
   function drawBack() {
     const show = !!backTo && canUseLocalRooms() && !roomMode;
     backBar.hidden = !show;
-    backTitle.textContent = show ? backTo.title || 'Conversation' : '';
+    // A title renamed since the tap wins over the one kept for the tab.
+    const renamed = show ? openRooms.find(r => r.id === backTo.id)?.title : '';
+    backTitle.textContent = show ? (renamed && shortTitle(renamed)) || backTo.title || 'Conversation' : '';
     backTitle.title = backTitle.textContent;
   }
   async function fetchRoom(id) {
@@ -1254,7 +1272,7 @@
     if (!res?.ok) return null;
     const body = await res.json().catch(() => null);
     const room = body?.state || (body?.id ? body : null);
-    return room?.id === id ? room : null;
+    return room?.id === id ? titledRoom(room, await ownerRoomTitles()) : null;
   }
   backButton.onclick = async () => {
     const target = backTo;
@@ -1339,7 +1357,7 @@
     return (room.chat_cc || []).some(n => String(n).toLowerCase() === low);
   }
   function roomWriters(room, events) {
-    if (!room || room.status === 'closed') return [];
+    if (!room || roomEnded(room)) return [];
     const idx = events.findLastIndex(e => e?.kind === 'human');
     if (idx < 0) return [];
     const at = postedAt(events[idx]);
@@ -1773,7 +1791,7 @@
 
     if (roomMode === 'room' && activeRoom) {
       const chatTo = uniqueNames(activeRoom.chat_to || []);
-      const closed = activeRoom.status === 'closed';
+      const closed = roomEnded(activeRoom);
       const writing = roomWriters(activeRoom, roomEvents).map(teamDisplayName);
       const state = closed ? 'closed' : writing.length ? writing.join(', ') + (writing.length > 1 ? ' are writing…' : ' is writing…') : 'open';
       const titleSig = 'room:' + state;
@@ -2759,7 +2777,9 @@
         const roomsRes = await fetch('/meet/api/rooms', {cache: 'no-store', credentials: 'same-origin'}).catch(() => null);
         if (roomsRes?.ok) {
           const listData = await roomsRes.json().catch(() => null);
-          openRooms = Array.isArray(listData) ? listData.filter(r => r && r.id && r.status !== 'closed' && Array.isArray(r.chat_to) && r.chat_to.length > 0) : [];
+          const rooms = Array.isArray(listData) ? listData.filter(r => r && r.id && !roomEnded(r) && Array.isArray(r.chat_to) && r.chat_to.length > 0) : [];
+          const titles = rooms.length ? await ownerRoomTitles() : new Map();
+          openRooms = rooms.map(r => titledRoom(r, titles));
         }
         if (n !== epoch) return;
         if (wantedConversation && !wanted) {
@@ -2781,12 +2801,13 @@
             if (oneRes?.ok) {
               const oneData = await oneRes.json().catch(() => null);
               found = oneData?.state || (oneData?.id ? oneData : null);
+              if (found?.id === targetID) found = titledRoom(found, await ownerRoomTitles());
             } else if (oneRes?.status === 404) {
               try { sessionStorage.removeItem(roomStorageKey()); } catch {}
             }
           }
           if (n !== epoch) return;
-          if (found?.id && found.status !== 'closed') {
+          if (found?.id && !roomEnded(found)) {
             openRoom(found, {restore: true});
             roster();
             schedule(data.working || agents.some(working));
@@ -2850,7 +2871,7 @@
     if (canUseLocalRooms() && openRooms.length) {
       people.append(el('small', {class: 'tc-room-heading'}, 'Conversations'));
       for (const r of openRooms) {
-        const summary = recipientSummary(r.chat_to, r.chat_cc) || r.topic || 'Conversation';
+        const summary = (r.title && shortTitle(r.title)) || recipientSummary(r.chat_to, r.chat_cc) || r.topic || 'Conversation';
         const row = el('button', {type: 'button', class: 'tc-room-row', 'data-room': r.id},
           el('span', {class: 'tc-dot live', title: 'open', 'aria-label': 'open'}),
           el('span', {class: 'tc-label'}, el('span', {class: 'tc-room-title'}, summary)));
@@ -3116,7 +3137,7 @@
     const text = input.value;
     if (!text.trim() || send.disabled || agent.disabled) return;
     if (roomMode === 'room' && activeRoom?.id) {
-      if (activeRoom.status === 'closed') return;
+      if (roomEnded(activeRoom)) return;
       return postToRoom(activeRoom.id, text);
     }
     if (roomMode === 'compose') {

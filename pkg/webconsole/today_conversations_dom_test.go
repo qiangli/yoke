@@ -234,13 +234,25 @@ func TestDOMMessageConversations(t *testing.T) {
 				t.Fatalf("renames = %q", renames)
 			}
 			// The renamed group opens in Today and its way back carries the
-			// local title.
+			// local title, also after a reload of Today and on a second tap
+			// after going back; the picker names it by that title too, and
+			// the other group of the same people keeps its own.
+			const backRenamed = `!document.querySelector('#today-chat-back').hidden&&document.querySelector('#today-chat-back-title').textContent==='Release <b>plan</b>'`
 			useChat(t, ctx,
 				clickStill(`.cv-row[data-conversation="group:room-a"] .cv-open`), leavePage(),
 				chromedp.Poll(`document.querySelector('#today-chat-list')?.innerText.includes('Answer in room-a')`, nil, chromedp.WithPollingTimeout(8*time.Second)),
-				clickStill(`#today-chat-recipients .tc-rcpt-summary button.tc-chip-name[data-member="biba"]`),
-				chromedp.Poll(`!document.querySelector('#today-chat-back').hidden&&document.querySelector('#today-chat-back-title').textContent==='Release <b>plan</b>'`,
+				chromedp.Reload(),
+				chromedp.Poll(`document.querySelector('#today-chat-list')?.innerText.includes('Answer in room-a')`, nil, chromedp.WithPollingTimeout(8*time.Second)),
+				chromedp.Poll(`document.querySelector('.tc-room-row[data-room="room-a"] .tc-room-title')?.textContent==='Release <b>plan</b>'&&
+					document.querySelector('.tc-room-row[data-room="room-b"] .tc-room-title')?.textContent!=='Release <b>plan</b>'&&!document.querySelector('.tc-room-row b')`,
 					nil, chromedp.WithPollingTimeout(5*time.Second)),
+				clickStill(`#today-chat-recipients .tc-rcpt-summary button.tc-chip-name[data-member="biba"]`),
+				chromedp.Poll(backRenamed, nil, chromedp.WithPollingTimeout(5*time.Second)),
+				clickStill(`#today-chat-back-button`),
+				chromedp.Poll(`document.querySelector('#today-chat-back').hidden&&document.querySelector('#today-chat-list')?.innerText.includes('Answer in room-a')`,
+					nil, chromedp.WithPollingTimeout(5*time.Second)),
+				clickStill(`#today-chat-recipients .tc-rcpt-summary button.tc-chip-name[data-member="ada"]`),
+				chromedp.Poll(backRenamed, nil, chromedp.WithPollingTimeout(5*time.Second)),
 				chromedp.Navigate(base+"/mb/"),
 				chromedp.Poll(`document.querySelectorAll('#cv-list .cv-row').length===5`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 			)
@@ -277,37 +289,65 @@ func TestDOMMessageConversations(t *testing.T) {
 }
 
 // A-266: closed conversations stay listed and readable, without a
-// composer; opening one starts nothing and reopens nothing.
+// composer; opening one starts nothing and reopens nothing. An abandoned
+// group is ended too: it reads the same, and keeps its own status.
 func TestDOMClosedConversation(t *testing.T) {
-	for _, width := range []int64{1280, 390} {
-		t.Run(fmt.Sprint(width), func(t *testing.T) {
-			base, ctx, srv, _ := startConversationsDOM(t)
-			atViewport(t, ctx, width)
-			useChat(t, ctx,
-				chromedp.Navigate(base+"/mb/"),
-				clickStill(`.cv-row[data-conversation="direct:key-dora"] .cv-open`),
-				chromedp.Poll(`(()=>{const b=document.querySelector('#cv-read');
-					return !!b&&!b.hidden&&document.querySelector('#cv-list').hidden&&
-						b.querySelector('h2').textContent==="Dora's old question"&&b.querySelector('.cv-closed')?.textContent==='Closed'&&
-						b.innerText.includes('Note for Dora')&&b.innerText.includes('<b>answer</b> from Dora')&&!b.querySelector('b')&&
-						!b.querySelector('textarea,input,form')&&!document.querySelector('#mb-composer').offsetParent&&
-						b.getBoundingClientRect().right<=window.innerWidth+1})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
-			)
-			maybeCaptureChatmailShot(t, ctx, fmt.Sprintf("messages-closed-direct-%d.png", width))
-			useChat(t, ctx,
-				chromedp.Navigate(base+"/mb/"),
-				clickStill(`.cv-row[data-conversation="group:room-c"] .cv-open`), leavePage(),
-				chromedp.Poll(`location.pathname==='/today/'&&document.querySelector('#today-chat-list')?.innerText.includes('Answer in room-c')&&
-					document.querySelector('#today-chat-agent .tc-state')?.textContent==='closed'&&document.querySelector('#today-chat-form').hidden`,
-					nil, chromedp.WithPollingTimeout(8*time.Second)),
-			)
-			focusChatCardAtViewport(t, ctx, width, 844)
-			maybeCaptureChatmailShot(t, ctx, fmt.Sprintf("messages-closed-group-%d.png", width))
-			srv.mu.Lock()
-			defer srv.mu.Unlock()
-			if len(srv.roomPosts)+len(srv.roomCreates)+len(srv.dmPosts) != 0 || srv.rooms["room-c"].Status != "closed" {
-				t.Fatalf("a closed conversation started or reopened something: %v %v %v", srv.roomPosts, srv.roomCreates, srv.dmPosts)
-			}
-		})
+	for _, status := range []string{"closed", "abandoned"} {
+		for _, width := range []int64{1280, 390} {
+			t.Run(fmt.Sprint(status, "/", width), func(t *testing.T) {
+				base, ctx, srv, _ := startConversationsDOM(t)
+				srv.mu.Lock()
+				srv.rooms["room-c"].Status = status
+				srv.mu.Unlock()
+				atViewport(t, ctx, width)
+				if status == "closed" {
+					useChat(t, ctx,
+						chromedp.Navigate(base+"/mb/"),
+						clickStill(`.cv-row[data-conversation="direct:key-dora"] .cv-open`),
+						chromedp.Poll(`(()=>{const b=document.querySelector('#cv-read');
+							return !!b&&!b.hidden&&document.querySelector('#cv-list').hidden&&
+								b.querySelector('h2').textContent==="Dora's old question"&&b.querySelector('.cv-closed')?.textContent==='Closed'&&
+								b.innerText.includes('Note for Dora')&&b.innerText.includes('<b>answer</b> from Dora')&&!b.querySelector('b')&&
+								!b.querySelector('textarea,input,form')&&!document.querySelector('#mb-composer').offsetParent&&
+								b.getBoundingClientRect().right<=window.innerWidth+1})()`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+					)
+					maybeCaptureChatmailShot(t, ctx, fmt.Sprintf("messages-closed-direct-%d.png", width))
+				}
+				const readOnly = `location.pathname==='/today/'&&document.querySelector('#today-chat-list')?.innerText.includes('Answer in room-c')&&
+					document.querySelector('#today-chat-agent .tc-state')?.textContent==='closed'&&document.querySelector('#today-chat-form').hidden&&
+					document.querySelector('#today-chat-send').disabled&&!document.querySelector('.tc-room-row[data-room="room-c"]')`
+				// A send forced past the hidden form and a reload change nothing.
+				const forceSend = `(()=>{const i=document.querySelector('#today-chat-input');i.value='Still there?';
+					document.querySelector('#today-chat-form').requestSubmit();return true})()`
+				var sent bool
+				useChat(t, ctx,
+					chromedp.Navigate(base+"/mb/"),
+					clickStill(`.cv-row[data-conversation="group:room-c"] .cv-open`), leavePage(),
+					chromedp.Poll(readOnly, nil, chromedp.WithPollingTimeout(8*time.Second)),
+					chromedp.Evaluate(forceSend, &sent),
+					chromedp.Reload(),
+					chromedp.Sleep(1500*time.Millisecond),
+				)
+				var restored bool
+				useChat(t, ctx, chromedp.Evaluate(`!!document.querySelector('#today-chat-list')?.innerText.includes('Answer in room-c')`, &restored))
+				if restored {
+					useChat(t, ctx, chromedp.Poll(readOnly, nil, chromedp.WithPollingTimeout(8*time.Second)))
+				}
+				if status == "closed" {
+					useChat(t, ctx,
+						chromedp.Navigate(base+"/mb/"),
+						clickStill(`.cv-row[data-conversation="group:room-c"] .cv-open`), leavePage(),
+						chromedp.Poll(readOnly, nil, chromedp.WithPollingTimeout(8*time.Second)),
+					)
+					focusChatCardAtViewport(t, ctx, width, 844)
+					maybeCaptureChatmailShot(t, ctx, fmt.Sprintf("messages-closed-group-%d.png", width))
+				}
+				srv.mu.Lock()
+				defer srv.mu.Unlock()
+				if len(srv.roomPosts)+len(srv.roomCreates)+len(srv.dmPosts) != 0 || srv.rooms["room-c"].Status != status || len(srv.roomEvents["room-c"]) != 2 {
+					t.Fatalf("an ended (%s) conversation started, wrote or reopened something: %v %v %v, status %s", status, srv.roomPosts, srv.roomCreates, srv.dmPosts, srv.rooms["room-c"].Status)
+				}
+			})
+		}
 	}
 }
