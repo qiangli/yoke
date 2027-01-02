@@ -234,7 +234,8 @@ WEAVE WORKER CONTRACT — non-negotiable; your work is INVISIBLE until you do th
    and 'git log --oneline -1' (your commit) before you stop.
 2. Do NOT push, do NOT switch branches, do NOT merge to main — the conductor pulls.
 3. If you cannot finish, COMMIT what works and state briefly what remains.
-4. Run the gate yourself before declaring done; a tool exiting 0 is not proof.`
+4. Run the gate yourself before declaring done; a tool exiting 0 is not proof.
+5. Search only in named project folders, never from your home folder or /.`
 
 // weaveAgentEnv stamps the spawned worker with the principal it is acting as.
 //

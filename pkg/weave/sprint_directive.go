@@ -22,6 +22,9 @@ import (
 // sprint directives block, even for sprints with no operator directives.
 const JustEnoughRule = "Just enough, no spree: make the smallest change that closes this item; put larger ideas in backlog todos, never in the change. Agents decide technical questions; people get plain-word go/no-go only. See bashy kb show working-rules-for-agents-who-decides-what."
 
+// NamedProjectSearchRule keeps agent searches inside named project roots.
+const NamedProjectSearchRule = "Search only in named project folders, never from your home folder or /."
+
 const sprintDirectivesBlockHeaderPrefix = "SPRINT STANDING DIRECTIVES ("
 
 var inlineSprintTrailerRe = regexp.MustCompile(`(?i)\bTrailers:[^\n]*\bSprint:\s*#?(\d+)\b`)
@@ -335,6 +338,8 @@ func formatSprintDirectivesSection(sprintID int64, directives []SprintDirective)
 	fmt.Fprintf(&b, "%ssprint #%d — active operator rules):", sprintDirectivesBlockHeaderPrefix, sprintID)
 	b.WriteString("\n- [built-in] ")
 	b.WriteString(JustEnoughRule)
+	b.WriteString("\n- [built-in] ")
+	b.WriteString(NamedProjectSearchRule)
 	for _, d := range directives {
 		b.WriteString("\n- ")
 		b.WriteString(formatSprintDirectiveBullet(d))
