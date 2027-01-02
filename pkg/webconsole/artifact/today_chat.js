@@ -1793,7 +1793,6 @@
         credentials: 'same-origin',
         redirect: 'error',
         headers: {'Content-Type': 'application/json'},
-        signal: chatSignal(SEND_TIMEOUT_MS),
         body: JSON.stringify({text})
       });
       const body = await res.json().catch(() => ({}));
@@ -1812,8 +1811,9 @@
       drawRoom();
     } catch {
       const retry = button('retry', 'Try again');
+      // No message id: the server cannot tell a repeat, so only the owner resends.
       retry.onclick = () => postToRoom(roomID, text);
-      status('Could not reach Bashy.', retry);
+      status('Could not reach Bashy. The message may already be sent.', retry);
     } finally {
       send.disabled = agent.disabled = false;
     }
@@ -1837,7 +1837,6 @@
         credentials: 'same-origin',
         redirect: 'error',
         headers: {'Content-Type': 'application/json'},
-        signal: chatSignal(SEND_TIMEOUT_MS),
         body: JSON.stringify({
           topic: roomTopic(chatTo),
           chat_to: chatTo,
@@ -1986,7 +1985,7 @@
 
   const READ_TIMEOUT_MS = 5000;
   const SEND_TIMEOUT_MS = 6000;
-  let loadAbort = null;
+  let loadAbort = null, teamKnown = false;
   function chatSignal(ms, parent) {
     if (!parent && typeof AbortSignal !== 'undefined' && AbortSignal.timeout) return AbortSignal.timeout(ms);
     const ctl = new AbortController();
@@ -2655,8 +2654,10 @@
     try {
       const res = await request({
           op: 'read'
-        }, ctl.signal),
-        data = await res.json().catch(() => ({}));
+        }, ctl.signal);
+      // A good answer whose body fails or stops halfway is a failed read,
+      // never an empty chat: the last good view stays.
+      const data = res.ok ? await res.json() : await res.json().catch(() => ({}));
       if (n !== epoch) return;
       if (account) computers(res);
       if (!res.ok) {
@@ -2669,21 +2670,38 @@
       card.classList.remove('tc-locked');
       view = data;
       noteReplies(data.messages);
-      if (!account && data.can_start) {
+      const wantTeam = !account && data.can_start, wantRooms = canUseLocalRooms();
+      if (!wantTeam) members = background = chain = [];
+      if (!wantRooms) openRooms = [];
+      // Draw the saved conversation now; team and rooms follow side by side,
+      // so slow side reads never hold back the answer. The first draw waits
+      // for a team list, which says who can be chosen (at most one time limit).
+      const restoring = wantRooms && savedRoomID && !wanted && !roomMode;
+      if (!restoring && (!wantTeam || teamKnown)) {
+        roster();
+        openDiscuss();
+      }
+      // A side read that fails, ends by time or stops halfway keeps the last
+      // good list; only a true 401/403 clears it.
+      const side = (url, opts) => fetch(url, {cache: 'no-store', credentials: 'same-origin', ...opts,
+          signal: chatSignal(READ_TIMEOUT_MS, ctl.signal)})
+        .then(r => r.ok ? r.json().then(body => ({body}), () => null) : {denied: r.status === 401 || r.status === 403})
+        .catch(() => null);
+      const [team, rooms] = await Promise.all([wantTeam ? side('/api/team') : null, wantRooms ? side('/meet/api/rooms') : null]);
+      if (n !== epoch) return;
+      if (wantTeam && (team?.denied || team?.body)) teamKnown = true;
+      if (wantTeam && team?.denied) members = background = chain = [];
+      else if (wantTeam && team?.body) {
         // Assignment and starting a session are separate owner actions.
-        const team = await fetch('/api/team', {cache: 'no-store', signal: chatSignal(READ_TIMEOUT_MS, ctl.signal)}).catch(() => null);
-        ({members = [], chain = [], background = []} = team?.ok ? await team.json() : {});
+        ({members = [], chain = [], background = []} = team.body || {});
         members ||= [];
         chain ||= [];
-      } else members = background = chain = [];
-      if (n !== epoch) return;
-      if (canUseLocalRooms()) {
-        const roomsRes = await fetch('/meet/api/rooms', {cache: 'no-store', credentials: 'same-origin', signal: chatSignal(READ_TIMEOUT_MS, ctl.signal)}).catch(() => null);
-        if (roomsRes?.ok) {
-          const listData = await roomsRes.json().catch(() => null);
-          openRooms = Array.isArray(listData) ? listData.filter(r => r && r.id && r.status !== 'closed' && Array.isArray(r.chat_to) && r.chat_to.length > 0) : [];
-        }
-        if (n !== epoch) return;
+        background ||= [];
+      }
+      if (wantRooms && rooms?.denied) openRooms = [];
+      else if (wantRooms && Array.isArray(rooms?.body))
+        openRooms = rooms.body.filter(r => r && r.id && r.status !== 'closed' && Array.isArray(r.chat_to) && r.chat_to.length > 0);
+      if (wantRooms) {
         if (savedRoomID && !wanted && !roomMode) {
           const targetID = savedRoomID;
           savedRoomID = '';
@@ -2705,8 +2723,6 @@
             return;
           }
         }
-      } else {
-        openRooms = [];
       }
       roster();
       openDiscuss();
