@@ -89,8 +89,23 @@ func (s *gitSink) fetch(ctx context.Context, checkout bool) error {
 		if !checkout {
 			args = append(args, "--no-checkout")
 		}
-		if _, err := s.runRemote(ctx, "", append(args, "--", s.remote, s.dir)...); err != nil {
+		// A cache that does not exist yet is cloned beside its place and
+		// renamed: a reader never sees a partial clone, and an interrupted
+		// one is cloned again. A send clones into the directory it made.
+		next := s.dir
+		if _, err := os.Stat(s.dir); os.IsNotExist(err) {
+			next += ".new"
+			if err := os.RemoveAll(next); err != nil {
+				return fmt.Errorf("feed: github sink %q: %w", s.name, err)
+			}
+		}
+		if _, err := s.runRemote(ctx, "", append(args, "--", s.remote, next)...); err != nil {
 			return err
+		}
+		if next != s.dir {
+			if err := os.Rename(next, s.dir); err != nil {
+				return fmt.Errorf("feed: github sink %q: %w", s.name, err)
+			}
 		}
 	}
 	if s.store {

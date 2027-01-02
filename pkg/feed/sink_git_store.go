@@ -99,22 +99,29 @@ func visitNewGitStoreFiles(ctx context.Context, remote, prefix string, maxBytes 
 	if err != nil {
 		return err
 	}
-	lock, err := lockfile.AcquireWithin(filepath.Join(base, "inbox.lock"), 5*time.Second, lockfile.Holder{Intent: "pull shared Git store"})
+	s := gitSink{remote: remote, dir: filepath.Join(base, "inbox"), store: true}
+	// The fetch runs outside the store's lock: a reader of the saved copy does
+	// not wait for it.
+	var stale error
+	if !storeRefreshedWithin(base, freshFor) || !s.useLocalClone(ctx) {
+		err := syncStore(ctx, remote, base, func(ctx context.Context) error { return s.fetch(ctx, false) })
+		var notSynced *NotSyncedError
+		if err != nil && !errors.As(err, &notSynced) {
+			return err
+		}
+		stale = err
+	}
+	lock, err := lockfile.AcquireWithin(filepath.Join(base, "inbox.lock"), 5*time.Second, lockfile.Holder{Intent: "read shared Git store"})
 	if err != nil {
 		return fmt.Errorf("git-store-lock: %w; retry with bashy inbox", err)
 	}
 	defer lock.Release()
-
-	s := gitSink{remote: remote, dir: filepath.Join(base, "inbox"), store: true}
-	if !storeRefreshedWithin(base, freshFor) || !s.useLocalClone(ctx) {
-		if err := s.fetch(ctx, false); err != nil {
-			return gitStoreAccessError("git-store-pull", remote, err)
-		}
-		markStoreRefreshed(base)
+	if !s.useLocalClone(ctx) {
+		return stale // nothing saved yet
 	}
 	ref := "refs/remotes/origin/" + s.branch
 	if !gitRemoteRefExists(ctx, s.dir, ref) {
-		return nil // empty repository
+		return stale // empty repository
 	}
 	tree, err := runGit(ctx, s.dir, "ls-tree", "-rlz", ref, "--", prefix)
 	if err != nil {
@@ -173,7 +180,10 @@ func visitNewGitStoreFiles(ctx context.Context, remote, prefix string, maxBytes 
 			failures = append(failures, fmt.Errorf("git-store-cursor: %w; restore access with chmod u+rwx -- %s && bashy inbox", err, shellQuote(base)))
 		}
 	}
-	return errors.Join(failures...)
+	if len(failures) == 0 {
+		return stale
+	}
+	return errors.Join(append(failures, stale)...)
 }
 
 func saveGitStoreCursor(path string, seen map[string]string) error {

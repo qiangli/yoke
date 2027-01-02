@@ -71,7 +71,7 @@ func run(ctx context.Context, env []string, redact *strings.Replacer, dir string
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	if err := runOwned(ctx, cmd); err != nil {
 		out := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
 		if out == "" {
 			out = err.Error()
