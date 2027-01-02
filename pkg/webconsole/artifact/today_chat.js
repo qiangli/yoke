@@ -1248,10 +1248,17 @@
       if (c?.unread && c.id) unread.add(String(c.id));
     }
     if (list) unreadOnServer = unread, knownOnServer = known;
-    // What is open now is read now.
-    if (roomMode === 'room' && activeRoom?.id) markConversationRead('group:' + activeRoom.id);
+    readShown();
     return titles;
   }
+  // What is open now, on a page the owner can see, is read now: the open
+  // group, or the direct chat shown, also the one shown when the page loads.
+  function readShown() {
+    if (document.hidden || slot.hidden) return;
+    if (roomMode === 'room' && activeRoom?.id) markConversationRead('group:' + activeRoom.id);
+    else if (!roomMode && !ended && current()) markConversationRead(directID(current()));
+  }
+  document.addEventListener('visibilitychange', readShown);
   const titledRoom = (room, titles) => room && {...room, title: titles.get(room.id) || ''};
   function meetingTitle(room, events = []) {
     if (!room) return 'Conversation';
@@ -2901,6 +2908,9 @@
       }
       roster();
       openDiscuss();
+      // The chat the settled page shows counts as opened (not one passed on
+      // the way to a wanted conversation).
+      readShown();
       if (data.needs_assistant && account && current()?.seat === 'assistant') status(
         'Choose an assistant on your computer.');
       else if (account && pending?.auto && !send.disabled && current()?.seats.includes(pending.seat))

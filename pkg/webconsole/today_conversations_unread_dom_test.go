@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
 
@@ -114,5 +115,70 @@ func TestDOMConversationUnreadTwoViews(t *testing.T) {
 	if err := chromedp.Run(ctx, chromedp.Poll(`!!document.querySelector('`+adaRow+`')&&!document.querySelector('`+adaRow+`.tc-new')&&
 		document.querySelector('#today-chat-people .tc-agent[data-agent="key-biba"]')?.getAttribute('aria-current')==='true'`, nil, slow)); err != nil {
 		t.Fatalf("view A keeps Ada bold after the owner read it elsewhere: %v", err)
+	}
+}
+
+// A-273, open point 2 of Links1: the direct chat the page shows when it
+// loads counts as opened, but only while the page is visible. A page loaded
+// in the background marks nothing until it is looked at.
+func TestDOMConversationUnreadShownAtLoad(t *testing.T) {
+	base, ctx, _, fix := startConversationsDOM(t)
+	fix.mu.Lock()
+	for i := range fix.list {
+		if fix.list[i].ID == "direct:key-ada" {
+			fix.list[i].Unread = true
+		}
+	}
+	fix.mu.Unlock()
+	reads := func() []string {
+		fix.mu.Lock()
+		defer fix.mu.Unlock()
+		return slices.Clone(fix.reads)
+	}
+	const adaShown = `document.querySelector('#today-chat-people .tc-agent[data-agent="key-ada"]')?.getAttribute('aria-current')==='true'`
+	atViewport(t, ctx, 1280)
+	// Hidden first: the page loads behind another window.
+	var script page.ScriptIdentifier
+	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
+		var err error
+		script, err = page.AddScriptToEvaluateOnNewDocument(`window.__hidden=true;
+			Object.defineProperty(document,'hidden',{configurable:true,get:()=>window.__hidden});
+			Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>window.__hidden?'hidden':'visible'});`).Do(c)
+		return err
+	})); err != nil {
+		t.Fatal(err)
+	}
+	useChat(t, ctx, chromedp.Navigate(base+"/today/"), chromedp.WaitVisible("#today-chat-card", chromedp.ByQuery),
+		chromedp.Poll(adaShown, nil), chromedp.Sleep(1500*time.Millisecond))
+	if slices.Contains(reads(), "direct:key-ada") {
+		t.Fatalf("a hidden page marked the shown chat read: %v", reads())
+	}
+	// Looked at: now it counts as opened.
+	useChat(t, ctx, chromedp.Evaluate(`window.__hidden=false;document.dispatchEvent(new Event('visibilitychange'));true`, nil),
+		chromedp.Poll(`!document.querySelector('#today-chat-people .tc-agent[data-agent="key-ada"].tc-new')`, nil))
+	deadline := time.Now().Add(5 * time.Second)
+	for !slices.Contains(reads(), "direct:key-ada") && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !slices.Contains(reads(), "direct:key-ada") {
+		t.Fatalf("the shown chat was not marked read once visible: %v", reads())
+	}
+	// A visible page load marks it at once.
+	fix.mu.Lock()
+	fix.reads = nil
+	for i := range fix.list {
+		if fix.list[i].ID == "direct:key-ada" {
+			fix.list[i].Unread = true
+		}
+	}
+	fix.mu.Unlock()
+	useChat(t, ctx, chromedp.ActionFunc(func(c context.Context) error { return page.RemoveScriptToEvaluateOnNewDocument(script).Do(c) }),
+		chromedp.Reload(), chromedp.WaitVisible("#today-chat-card", chromedp.ByQuery), chromedp.Poll(adaShown, nil))
+	deadline = time.Now().Add(5 * time.Second)
+	for !slices.Contains(reads(), "direct:key-ada") && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got := reads(); !slices.Contains(got, "direct:key-ada") || slices.Contains(got, "direct:key-dora") {
+		t.Fatalf("read marks after a visible load: %v", got)
 	}
 }
