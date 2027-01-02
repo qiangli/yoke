@@ -275,10 +275,12 @@ func invokeAgent(ctx context.Context, st *State, name, role, instruction, questi
 		// turnAuthority for what that gives up (a seat used to be read-only, and
 		// the integrity argument for that has not stopped being true) and for
 		// $BASHY_MEET_READONLY, which puts it back host-wide.
-		ReadOnly:         turnReadOnly,
-		AllowUnsafe:      turnAllowUnsafe,
-		NoTrust:          groupStrict,
-		KillOnParentExit: true,
+		ReadOnly:          turnReadOnly,
+		AllowUnsafe:       turnAllowUnsafe,
+		NoTrust:           groupStrict,
+		DisableConnectors: groupStrict,
+		DisableMCP:        groupStrict,
+		KillOnParentExit:  true,
 	}, runner)
 
 	ev := classifyTurn(st, name, question, res.Output, res.ExitCode, err, time.Since(start), budget)
@@ -978,6 +980,7 @@ func converge(ctx context.Context, st *State, runner chat.Runner) (*Synthesis, e
 		// files what the room decided. Same authority as every other seat — see
 		// turnAuthority.
 		ReadOnly: secretaryReadOnly, AllowUnsafe: secretaryAllowUnsafe, NoTrust: groupStrict,
+		DisableConnectors: groupStrict, DisableMCP: groupStrict,
 	}, runner)
 	if err != nil {
 		return nil, fmt.Errorf("meet: secretary %s failed: %w", st.Secretary, err)

@@ -215,7 +215,10 @@ type Options struct {
 	// on a one-shot that would otherwise start with account connectors off.
 	Connectors []string
 
-	disableConnectors bool
+	// DisableConnectors forces headless account-connector off switches (pkg/agentlaunch).
+	DisableConnectors bool
+	// DisableMCP applies group-only MCP restrictions (Claude --strict-mcp-config, agy mcp(*)).
+	DisableMCP bool
 }
 
 // Result is the stable envelope returned by Invoke and optionally printed by
@@ -342,7 +345,7 @@ func toAgentLaunchOptions(opt Options) agentlaunch.Options {
 		Fork:              opt.Fork,
 		Session:           opt.Session,
 		ACP:               opt.ACP,
-		DisableConnectors: opt.disableConnectors,
+		DisableConnectors: opt.DisableConnectors,
 		// The request carries chat's containment probe, so no invocation
 		// mutates the shared agentlaunch.Containerized (concurrent one-shots).
 		Containerized: containerized,
@@ -1620,7 +1623,7 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 	launcher, launcherErr := quotaLauncher()
 	connectorPolicy := resolveOneShotConnectors(ctx, opt, launcher, launcherErr)
 	ropt := opt
-	ropt.disableConnectors = connectorPolicy.disable
+	ropt.DisableConnectors = connectorPolicy.disable
 	if g := delegation(ctx); g != nil {
 		ropt.shaping = g.genie
 	}
@@ -1652,7 +1655,7 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 	if !opt.DryRun {
 		var d llmbudget.Decision
 		gopt := opt
-		gopt.disableConnectors = connectorPolicy.disable
+		gopt.DisableConnectors = connectorPolicy.disable
 		lnch, d, err = governLaunch(ctx, name, lnch, prompt, gopt)
 		if err != nil {
 			if delegation(ctx) != nil {
@@ -1698,6 +1701,9 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 	args := append(lnch.Args, prompt)
 	if delegation(ctx) != nil {
 		args = agentlaunch.InsertBeforePrompt(args, delegateLaneArgs(lnch.ToolName))
+	}
+	if opt.DisableMCP && opt.ExecArgv == nil && !opt.Steer && !opt.ACP {
+		args = applyGroupMCPArgs(lnch.ToolName, args)
 	}
 	if opt.ExecArgv != nil {
 		args = append([]string(nil), opt.ExecArgv...)
@@ -1960,6 +1966,9 @@ func cleanConnectorNames(names []string) []string {
 }
 
 func resolveOneShotConnectors(ctx context.Context, opt Options, launcher bus.ProvenCaller, launcherErr error) oneShotConnectorPolicy {
+	if opt.DisableConnectors {
+		return oneShotConnectorPolicy{disable: true, status: "connectors off"}
+	}
 	if svc := strings.TrimSpace(opt.ConnectorService); svc != "" {
 		return oneShotConnectorPolicy{
 			disable: false,
@@ -1981,6 +1990,55 @@ func resolveOneShotConnectors(ctx context.Context, opt Options, launcher bus.Pro
 		}
 	}
 	return oneShotConnectorPolicy{}
+}
+
+func applyGroupMCPArgs(tool string, args []string) []string {
+	switch tool {
+	case "claude":
+		var out []string
+		for i := 0; i < len(args); i++ {
+			if args[i] == "--mcp-config" {
+				i++
+			} else if !strings.HasPrefix(args[i], "--mcp-config=") {
+				out = append(out, args[i])
+			}
+		}
+		return agentlaunch.InsertBeforePrompt(out, []string{"--strict-mcp-config"})
+	case "agy":
+		out := slices.Clone(args)
+		for i := 0; i < len(out); i++ {
+			val, eq := strings.CutPrefix(out[i], "--settings=")
+			if !eq && (out[i] != "--settings" || i+1 >= len(out)) {
+				continue
+			}
+			if !eq {
+				val = out[i+1]
+			}
+			var doc map[string]any
+			if json.Unmarshal([]byte(val), &doc) != nil || doc == nil {
+				return args
+			}
+			perms, _ := doc["permissions"].(map[string]any)
+			if perms == nil {
+				perms = map[string]any{}
+			}
+			deny, _ := perms["deny"].([]any)
+			if !slices.Contains(deny, any("mcp(*)")) {
+				deny = append(deny, "mcp(*)")
+			}
+			perms["deny"], doc["permissions"] = deny, perms
+			if b, err := json.Marshal(doc); err == nil {
+				if eq {
+					out[i] = "--settings=" + string(b)
+				} else {
+					out[i+1] = string(b)
+				}
+			}
+			return out
+		}
+		return agentlaunch.InsertBeforePrompt(out, []string{"--settings", `{"permissions":{"deny":["mcp(*)"]}}`})
+	}
+	return args
 }
 
 // oneShotSeq disambiguates concurrent one-shot task cards launched from THIS
