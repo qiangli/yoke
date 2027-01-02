@@ -123,13 +123,9 @@ func applyFacet(b *Board, facet Facet, marks *weave.SprintVisibility) {
 			b.Agents[i].Sprint = 0
 		}
 	}
-	ready := b.ready[:0:0]
-	for _, s := range b.ready {
-		if public[s.ID] {
-			ready = append(ready, s)
-		}
-	}
-	b.ready = ready
+	// The ready list quotes acceptance text and delivery references of done
+	// cards: none of it is in the visitor's view (derive adds no panel).
+	b.ready = nil
 	b.DagRuns, b.Claims, b.Warnings, b.Trip = nil, nil, nil, Trip{}
 	b.dashboard = dashboardInputs{}
 	b.BashyHidden = false

@@ -478,7 +478,11 @@ func (b *Board) derive(opts Options, panels *Registry) error {
 		return nil
 	}
 	var err error
-	b.Panels = append(b.Panels, readyPanel().Build(b))
+	// "Sprints awaiting your test" quotes a card's acceptance and its
+	// delivery: the owner's panel, not part of the visitor's view.
+	if b.Facet != FacetVisitor {
+		b.Panels = append(b.Panels, readyPanel().Build(b))
+	}
 	b.Gauges, err = evaluateGauges(b, gaugeTable)
 	if err != nil {
 		return err

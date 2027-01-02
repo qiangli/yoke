@@ -311,10 +311,13 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// publicTeam is the Team page's record with "Show private" off: a member's
-// private sprint and whatever is written about its work are left out, and so
-// is every role of a private sprint. Members themselves stay, and a member
-// keeps its public sprint beside a private one. uuids are the cards' uuids
+// publicTeam is the Team page's record with "Show private" off. Team shows
+// roles in sprints, not tasks: a member's private sprint is left out and so
+// is every role of a private sprint. Whatever is written about a member's
+// work (task, story id, progress) is left out for EVERY task, public or
+// not: the record does not tie a task's text to a story, so none of it can
+// be shown as public. Members themselves stay, and a member keeps its
+// public sprint role beside a private one. uuids are the cards' uuids
 // by number: a mark counts only for the card it was made for.
 func publicTeam(members []teamMemberView, chain []teamChainRow, marks *weave.SprintVisibility, uuids map[int64]string) ([]teamMemberView, []teamChainRow) {
 	shown := func(sprint int64) int64 {

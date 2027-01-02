@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/qiangli/yoke/pkg/weave"
 	"github.com/spf13/cobra"
 )
 
@@ -40,6 +41,9 @@ func NewCommand(sources []Source) *cobra.Command {
 		opts := Options{All: true, Gauges: cmd.Name() == "dashboard" || expand["gauges"] || expand["ready"], Expand: expand}
 		if publicOnly {
 			opts.Facet = FacetVisitor
+			// Read ONCE: the filter and the owner's word list below use the
+			// same marks. An unreadable record is an empty one.
+			opts.Marks, _ = weave.LoadSprintVisibility()
 		}
 		if sources == nil {
 			sources = DefaultSources()

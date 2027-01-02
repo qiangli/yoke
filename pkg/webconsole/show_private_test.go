@@ -175,6 +175,9 @@ func (s *showPrivateStore) serve(t *testing.T) http.Handler {
 	return newTestHandler(t, Options{})
 }
 
+// teamPublicTask is the text of a task for a public story.
+const teamPublicTask = "Open story task text"
+
 const showPrivatePeer = "127.0.0.1:50000"
 
 // The one test of the switch's promise: a store with a private sprint, a
@@ -435,10 +438,14 @@ func TestShowPrivateMarkSurvivesCardRewrite(t *testing.T) {
 	}
 }
 
-// The Team page's assignments with the switch off: a role of a private or
-// unmarked sprint is gone, a member keeps its name and loses what is written
-// about its work, an agent with one public and one private task keeps the
-// public one, and a mark counts only for the card with its uuid.
+// The Team page's assignments with the switch off. Team shows ROLES IN
+// SPRINTS, not tasks: a role of a public sprint stays, a role of a private
+// or unmarked sprint is gone, and the text of a task is left out for a
+// visitor whatever the task is, because the record does not say which story
+// a task text belongs to. So an agent with a public and a private task in
+// the SAME public sprint keeps its role there and neither text; the same
+// agent's role in a private sprint is gone. A mark counts only for the card
+// with its uuid.
 func TestShowPrivateOffTeamAssignments(t *testing.T) {
 	marks := &weave.SprintVisibility{Sprints: map[string]weave.SprintMark{
 		"1": {Mark: weave.VisibilityPublic, UUID: "card-1"}, "2": {Mark: weave.VisibilityPrivate, UUID: "card-2"},
@@ -449,6 +456,8 @@ func TestShowPrivateOffTeamAssignments(t *testing.T) {
 		{Name: "bo", Sprint: 2, StopSprint: 2, Task: showPrivateSecret, StopReason: showPrivateSecret, Window: showPrivateSecret},
 		{Name: "cy", Sprint: 3, Progress: showPrivateSecret},
 		{Name: "dee", Sprint: 4},
+		// "fay" has a public and a private task in the same public sprint.
+		{Name: "fay", Sprint: 1, Task: teamPublicTask, Todo: "aaaaaaaaaaaa"},
 	}
 	chain := []teamChainRow{
 		{ReportLine: team.ReportLine{Role: "steward", Kind: "steward", Task: showPrivateSecret}},
@@ -459,6 +468,10 @@ func TestShowPrivateOffTeamAssignments(t *testing.T) {
 		// One agent, "eve", works in the public sprint and in a private one.
 		{ReportLine: team.ReportLine{Role: "worker:1", Kind: "worker", Sprint: 1, SprintTitle: "Open demo sprint", Member: "eve", Name: "eve", Task: showPrivateSecret}},
 		{ReportLine: team.ReportLine{Role: "worker:2", Kind: "worker", Sprint: 2, SprintTitle: showPrivateSecret, Member: "eve", Name: "eve", Task: showPrivateSecret}},
+		// One agent, "fay", has two tasks in the SAME public sprint: a public
+		// story's and a private story's.
+		{ReportLine: team.ReportLine{Role: "worker:1", Kind: "worker", Sprint: 1, SprintTitle: "Open demo sprint", Member: "fay", Name: "fay", Task: teamPublicTask}},
+		{ReportLine: team.ReportLine{Role: "worker:1", Kind: "worker", Sprint: 1, SprintTitle: "Open demo sprint", Member: "fay", Name: "fay", Task: showPrivateSecret + " hidden story"}},
 	}
 	members, chain = publicTeam(members, chain, marks, uuids)
 	raw, err := json.Marshal(map[string]any{"members": members, "chain": chain})
@@ -468,17 +481,29 @@ func TestShowPrivateOffTeamAssignments(t *testing.T) {
 	if strings.Contains(string(raw), showPrivateSecret) {
 		t.Errorf("the secret word is in the team record: %s", raw)
 	}
-	if len(members) != 4 || members[0].Sprint != 1 || members[1].Sprint != 0 || members[1].StopSprint != 0 || members[2].Sprint != 0 {
+	// The narrowed claim: no task text at all, also not a public story's.
+	if strings.Contains(string(raw), teamPublicTask) || strings.Contains(string(raw), `"task"`) || strings.Contains(string(raw), `"todo"`) {
+		t.Errorf("task text is in the visitor's team record: %s", raw)
+	}
+	if len(members) != 5 || members[0].Sprint != 1 || members[1].Sprint != 0 || members[1].StopSprint != 0 || members[2].Sprint != 0 {
 		t.Errorf("members: %+v", members)
 	}
 	if members[3].Sprint != 0 {
 		t.Error("a mark made for another card of number 4 shows the new sprint 4")
 	}
-	if len(chain) != 3 || chain[1].Sprint != 1 || chain[1].SprintTitle != "Open demo sprint" {
+	if members[4].Name != "fay" || members[4].Sprint != 1 {
+		t.Errorf("the member with mixed tasks in one public sprint lost its public sprint: %+v", members[4])
+	}
+	if len(chain) != 5 || chain[1].Sprint != 1 || chain[1].SprintTitle != "Open demo sprint" {
 		t.Fatalf("chain: %+v", chain)
 	}
 	if chain[2].Member != "eve" || chain[2].Sprint != 1 {
-		t.Errorf("the agent with a public and a private task lost the public one: %+v", chain[2])
+		t.Errorf("the agent with a public and a private sprint lost its role in the public one: %+v", chain[2])
+	}
+	for _, row := range chain[3:] {
+		if row.Member != "fay" || row.Sprint != 1 || row.SprintTitle != "Open demo sprint" || row.Task != "" {
+			t.Errorf("mixed tasks in one public sprint: want the public sprint role without task text, got %+v", row)
+		}
 	}
 }
 
@@ -656,5 +681,138 @@ func TestShowPrivateEqualsPublicOnlyStore(t *testing.T) {
 		if a, b := sameBut(filtered[p], got); a != b {
 			t.Errorf("%s: the filtered answer differs from the answer of a store with only the public things:\nfiltered: %s\npublic store: %s", p, a, b)
 		}
+	}
+}
+
+// board runs `sprint board` over the store, as the command line does.
+func (s *showPrivateStore) board(t *testing.T, args ...string) string {
+	t.Helper()
+	cmd := board.NewCommand([]board.Source{board.NewSprintSource(), board.NewTodoSource()})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(args)
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("board %v: %v: %s", args, err, out.String())
+	}
+	return out.String()
+}
+
+// The owner's word list is one list: a word given to `sprint visibility
+// --redact` leaves the command's text and JSON exactly as it leaves the
+// page, also where it stands in the title of a public sprint. The owner's
+// own output keeps it.
+func TestShowPrivateRedactWordCommandAndPage(t *testing.T) {
+	s := newShowPrivateStore(t)
+	const word = "Quaggamill"
+	s.sprint(t, "add", word+" launch", "--primary-goal", "Show a made-up name")
+	s.sprint(t, "visibility", "4", "public")
+	s.sprint(t, "visibility", "--redact", word)
+	h := s.serve(t)
+
+	page := do(h, "GET", "/api/sprint?all=1&facet=visitor", showPrivatePeer, nil).Body.String()
+	for what, out := range map[string]string{
+		"page":                       page,
+		"board --public-only":        s.board(t, "--public-only", "--expand", "all"),
+		"board --public-only --json": s.board(t, "--public-only", "--json"),
+	} {
+		if strings.Contains(strings.ToLower(out), strings.ToLower(word)) {
+			t.Errorf("%s: the word the owner listed is in the public answer", what)
+		}
+		if !strings.Contains(out, "[hidden] launch") {
+			t.Errorf("%s: the public sprint's title is not shown with the word left out: %.300s", what, out)
+		}
+	}
+	for what, out := range map[string]string{
+		"page":         do(h, "GET", "/api/sprint?all=1", showPrivatePeer, nil).Body.String(),
+		"board":        s.board(t, "--expand", "all"),
+		"board --json": s.board(t, "--json"),
+	} {
+		if !strings.Contains(out, word+" launch") {
+			t.Errorf("owner's %s: the title lost the word: %.300s", what, out)
+		}
+	}
+}
+
+// A public sprint that is done and awaits the owner's test: the owner's
+// "Sprints awaiting your test" panel quotes its acceptance text and the
+// commits of its delivery. The visitor's view has no such panel, by its
+// address and in the command's expanded output as well.
+func TestShowPrivateOffHasNoReadyPanel(t *testing.T) {
+	s := newShowPrivateStore(t)
+	t.Setenv("BASHY_SRC_COMMIT", "unknown")
+	const commit = "5ec4e7c0"
+	queue := filepath.Join(os.Getenv("BASHY_SPRINT_DIR"), "queue.json")
+	raw, err := os.ReadFile(queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var store map[string]any
+	if err := json.Unmarshal(raw, &store); err != nil {
+		t.Fatal(err)
+	}
+	card := store["stories"].([]any)[0].(map[string]any)
+	card["column"] = "done"
+	thread, _ := card["thread"].([]any)
+	card["thread"] = append(thread, map[string]any{"kind": "decision", "author": "reviewer",
+		"body": "reviewer accepted story abc12345: commit " + commit})
+	if raw, err = json.Marshal(store); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(queue, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := s.serve(t)
+	get := func(path string) (int, string) {
+		w := do(h, "GET", path, showPrivatePeer, nil)
+		return w.Code, w.Body.String()
+	}
+	acceptance := showPrivateSecret + " acceptance"
+
+	// The owner has the panel with the text: the absence below means something.
+	if code, body := get("/api/sprint/panel/ready?limit=2000"); code != http.StatusOK || !strings.Contains(body, acceptance) || !strings.Contains(body, commit) {
+		t.Fatalf("owner: the done public sprint is not awaiting a test with its acceptance text (%d): %.400s", code, body)
+	}
+	if out := s.board(t, "--expand", "ready"); !strings.Contains(out, acceptance) {
+		t.Fatalf("owner's board --expand ready has no acceptance text: %.400s", out)
+	}
+
+	absent := func(what, body string) {
+		t.Helper()
+		for _, w := range []string{showPrivateSecret, commit, "awaiting your test"} {
+			if strings.Contains(body, w) {
+				t.Errorf("%s: %q is in the visitor's view", what, w)
+			}
+		}
+	}
+	code, body := get("/api/sprint?all=1&facet=visitor")
+	if code != http.StatusOK || !strings.Contains(body, "Open demo sprint") {
+		t.Fatalf("visitor: the done public sprint is not shown (%d): %.300s", code, body)
+	}
+	absent("overview", body)
+	var v struct {
+		Panels []struct{ ID string } `json:"panels"`
+	}
+	if err := json.Unmarshal([]byte(body), &v); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range v.Panels {
+		if p.ID == "ready" {
+			t.Error("the visitor's view has the ready panel")
+		}
+	}
+	missCode, miss := get("/api/sprint/panel/no-such-panel?facet=visitor&limit=2000")
+	code, body = get("/api/sprint/panel/ready?facet=visitor&limit=2000")
+	if code != missCode || body != strings.ReplaceAll(miss, "no-such-panel", "ready") {
+		t.Errorf("the ready panel by its address answers %d %q, a panel that does not exist %d %q", code, body, missCode, miss)
+	}
+	absent("panel by its address", body)
+	for _, args := range [][]string{{"--public-only", "--expand", "ready"}, {"--public-only", "--expand", "all"}, {"--public-only", "--json", "--expand", "ready"}} {
+		out := s.board(t, args...)
+		// A collapsed panel prints its count, an open one the title.
+		if !strings.Contains(out, "Open demo sprint") && !strings.Contains(out, "Sprints — 1 total") {
+			t.Errorf("board %v: the public sprint is missing: %.300s", args, out)
+		}
+		absent("board "+strings.Join(args, " "), out)
 	}
 }
