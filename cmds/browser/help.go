@@ -139,14 +139,14 @@ var subcommands = map[string]subcommand{
 		Name: "type", Args: "<selector> <text...> | --from-ask ID <selector> | --from-sheet NAME <selector>",
 		One:  "focus an element and set its value",
 		Mode: "solo, probe, live",
-		Out:  "envelope with content=\"typed\"; a guarded field or value ends in content guard:filled-by-human or guard:human-typed (exit 0), guard:skipped (exit 4), guard:stopped (exit 5) or guard:fill-mismatch (exit 6, a by-reference fill the page did not keep), --json outcome_class guard_* + reason; a page that refuses scripting ends in copysheet:queued (exit 7)",
+		Out:  "envelope with content=\"typed\"; a guarded field or value ends in content guard:filled-by-human or guard:human-typed (exit 0), guard:skipped (exit 4), guard:stopped (exit 5) or guard:fill-mismatch (exit 6, a by-reference fill the page did not keep), --json outcome_class guard_* + reason; a page that refuses scripting ends in copysheet:queued (exit 7); a site that does not allow an agent to fill it ends in siterule:sheet|api with the fix (exit 8, ask first: `bashy apps may-fill URL --json`)",
 		Body: append(append([]string{}, guardHelp...), copySheetFallbackHelp...),
 	},
 	"select": {
 		Name: "select", Args: "<selector> | <index> | --index N | --text LABEL  <option...>",
 		One:  "pick an option in a dropdown, combobox, listbox or radio group",
 		Mode: "live",
-		Out:  "envelope with content=\"selected\" and data.selected; an option that is absent or does not stick is success:false naming what the widget shows; a page that refuses scripting ends in copysheet:queued (exit 7, see `type --help`)",
+		Out:  "envelope with content=\"selected\" and data.selected; an option that is absent or does not stick is success:false naming what the widget shows; a page that refuses scripting ends in copysheet:queued (exit 7), a site that does not allow filling in siterule:sheet|api (exit 8), see `type --help`",
 		Body: []string{
 			"Works on a native <select>, a radio group (target the group or any member),",
 			"and custom ARIA listboxes/comboboxes: opens the widget, types to filter when",

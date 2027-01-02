@@ -268,7 +268,7 @@ func run(rc *tool.RunContext, args []string) int {
 			return tool.UsageError(rc, cmd, "--active cannot be combined with --url, --title or --id")
 		}
 	}
-	client, err := clientForMode(ctx, *mode, *probeURL, *livePort, soloCfg)
+	client, err := newBrowserClient(ctx, *mode, *probeURL, *livePort, soloCfg)
 	if err != nil {
 		return printNoBrowser(rc, *asJSON, *mode, err)
 	}
@@ -286,6 +286,9 @@ func run(rc *tool.RunContext, args []string) int {
 			return tool.UsageError(rc, cmd, "%s", err)
 		}
 		action.TabID = id
+	}
+	if code, blocked := siteRuleGate(rc, ctx, client, *mode, action, *asJSON); blocked {
+		return code
 	}
 	res, err := client.Execute(ctx, action)
 	cause := ""
