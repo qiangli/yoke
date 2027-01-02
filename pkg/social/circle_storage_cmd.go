@@ -144,7 +144,14 @@ func newCircleStorageCmd(client func() (*Client, error), writeClient func(*cobra
 			if create {
 				retry += " --create"
 			}
-			report, repo, err := checkCircleStore(ctx, setAddress, create, true, nil, "", retry+" -- "+quoteStorageArg(circle), circle == OutpostStorageCircle)
+			// Setup runs git too. It passes no delay, whoever calls: the
+			// verify command is the one a person uses to try sooner.
+			checkCtx, fetched, err := guardStoreCheck(ctx, setAddress, true)
+			if err != nil {
+				return storageCheckError("address", VerifyStorageFix(setAddress), err)
+			}
+			report, repo, err := checkCircleStore(checkCtx, setAddress, create, true, nil, "", retry+" -- "+quoteStorageArg(circle), circle == OutpostStorageCircle)
+			fetched(report)
 			logStorageTestOverride(cmd.ErrOrStderr(), report)
 			if err != nil {
 				return err
@@ -219,17 +226,12 @@ func newCircleStorageCmd(client func() (*Client, error), writeClient func(*cobra
 			expected := strings.FieldsFunc(readers, func(r rune) bool { return r == ',' })
 			// This is also the command that tries a store again before its
 			// delay ends: for a person only, one fetch at a time.
-			fetched := func(bool, bool) {}
-			// An address refused below fetches nothing and counts as no try.
-			if !rclonestore.ValidAddress(address) && ValidCircleStorageAddress(address) {
-				guarded, done, err := feed.BeginDirectFetch(ctx, address, principal.ResolveCaller().IsAgent())
-				if err != nil {
-					return storageCheckError("address", retry, err)
-				}
-				ctx, fetched = guarded, done
+			ctx, fetched, err := guardStoreCheck(ctx, address, principal.ResolveCaller().IsAgent())
+			if err != nil {
+				return storageCheckError("address", retry, err)
 			}
 			report, _, err := checkCircleStore(ctx, address, false, verifyWrite, expected, file, retry, ownerOnly)
-			fetched(report.asked, report.Pull || report.answered)
+			fetched(report)
 			logStorageTestOverride(cmd.ErrOrStderr(), report)
 			if err != nil {
 				return err
@@ -249,6 +251,22 @@ func newCircleStorageCmd(client func() (*Client, error), writeClient func(*cobra
 	verify.Flags().StringVar(&readers, "reader", "", "comma-separated provider logins expected to have read access")
 	root.AddCommand(set, verify)
 	return root
+}
+
+// guardStoreCheck takes the computer's one Git fetch for a check of address and
+// reserves the host's try, before git can ask for a credential. With waits the
+// check does not pass the delay of a failed host. fetched records the result
+// and frees the lock. An rclone folder, and an address the check refuses, run
+// no git and are not guarded.
+func guardStoreCheck(ctx context.Context, address string, waits bool) (context.Context, func(storageReport), error) {
+	if rclonestore.ValidAddress(address) || !ValidCircleStorageAddress(address) {
+		return ctx, func(storageReport) {}, nil
+	}
+	guarded, done, err := feed.BeginDirectFetch(ctx, address, waits)
+	if err != nil {
+		return ctx, nil, err
+	}
+	return guarded, func(r storageReport) { done(r.asked, r.Pull || r.answered) }, nil
 }
 
 func invalidStorageCircle(circle string) error {

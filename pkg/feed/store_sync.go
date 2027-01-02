@@ -302,11 +302,13 @@ func syncSend(ctx context.Context, remote string, send func(context.Context) (as
 	return err
 }
 
-// BeginDirectFetch guards an explicit check of remote, such as bashy profile
-// storage verify. The try is reserved before it starts. A person gets one
-// whatever the delay; an agent does not pass it. done records the result:
-// asked is false when the check ended before git ran, which counts as no try.
-func BeginDirectFetch(ctx context.Context, remote string, agent bool) (context.Context, func(asked, answered bool), error) {
+// BeginDirectFetch guards an explicit check or setup of remote, such as bashy
+// profile storage verify or set. The try is reserved before it starts. With
+// waits the caller does not pass the host's delay: every agent, and a person's
+// setup. Without it, a person's deliberate check gets one try whatever the
+// delay. done records the result: asked is false when the check ended before
+// git ran, which counts as no try.
+func BeginDirectFetch(ctx context.Context, remote string, waits bool) (context.Context, func(asked, answered bool), error) {
 	dir, err := syncDir()
 	if err != nil {
 		return ctx, nil, fmt.Errorf("git-store-sync: %w", err)
@@ -317,16 +319,16 @@ func BeginDirectFetch(ctx context.Context, remote string, agent bool) (context.C
 	}
 	path := stateFile(dir, remote)
 	prior, err := loadSyncState(path)
-	if agent && (err != nil || syncNow().Before(prior.Next)) {
+	if waits && (err != nil || syncNow().Before(prior.Next)) {
 		_ = lock.Release()
 		until := "it is repaired"
 		if err == nil {
 			until = prior.Next.Format(time.RFC3339)
 		}
-		return ctx, nil, fmt.Errorf("git-store-sync: this host is waiting until %s after a failed fetch; only a person can try sooner", until)
+		return ctx, nil, fmt.Errorf("git-store-sync: this host is waiting until %s after a failed fetch; only a person can try sooner, with %s", until, gitstore.VerifyCommand(withoutUser(remote)))
 	}
 	try, err := reserveTry(path, remote, prior)
-	if err != nil && agent {
+	if err != nil && waits {
 		_ = lock.Release()
 		return ctx, nil, fmt.Errorf("git-store-sync: the try cannot be recorded: %w", err)
 	}
