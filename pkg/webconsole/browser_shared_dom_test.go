@@ -21,6 +21,15 @@
 // Tests that need launch flags of their own (host_guard_dom_test.go maps a
 // host name with --host-resolver-rules) start their own process with
 // browserOpts, still on chrome-headless-shell.
+//
+// Known limits of chrome-headless-shell (checked 2 Jan 2027, build 156): a
+// tab behind another never becomes document.hidden, and history.back()
+// never restores from the back/forward cache (BrowsingInstanceNotSwapped).
+// Five tests depend on one of those and fail here until they get a browser
+// that has them (Chrome for Testing "chrome" with --headless=new would; an
+// installed Chrome.app never): TestDOMChatEightTabsDoNotStall,
+// TestDOMHiddenTabClosesStreamAndRefreshesOnReturn, TestNeedsDiscuss,
+// TestDOMRepairIgnoresUnloadAborts, TestDOMGenieEditSession.
 
 package webconsole
 
