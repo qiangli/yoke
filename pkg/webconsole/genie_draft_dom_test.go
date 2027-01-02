@@ -6,13 +6,20 @@
 package webconsole
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
+
+	"github.com/qiangli/yoke/pkg/shape/contain"
 )
 
 // TestDOMGenieEditSession drives the edit session (S526.B1h) in a real
@@ -228,4 +235,111 @@ func TestDOMGenieEditSession(t *testing.T) {
 		t.Errorf("draft after Cancel = %d, want 404", code)
 	}
 	assertNoJSErrors(t, "edit session", errs())
+}
+
+// headingShaper is a wish that changes the heading and nothing else: the
+// unit the page calls stays as it was.
+type headingShaper struct{}
+
+func (headingShaper) Delegate(_ context.Context, req DelegateRequest) (DelegateResult, error) {
+	index := filepath.Join(req.Dir, "public", "index.html")
+	b, err := os.ReadFile(index)
+	if err != nil {
+		return DelegateResult{}, err
+	}
+	b = bytes.Replace(b, []byte("<h1>Notes</h1>"), []byte("<h1>Notes <em>newest first</em></h1>"), 1)
+	if err := os.WriteFile(index, b, 0o644); err != nil {
+		return DelegateResult{}, err
+	}
+	return DelegateResult{Agent: "codex:fake-shaper", Identity: "genie-delegate:codex-fake", Receipt: "r-1",
+		Output: "Changed the heading.\n\nCOVERED:\n- updated heading\n"}, nil
+}
+
+// TestDOMDraftFailingUnitLeavesBarUsable: a unit that fails on a draft page
+// is the draft's error, not the active version's, so the page does not
+// open the "Something broke" repair dialog there. That dialog covers the
+// whole page, the editing bar included: it used to appear once the draft
+// page was swapped in place after a wish (the app's script then calls its
+// unit through the component's wrapped fetch), and a click on Undo landed
+// on the dialog instead of the button.
+func TestDOMDraftFailingUnitLeavesBarUsable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	source := newNotesSource(t)
+	commitFile(t, source, "api/list.md", "# list\n\n```bsh\necho draft-unit-marker >&2\nexit 3\n```\n")
+	notes := Panel{Name: "notes", Label: "Notes", Path: "/notes/", ShapedSource: source,
+		Auth: AuthSystem, Source: "registered", Available: true}
+	base, ctx, errs := domEnv(t, Options{Panels: []Panel{notes},
+		Shape: ShapeOptions{Home: home, WorkRoot: t.TempDir(), Delegate: headingShaper{},
+			Runner: []string{"/bin/sh"}, Level: contain.LevelProcess,
+			Verifier: &switchVerifier{pass: true}, Activator: &fakeActivator{home: home}}})
+	until := func(expr string) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			var ok bool
+			if err := chromedp.Run(ctx, chromedp.Evaluate(expr, &ok)); err != nil {
+				t.Fatal(err)
+			}
+			if ok {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("never true: %s (js errors %q)", expr, errs())
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	const bar = `document.querySelector('[data-bgn-draft]')`
+	const undo = bar + `.querySelector('.bgn-b[aria-label^="Undo"]')`
+
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/notes/"), chromedp.WaitVisible(`[data-bashy-genie-btn="live"]`)); err != nil {
+		t.Fatal(err)
+	}
+	// On the live page the same failure does open the dialog; it is put
+	// away before the edit session starts.
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`fetch('api/list').then((r) => r.status)`, nil),
+		chromedp.WaitVisible(`[data-bgn-repair] .bgn-b`), chromedp.Click(`[data-bgn-repair] .bgn-b`),
+		chromedp.Click(`[data-bashy-genie-btn="live"]`), chromedp.WaitVisible(`[data-bgn-edit] .bgn-b`),
+		chromedp.Click(`[data-bgn-edit] .bgn-b`), chromedp.WaitVisible(`[data-bgn-draft]`)); err != nil {
+		t.Fatal(err)
+	}
+	until(`location.href === ` + jsonString(base+"/shape/notes/draft/"))
+	until(bar + `.querySelector('.bgn-count').textContent === 'Editing draft: 0 wishes'`)
+	if err := chromedp.Run(ctx, chromedp.Click(`[data-bgn-draft] [data-bashy-genie-btn="draft"]`), chromedp.WaitVisible(`[data-bashy-genie-panel] textarea`),
+		chromedp.SendKeys(`[data-bashy-genie-panel] textarea`, "say newest first in the heading"),
+		chromedp.Click(`[data-bashy-genie-panel] .bgn-b.bgn-p`)); err != nil {
+		t.Fatal(err)
+	}
+	until(bar + `.querySelector('.bgn-count').textContent === 'Editing draft: 1 wish' && document.querySelector('h1') && document.querySelector('h1').textContent.includes('newest first')`)
+	until(`!` + undo + `.disabled`)
+
+	// The draft's unit fails, through the component's fetch, and the answer
+	// has been read: nothing lies over the bar.
+	var status int
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`fetch('api/list').then((r) => r.text().then(() => new Promise((done) => setTimeout(() => done(r.status), 300))))`, &status,
+		func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) })); err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusInternalServerError {
+		t.Fatalf("the draft's failing unit answered %d, want 500", status)
+	}
+	var dialog, onTop bool
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`[...document.querySelectorAll('[data-bgn-repair]')].some((o) => !o.hidden)`, &dialog),
+		chromedp.Evaluate(`(() => { const u = `+undo+`, r = u.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === u; })()`, &onTop),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if dialog || !onTop {
+		t.Errorf("after a failing unit on the draft page: repair dialog shown=%v, Undo on top=%v; want no dialog and Undo reachable", dialog, onTop)
+	}
+	// A real click on Undo takes the wish back.
+	if err := chromedp.Run(ctx, chromedp.Click(`[data-bgn-draft] .bgn-b[aria-label^="Undo"]`)); err != nil {
+		t.Fatal(err)
+	}
+	until(bar + `.querySelector('.bgn-count').textContent === 'Editing draft: 0 wishes' && document.querySelector('h1') && document.querySelector('h1').textContent === 'Notes'`)
+	if e := errs(); len(e) > 0 {
+		t.Errorf("js errors: %q", e)
+	}
 }

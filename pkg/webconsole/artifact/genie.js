@@ -2002,8 +2002,12 @@
   // before the page's own continuation, so page code breaking on the
   // failure is already covered — and is confirmed when the JSON names the
   // incident (reverted when it names none, so a bare 5xx never suppresses).
+  // Only on a live page, like every other report: on a draft or a preview
+  // the failing unit is that draft's, and the dialog would cover the
+  // editing bar the person needs to undo it.
   function noteFetchResponse(input, res) {
     try {
+      if (mode !== "live") return;
       if (!isAppAPI(input) || !res || res.status < 500) return;
       const prev = fetchIncidentAt;
       setFetchIncidentAt(Date.now());
