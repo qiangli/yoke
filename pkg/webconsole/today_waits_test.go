@@ -326,6 +326,9 @@ func TestTodaySensitivePromptNeverLeaksDescription(t *testing.T) {
 		"Enter your OpenAI API key? SYNTH-WEB-1",
 		"Save password SYNTH-WEB-2? (y/n)",
 		"Choose your API key SYNTH-WEB-3:\n❯ 1. Alpha\n  2. Beta",
+		"Enter your password:\n>\nshift+tab to show",
+		"Password:\n> try SYNTH-WEB-DEFAULT\n? for shortcuts",
+		"PIN:\n>\nshift+tab to go back · esc to go back",
 	} {
 		write(body)
 		at := now.Add(time.Duration(i) * time.Minute)

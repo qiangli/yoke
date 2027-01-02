@@ -83,14 +83,13 @@ var (
 	waitKeyHint = regexp.MustCompile(`(?i)\b(tab|enter) to\b|\besc\b`)
 	waitAsks    = regexp.MustCompile(`^(Do you want to|Would you like to) .*\?$`)
 	// A key pasted into a command is one long word; paths and names are not.
-	waitLongToken       = regexp.MustCompile(`[A-Za-z0-9_+=-]{24,}`)
-	waitNumbered        = regexp.MustCompile(`^(\d+)[.)]\s+(.+)$`)
-	waitBullet          = regexp.MustCompile(`^[-•]\s+(.+)$`)
-	waitYesNoTag        = regexp.MustCompile(`(?i)[\(\[]\s*y(?:es)?\s*/\s*n(?:o)?\s*[\)\]]`)
-	waitCursor          = regexp.MustCompile(`^[❯›>➤●]\s*`)
-	waitFooter          = regexp.MustCompile(`(?i)^(enter to confirm|esc to cancel|use enter to select|press enter to continue|\(use enter)`)
-	waitInputRow        = regexp.MustCompile(`^[❯›>➤]\s*\S{0,3}$`)
-	waitInterruptFooter = regexp.MustCompile(`(?i)\besc\s+to\s+interrupt\b`)
+	waitLongToken = regexp.MustCompile(`[A-Za-z0-9_+=-]{24,}`)
+	waitNumbered  = regexp.MustCompile(`^(\d+)[.)]\s+(.+)$`)
+	waitBullet    = regexp.MustCompile(`^[-•]\s+(.+)$`)
+	waitYesNoTag  = regexp.MustCompile(`(?i)[\(\[]\s*y(?:es)?\s*/\s*n(?:o)?\s*[\)\]]`)
+	waitCursor    = regexp.MustCompile(`^[❯›>➤●]\s*`)
+	waitFooter    = regexp.MustCompile(`(?i)^(enter to confirm|esc to cancel|use enter to select|press enter to continue|\(use enter)`)
+	waitInputRow  = regexp.MustCompile(`^[❯›>➤]\s*\S{0,3}$`)
 )
 
 // cleanWaitRow reduces one raw screen row to the words a person reads:
@@ -148,15 +147,15 @@ func HasSensitiveWaitLine(text string) bool {
 	return false
 }
 
+var agentStatusPart = regexp.MustCompile(`(?i)^(?:\? for shortcuts|← for agents|(?:⏵⏵ )?(?:bypass permissions|accept edits) on(?: \(shift\+tab to cycle\))?|[0-9]+% context left|esc to interrupt|tab to queue message)$`)
+
 func isAgentComposerFooter(row string) bool {
-	low := strings.ToLower(strings.TrimSpace(row))
-	if low == "" || waitFooter.MatchString(row) || strings.Contains(low, "esc to cancel") {
-		return false
+	for _, part := range strings.Split(row, "·") {
+		if !agentStatusPart.MatchString(strings.TrimSpace(part)) {
+			return false
+		}
 	}
-	if strings.Contains(low, "ctrl+") && (strings.Contains(low, "to cancel") || strings.Contains(low, "to abort") || strings.Contains(low, "to exit") || strings.Contains(low, "to quit")) {
-		return false
-	}
-	return isComposerFooter(row) || waitInterruptFooter.MatchString(row)
+	return true
 }
 
 func hasEmptyComposerAfter(rows []string, after int) bool {
@@ -164,7 +163,7 @@ func hasEmptyComposerAfter(rows []string, after int) bool {
 	if p >= len(rows)-1 {
 		return false
 	}
-	if !dialogPrompt.MatchString(strings.ToLower(strings.TrimSpace(rows[p]))) {
+	if !dialogPrompt.MatchString(strings.TrimSpace(rows[p])) {
 		return false
 	}
 	below := rows[p+1:]
@@ -211,6 +210,7 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 	// Only suppress when the agent's own empty composer (empty input row
 	// plus recognized agent status footer) stands below the sensitive row,
 	// and keep Sensitive=true so callers never display the terminal text.
+	// A program that imitates the whole composer can still hide the card, while its text stays hidden.
 	lastSensitive := -1
 	for i := max(0, len(rows)-3); i < len(rows); i++ {
 		if sensitiveWaitRow(rows[i]) {

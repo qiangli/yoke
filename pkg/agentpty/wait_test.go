@@ -281,3 +281,97 @@ func TestParseWaitOrdinarySensitiveProseComposerException(t *testing.T) {
 		t.Fatal("redaction must stay conservative")
 	}
 }
+
+func TestParseWaitComposerExceptionGapsClosed(t *testing.T) {
+	// Every review counterexample must raise a text-free sign-in card and
+	// ComposerInputText must never report hasComposer=true under one.
+	for _, screen := range []string{
+		"Enter your password:\n>\nshift+tab to show",
+		"Paste your key here:\n>\nctrl+o to open the browser",
+		"PIN:\n>\nshift+tab to go back · esc to go back",
+		"Password:\n>\nHint: ? for shortcuts",
+		"Enter password:\n>\n? for help, ctrl+c to clear",
+		"Enter password:\n>\n\\? for help, ctrl+c to clear",
+		"Password:\n> type or paste ... here\n? for shortcuts",
+		"Password:\n> try SYNTH-DEFAULT\n? for shortcuts",
+		"Password:\n> ask for help\n? for shortcuts",
+		"Password:\n> try \"something\" extra\n? for shortcuts",
+		"Enter your password:\n>",
+		"Password:\n> ****\n? for shortcuts",
+		"Token:\n> default-token\n? for shortcuts",
+		"API key:\n❯ sk-test\n? for shortcuts",
+		"Password:\n❯ x\n? for shortcuts",
+		// Unknown status line, extra prefix/suffix text, or mixed allowed/unknown segments = card (safe side).
+		"The token was rotated SYNTH-UNK-1.\n❯\ncustom status line",
+		"The token was rotated SYNTH-UNK-2.\n❯\n? for shortcuts · unknown status",
+		"The token was rotated SYNTH-UNK-3.\n❯\n? for shortcuts · ",
+		"Password:\n❯\n? for shortcuts (extra)",
+		"Password:\n❯\n100% context left extra",
+	} {
+		p, ok := ParseWait(screen)
+		if !ok || p.Kind != WaitKindSignIn || !p.Sensitive || p.Question != "" || len(p.Choices) != 0 {
+			t.Errorf("review/unknown case %q: got %+v ok=%v, want WaitKindSignIn Sensitive=true and no text", screen, p, ok)
+		}
+		if gotText, hasComposer := ComposerInputText(screen); hasComposer || gotText != "" {
+			t.Errorf("ComposerInputText(%q) = (%q, %v), want (\"\", false) under credential/unknown prompt", screen, gotText, hasComposer)
+		}
+	}
+
+	// Typed text beginning with ask, type, or try is NOT empty in ComposerInputText.
+	for _, tc := range []struct {
+		prompt string
+		want   string
+	}{
+		{"Worked for 12s\n> try SYNTH-DEFAULT\n? for shortcuts", "try SYNTH-DEFAULT"},
+		{"Worked for 12s\n> type or paste ... here\n? for shortcuts", "type or paste ... here"},
+		{"Worked for 12s\n> ask for help\n? for shortcuts", "ask for help"},
+		{"Worked for 12s\n❯ try \"a\" extra\n? for shortcuts", "try \"a\" extra"},
+		// Known empty/hint forms still report empty composer.
+		{"Worked for 12s\n❯\n? for shortcuts", ""},
+		{"Worked for 12s\n❯ ask anything\n? for shortcuts", ""},
+		{"Worked for 12s\n› Ask Codex\n? for shortcuts", ""},
+		{"Worked for 12s\n❯ Try \"fix lint\"\n? for shortcuts", ""},
+	} {
+		gotText, hasComposer := ComposerInputText(tc.prompt)
+		if !hasComposer || gotText != tc.want {
+			t.Errorf("ComposerInputText(%q) = (%q, %v), want (%q, true)", tc.prompt, gotText, hasComposer, tc.want)
+		}
+	}
+
+	// Known status lines of Claude, Codex, agy, OpenCode, and Muse as yoke's
+	// composer/dialog code already knows them (synthetic strings, not live
+	// vendor captures) still give no card after a finished sign-in or above
+	// ordinary sensitive prose.
+	for _, screen := range []string{
+		// Claude
+		"❯ /login\n⎿ Login successful\n❯ Try \"fix lint\"\n⏵⏵ bypass permissions on (shift+tab to cycle)",
+		"❯ /login\n⎿ Login successful\n❯ ask anything\n⏵⏵ accept edits on (shift+tab to cycle)",
+		"❯ /login\n⎿ Login successful\n❯\n? for shortcuts",
+		// Codex
+		"› /login\n⎿ Login successful\n› Ask Codex\n← for agents · ? for shortcuts",
+		"› /login\n⎿ Login successful\n›\n100% context left · ? for shortcuts",
+		// agy
+		"> /login\n⎿ Login successful\n>\n100% context left",
+		"> /login\n⎿ Login successful\n>\n? for shortcuts",
+		// OpenCode
+		"> /login\n⎿ Login successful\n>\ntab to queue message",
+		"> /login\n⎿ Login successful\n>\n? for shortcuts · tab to queue message",
+		// Muse
+		"❯ /login\n⎿ Login successful\n❯\nesc to interrupt",
+		"❯ /login\n⎿ Login successful\n❯\n? for shortcuts",
+	} {
+		if p, ok := ParseWait(screen); ok || p.Sensitive {
+			t.Errorf("finished sign-in %q: got %+v ok=%v, want ok=false Sensitive=false", screen, p, ok)
+		}
+	}
+	for _, screen := range []string{
+		"The token was rotated SYNTH-KNOWN-1.\n❯ Try \"fix lint\"\n⏵⏵ accept edits on (shift+tab to cycle)",
+		"The token was rotated SYNTH-KNOWN-2.\n› Ask Codex\n100% context left · ? for shortcuts",
+		"The token was rotated SYNTH-KNOWN-3.\n>\ntab to queue message",
+		"The token was rotated SYNTH-KNOWN-4.\n❯\nesc to interrupt",
+	} {
+		if p, ok := ParseWait(screen); ok || !p.Sensitive || p.Question != "" || len(p.Choices) != 0 {
+			t.Errorf("ordinary sensitive prose above known composer %q: got %+v ok=%v, want ok=false Sensitive=true", screen, p, ok)
+		}
+	}
+}
