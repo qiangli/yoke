@@ -565,7 +565,10 @@
     try { sessionStorage.removeItem('today.discuss'); } catch {}
     const named = a => [a.name, a.memberName, a.nick].includes(ask.from);
     const takes = a => a.running && !a.stopped && !a.one_shot;
-    const write = a => {
+    // A read after this one redraws the list with new objects; the offer
+    // below may be pressed later, so find its agent in the list of now.
+    const write = was => {
+      const a = agents.find(o => o.id === was.id) || was;
       choose(a);
       if (current() !== a) return;
       if (!input.value.includes(ask.draft.trim())) input.value = ask.draft + input.value;
