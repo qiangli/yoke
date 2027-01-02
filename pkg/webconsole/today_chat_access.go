@@ -43,6 +43,7 @@ import (
 //
 // The hub is not decided here yet: a request that arrived through the
 // hosted relay is refused until the hub part adds its own branch.
+// An agent's terminal output has its own decision, consoleAccess.
 func (s *server) chatAccess(r *http.Request, write bool) (string, bool) {
 	if coopauth.ArrivedViaCloud(r) {
 		return "", false // the hub's signed-in owner goes here later.
@@ -83,6 +84,17 @@ func (s *server) chatAccess(r *http.Request, write bool) (string, bool) {
 // owner's signed-in requests pass unchanged.
 func (s *server) chatRooms(mount string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if consoleRoute(r, mount) {
+			// An agent's terminal output is not a conversation: it has its
+			// own decision for every caller, the owner's sign-in included,
+			// and for the hub too.
+			if !s.consoleAccess(r) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "This device does not have permission for the terminal."})
+				return
+			}
+			s.watchStream(w, r, next, func() bool { return s.consoleAccess(r) })
+			return
+		}
 		if !s.chatGuarded(r) {
 			next.ServeHTTP(w, r)
 			return
@@ -164,7 +176,7 @@ func (s *server) chatRooms(mount string, next http.Handler) http.Handler {
 			// Private chats: every one is a conversation. A device paired for
 			// another person keeps its own chats (Meet names it by that
 			// person), everyone else needs the decision.
-			stream := p == "/observe-dm" || strings.HasSuffix(p, "/console")
+			stream := p == "/observe-dm"
 			write := r.Method != http.MethodGet && r.Method != http.MethodHead && !stream
 			allowed := func() bool { _, ok := s.chatAccess(r, false); return ok }
 			if d, paired := pairedDevice(r); paired && d.Principal != "" && !hostauth.SameUser(d.Principal, currentOSUser()) {
@@ -186,6 +198,62 @@ func (s *server) chatRooms(mount string, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		}
 	})
+}
+
+// consoleRoute: the request is for Meet's mirrored terminal, GET
+// /api/dms/{agent}/console, matched segment by segment on the escaped path
+// below the mount as Meet's router matches it (each segment unescaped once).
+// The unescaped path is checked too, so a spelling that the two read
+// differently still counts as the terminal.
+func consoleRoute(r *http.Request, mount string) bool {
+	p := strings.TrimPrefix(r.URL.Path, mount)
+	if strings.HasPrefix(p, "/api/dms/") && strings.HasSuffix(p, "/console") {
+		return true
+	}
+	agent, ok := mountedSegment(r, mount, "/api/dms/")
+	if !ok || agent == "" {
+		return false
+	}
+	u := url.URL{Path: p}
+	if r.URL.RawPath != "" {
+		u.RawPath = strings.TrimPrefix(r.URL.RawPath, mount)
+	}
+	parts := strings.Split(u.EscapedPath(), "/")
+	if len(parts) != 5 {
+		return false
+	}
+	tail, err := url.PathUnescape(parts[4])
+	return err != nil || tail == "console"
+}
+
+// consoleAccess is the one decision "may this request watch an agent's
+// terminal output" (Meet's console streams whatever seat it is given and
+// leaves this to its caller):
+//
+//   - The owner signed in on this computer.
+//   - The owner's directly paired device that may read the owner's chats
+//     (chatAccess) and, on its live pairing record, holds the separate
+//     terminal permission Today's terminal asks for.
+//   - Nobody else: no device of another person, no relayed phone, no foreign
+//     page, no bare loopback caller, and nothing through the hub.
+func (s *server) consoleAccess(r *http.Request) bool {
+	if coopauth.ArrivedViaCloud(r) {
+		return false
+	}
+	if _, ok := s.chatAccess(r, false); !ok {
+		return false
+	}
+	user, _ := s.userOf(r)
+	_, id, isDevice := splitDeviceSubject(user)
+	if _, paired := pairedDevice(r); !isDevice {
+		return !paired
+	}
+	st, err := s.pairing.load()
+	if err != nil {
+		return false
+	}
+	d, live := st.findDevice(id, time.Now())
+	return live && d.Peer == nil && s.scopeAllows(d.Scope, "/api/today/terminal")
 }
 
 // mountedSegment is the one path segment after prefix exactly as Meet's

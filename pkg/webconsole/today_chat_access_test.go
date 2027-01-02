@@ -625,7 +625,7 @@ func TestChatPrivateChatAccess(t *testing.T) {
 			{"GET", dm + "/console", ""},
 		} {
 			got := f.do(a.method, a.path, a.body, c.cookie, c.mutate)
-			if got.code != http.StatusForbidden || !strings.Contains(got.body, "permission for chat") || strings.Contains(got.body, "DM_SECRET_LINE") || strings.Contains(got.body, "DM_DEVICE_SECRET") {
+			if got.code != http.StatusForbidden || !strings.Contains(got.body, "permission for") || strings.Contains(got.body, "DM_SECRET_LINE") || strings.Contains(got.body, "DM_DEVICE_SECRET") {
 				t.Errorf("%s: %s %s = %d %s", c.name, a.method, a.path, got.code, got.body)
 			}
 		}
