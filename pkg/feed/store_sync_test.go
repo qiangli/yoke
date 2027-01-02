@@ -334,3 +334,59 @@ func init() {
 		gitstore.Bin = func() string { return bin }
 	}
 }
+
+// A delay that cannot be read is not a licence to try.
+func TestUnreadableDelayStateAllowsNoTry(t *testing.T) {
+	gitTestEnv(t)
+	const remote = "https://example.invalid./o/r.git"
+	dir, err := syncDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stateFile(dir, remote) != stateFile(dir, "git@EXAMPLE.invalid:o/other.git") {
+		t.Fatal("spellings of one host do not share a delay")
+	}
+	if err := os.WriteFile(stateFile(dir, remote), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = syncStore(t.Context(), remote, t.TempDir(), func(context.Context) error {
+		t.Error("tried with an unreadable delay")
+		return nil
+	})
+	if err == nil {
+		t.Fatal("want not-synced")
+	}
+	if _, _, err := BeginDirectFetch(t.Context(), remote, true); err == nil {
+		t.Fatal("an agent passed an unreadable delay")
+	}
+	_, done, err := BeginDirectFetch(t.Context(), remote, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done(true) // the person's successful try repairs it
+	if _, err := os.Stat(stateFile(dir, remote)); !os.IsNotExist(err) {
+		t.Fatalf("state kept: %v", err)
+	}
+}
+
+// With no saved copy and another process fetching, a reader neither fetches
+// nor passes for synced.
+func TestBusyWithNoCopyIsNeverSynced(t *testing.T) {
+	f := useFakeGit(t)
+	store := f.store("a")
+	before := f.tries()
+	dir, err := syncDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := lockFetch(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	_, err = visitNames(t.Context(), store)
+	var ns *NotSyncedError
+	if !errors.As(err, &ns) || !ns.LastGood.IsZero() || f.tries() != before {
+		t.Fatalf("err = %v, tries %d -> %d", err, before, f.tries())
+	}
+}

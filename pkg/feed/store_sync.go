@@ -63,13 +63,15 @@ var scpRemote = regexp.MustCompile(`^(?:[^/\\@]+@)?([^/\\:@]{2,}):`)
 // credentialSource is the host of a remote; a local path is its own source.
 func credentialSource(remote string) string {
 	if u, err := url.Parse(remote); err == nil && u.Host != "" {
-		return strings.ToLower(u.Hostname())
+		return normalHost(u.Hostname())
 	}
 	if m := scpRemote.FindStringSubmatch(remote); m != nil && !strings.Contains(remote, "://") {
-		return strings.ToLower(m[1])
+		return normalHost(m[1])
 	}
 	return remote
 }
+
+func normalHost(host string) string { return strings.ToLower(strings.TrimSuffix(host, ".")) }
 
 // syncDir holds the computer's lock and delays. It ignores BASHY_HOME: agents
 // with their own data directories still share the account's password store.
@@ -93,12 +95,26 @@ type syncState struct {
 	Failed   bool      `json:"failed"` // that store's last finished try failed
 }
 
-// readSyncState treats an unreadable state as none: the next try rewrites it.
-func readSyncState(path string) (st syncState) {
+// loadSyncState reads a host's delay. No file is no delay; a file that cannot
+// be read is an error, and then nothing is tried until a person's check
+// succeeds and removes it.
+func loadSyncState(path string) (st syncState, err error) {
 	data, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(data, &st) != nil {
-		return syncState{}
+	if errors.Is(err, os.ErrNotExist) {
+		return st, nil
 	}
+	if err == nil {
+		err = json.Unmarshal(data, &st)
+	}
+	if err != nil {
+		return syncState{}, fmt.Errorf("git-store-sync: unreadable delay state: %w", err)
+	}
+	return st, nil
+}
+
+// readSyncState is loadSyncState where an unreadable state only hides a line.
+func readSyncState(path string) syncState {
+	st, _ := loadSyncState(path)
 	return st
 }
 
@@ -159,7 +175,10 @@ func syncStore(ctx context.Context, remote, base string, fetch func(context.Cont
 	defer restore() // after the lock is released
 	defer lock.Release()
 
-	prior := readSyncState(path)
+	prior, err := loadSyncState(path)
+	if err != nil {
+		return notSynced(err)
+	}
 	if syncNow().Before(prior.Next) {
 		return notSynced(errors.New("waiting before the next try"))
 	}
@@ -201,9 +220,9 @@ func BeginDirectFetch(ctx context.Context, remote string, agent bool) (context.C
 		return ctx, nil, fmt.Errorf("git-store-sync: another store fetch is running (%w); try again when it ends", err)
 	}
 	path := stateFile(dir, remote)
-	if next := readSyncState(path).Next; agent && syncNow().Before(next) {
+	if st, err := loadSyncState(path); agent && (err != nil || syncNow().Before(st.Next)) {
 		_ = lock.Release()
-		return ctx, nil, fmt.Errorf("git-store-sync: this host's next try is at %s; only a person can try sooner", next.Format(time.RFC3339))
+		return ctx, nil, fmt.Errorf("git-store-sync: this host is waiting until %s after a failed fetch; only a person can try sooner", st.Next.Format(time.RFC3339))
 	}
 	ctx, restore := guardSignals(ctx)
 	return ctx, func(ok bool) {

@@ -117,7 +117,11 @@ func visitNewGitStoreFiles(ctx context.Context, remote, prefix string, maxBytes 
 	}
 	defer lock.Release()
 	if !s.useLocalClone(ctx) {
-		return stale // nothing saved yet
+		// Nothing saved yet, and another process may be fetching it now.
+		if stale == nil {
+			stale = &NotSyncedError{Remote: remote}
+		}
+		return stale
 	}
 	ref := "refs/remotes/origin/" + s.branch
 	if !gitRemoteRefExists(ctx, s.dir, ref) {
