@@ -312,10 +312,9 @@ func TestDOMConversationPhoneRemoved(t *testing.T) {
 	}
 	atViewport(t, ownerCtx, 1280) // the first Run holds the browser for the test
 	useChat(t, ownerCtx, openA...)
-	// A second browser is the phone (its own User-Agent).
-	alloc, acancel := chromedp.NewExecAllocator(context.Background(), browserOpts()...)
-	defer acancel()
-	phoneCtx, cancel := chromedp.NewContext(alloc)
+	// A second browser context is the phone (its own User-Agent, cookies
+	// and storage) in the shared chrome-headless-shell.
+	phoneCtx, cancel := newTestTab(t)
 	defer cancel()
 	phoneCtx, tcancel := context.WithTimeout(phoneCtx, 90*time.Second)
 	defer tcancel()

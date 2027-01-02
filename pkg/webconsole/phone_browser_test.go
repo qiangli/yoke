@@ -32,9 +32,7 @@ func phoneBrowser(t *testing.T) (*phoneFixture, func(...chromedp.Action)) {
 	}
 	f := phoneTest(t)
 	f.s.auth = okAuth{"fixture"}
-	alloc, done := chromedp.NewExecAllocator(context.Background(), browserOpts()...)
-	t.Cleanup(done)
-	ctx, cancel := chromedp.NewContext(alloc)
+	ctx, cancel := newTestTab(t)
 	t.Cleanup(cancel)
 	ctx, stop := context.WithTimeout(ctx, 30*time.Second)
 	t.Cleanup(stop)

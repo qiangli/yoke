@@ -53,9 +53,7 @@ func TestTeamPageShowsLimitStop(t *testing.T) {
 	t.Cleanup(srv.Close)
 	u, _ := url.Parse(srv.URL)
 
-	alloc, acancel := chromedp.NewExecAllocator(context.Background(), browserOpts()...)
-	t.Cleanup(acancel)
-	ctx, cancel := chromedp.NewContext(alloc)
+	ctx, cancel := newTestTab(t)
 	t.Cleanup(cancel)
 	ctx, tcancel := context.WithTimeout(ctx, 45*time.Second)
 	t.Cleanup(tcancel)

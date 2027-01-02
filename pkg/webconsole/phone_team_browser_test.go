@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -86,20 +84,7 @@ func TestPhoneTeamBrowser(t *testing.T) {
 	c := teamPhoneCookie(t, s, "today", "team")
 	server := httptest.NewServer(managedTestPhone(h))
 	defer server.Close()
-	opts := browserOpts()
-	// The sprint fixture nests TMPDIR inside the test home. Chrome needs a
-	// short Unix socket path even when the judge supplies a long home.
-	if runtime.GOOS == "linux" {
-		dir, err := os.MkdirTemp("/tmp", "phone-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer os.RemoveAll(dir)
-		opts = append(opts, chromedp.Env("TMPDIR="+dir))
-	}
-	a, done := chromedp.NewExecAllocator(context.Background(), opts...)
-	defer done()
-	ctx, cancel := chromedp.NewContext(a)
+	ctx, cancel := newTestTab(t)
 	defer cancel()
 	ctx, stop := context.WithTimeout(ctx, 40*time.Second)
 	defer stop()

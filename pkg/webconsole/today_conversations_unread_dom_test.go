@@ -93,11 +93,9 @@ func TestDOMConversationUnreadTwoViews(t *testing.T) {
 		t.Fatalf("view A never showed the new reply as unread: %v", err)
 	}
 
-	// View B, a second screen of the same owner (its own browser, so view
-	// A stays visible), opens Ada from Messages.
-	alloc, acancel := chromedp.NewExecAllocator(context.Background(), browserOpts()...)
-	defer acancel()
-	tabB, closeB := chromedp.NewContext(alloc)
+	// View B, a second screen of the same owner (its own browser context,
+	// so view A stays visible), opens Ada from Messages.
+	tabB, closeB := newTestTab(t)
 	defer closeB()
 	tabB, tcancel := context.WithTimeout(tabB, 90*time.Second)
 	defer tcancel()

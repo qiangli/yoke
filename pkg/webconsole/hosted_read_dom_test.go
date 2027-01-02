@@ -85,9 +85,7 @@ func boardWidth(t *testing.T, width int64, script string) {
 		}
 	}))
 	defer srv.Close()
-	alloc, stop := chromedp.NewExecAllocator(context.Background(), browserOpts()...)
-	defer stop()
-	ctx, cancel := chromedp.NewContext(alloc)
+	ctx, cancel := newTestTab(t)
 	defer cancel()
 	ctx, done := context.WithTimeout(ctx, 15*time.Second)
 	defer done()

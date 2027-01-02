@@ -124,7 +124,8 @@ func TestDOMExternalShapeCheckpoint(t *testing.T) {
 		alloc, stop = chromedp.NewRemoteAllocator(context.Background(), endpoint, chromedp.NoModifyURL)
 		remoteBrowser = true
 	} else {
-		alloc, stop = chromedp.NewExecAllocator(context.Background(), browserOpts()...)
+		alloc, stop = sharedRoot(t), func() {}
+		browserOptions = []chromedp.ContextOption{chromedp.WithNewBrowserContext()}
 	}
 	defer stop()
 	if remoteBrowser {

@@ -133,9 +133,7 @@ func TestTeamPhoneRead(t *testing.T) {
 	}
 	srv := httptest.NewServer(h)
 	defer srv.Close()
-	a, done := chromedp.NewExecAllocator(context.Background(), browserOpts()...)
-	defer done()
-	ctx, cancel := chromedp.NewContext(a)
+	ctx, cancel := newTestTab(t)
 	defer cancel()
 	ctx, stop := context.WithTimeout(ctx, 16*time.Second)
 	defer stop()

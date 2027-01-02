@@ -10,7 +10,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"testing"
@@ -75,18 +74,7 @@ func minimumPages(t *testing.T, width int64) {
 		}
 		return task, slices.Contains(names, member)
 	}
-	opts := browserOpts()
-	if runtime.GOOS == "linux" { // Chrome's socket needs a short path
-		dir, err := os.MkdirTemp("/tmp", "phone-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer os.RemoveAll(dir)
-		opts = append(opts, chromedp.Env("TMPDIR="+dir))
-	}
-	a, done := chromedp.NewExecAllocator(context.Background(), opts...)
-	defer done()
-	ctx, cancel := chromedp.NewContext(a)
+	ctx, cancel := newTestTab(t)
 	defer cancel()
 	ctx, stop := context.WithTimeout(ctx, 50*time.Second)
 	defer stop()

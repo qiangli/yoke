@@ -38,7 +38,7 @@ func TestTabsKeepTheirOwnView(t *testing.T) {
 		t.Helper()
 		var id target.ID
 		run(first, "new tab", chromedp.ActionFunc(func(ctx context.Context) (err error) {
-			id, err = target.CreateTarget(base + path).WithNewWindow(true).Do(ctx)
+			id, err = target.CreateTarget(base + path).WithNewWindow(true).WithBrowserContextID(chromedp.FromContext(first).BrowserContextID).Do(ctx)
 			return err
 		}))
 		tab, done := chromedp.NewContext(first, chromedp.WithTargetID(id))

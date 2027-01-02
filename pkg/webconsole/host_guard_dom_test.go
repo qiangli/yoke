@@ -47,7 +47,7 @@ func TestDOMForeignPageCannotReachTheConsole(t *testing.T) {
 	port := guarded.URL[strings.LastIndex(guarded.URL, ":")+1:]
 	outsidePort := outside.URL[strings.LastIndex(outside.URL, ":")+1:]
 
-	alloc, stop := chromedp.NewExecAllocator(context.Background(), append(browserOpts(),
+	alloc, stop := chromedp.NewExecAllocator(context.Background(), append(browserOpts(t),
 		chromedp.Flag("host-resolver-rules", "MAP outside.example 127.0.0.1"))...)
 	defer stop()
 	ctx, cancel := chromedp.NewContext(alloc)

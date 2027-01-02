@@ -198,9 +198,7 @@ func TestTodayChatEndToEnd(t *testing.T) {
 	})
 	t.Cleanup(srv.Close)
 
-	alloc, acancel := chromedp.NewExecAllocator(context.Background(), browserOpts()...)
-	t.Cleanup(acancel)
-	ctx, cancel := chromedp.NewContext(alloc)
+	ctx, cancel := newTestTab(t)
 	t.Cleanup(cancel)
 	ctx, tcancel := context.WithTimeout(ctx, 60*time.Second)
 	t.Cleanup(tcancel)

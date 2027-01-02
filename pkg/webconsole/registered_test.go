@@ -22,6 +22,10 @@ import (
 // the tile list under every other test. It also isolates the fleet and
 // message board stores so developer overlays and live board traffic cannot
 // leak into test assertions.
+// afterTests run once after all tests, before the temporary dirs go (the
+// page tests close their shared browser here).
+var afterTests []func()
+
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == boundaryInterpArg {
 		os.Exit(boundaryInterpMain(os.Args[2:]))
@@ -62,6 +66,9 @@ func TestMain(m *testing.M) {
 	}
 
 	code := m.Run()
+	for _, after := range afterTests {
+		after()
+	}
 	os.RemoveAll(dir)
 	os.RemoveAll(fleetDir)
 	os.RemoveAll(mbDir)
