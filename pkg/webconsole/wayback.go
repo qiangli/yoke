@@ -149,6 +149,16 @@ func isHTMLContentType(ct string) bool {
 	return strings.HasPrefix(ct, "text/html")
 }
 
+func isAttachmentDisposition(values []string) bool {
+	for _, v := range values {
+		disp, _, _ := strings.Cut(v, ";")
+		if strings.EqualFold(strings.TrimSpace(disp), "attachment") {
+			return true
+		}
+	}
+	return false
+}
+
 // waybackResponseWriter sniffs the response status and Content-Type on
 // WriteHeader so only complete 200 text/html responses are buffered. Everything
 // else (SSE, JSON, redirects, errors, binary downloads) streams straight
@@ -175,7 +185,7 @@ func (rw *waybackResponseWriter) WriteHeader(code int) {
 	ct := rw.Header().Get("Content-Type")
 	enc := strings.TrimSpace(rw.Header().Get("Content-Encoding"))
 	encOK := enc == "" || strings.EqualFold(enc, "identity") || strings.EqualFold(enc, "gzip")
-	if code == http.StatusOK && isHTMLContentType(ct) && encOK {
+	if code == http.StatusOK && isHTMLContentType(ct) && encOK && !isAttachmentDisposition(rw.Header().Values("Content-Disposition")) {
 		rw.buffering = true
 		return
 	}
@@ -273,7 +283,7 @@ func (nw *noStoreHTMLWriter) WriteHeader(code int) {
 		return
 	}
 	nw.wroteHeader = true
-	if code == http.StatusOK && isHTMLContentType(nw.Header().Get("Content-Type")) {
+	if code == http.StatusOK && isHTMLContentType(nw.Header().Get("Content-Type")) && !isAttachmentDisposition(nw.Header().Values("Content-Disposition")) {
 		nw.Header().Del("ETag")
 		nw.Header().Del("Last-Modified")
 		nw.Header().Set("Cache-Control", "no-store")
@@ -338,17 +348,47 @@ func injectMountedWayBack(doc []byte, cspHeaders []string, launcherHref string, 
 }
 
 func waybackInsertIndex(doc []byte) int {
-	low := bytes.ToLower(doc)
-	if at := bytes.LastIndex(low, []byte("</body>")); at >= 0 {
+	if at := lastIndexASCIIFold(doc, "</body>"); at >= 0 {
 		return at
 	}
-	if at := bytes.LastIndex(low, []byte("</html>")); at >= 0 {
+	if at := lastIndexASCIIFold(doc, "</html>"); at >= 0 {
 		return at
 	}
-	if bytes.Contains(low, []byte("<!doctype html")) || bytes.Contains(low, []byte("<html")) {
+	if containsASCIIFold(doc, "<!doctype html") || containsASCIIFold(doc, "<html") {
 		return len(doc)
 	}
 	return -1
+}
+
+func matchASCIIFold(b []byte, lower string) bool {
+	for i := 0; i < len(lower); i++ {
+		c := b[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func lastIndexASCIIFold(b []byte, lower string) int {
+	for i := len(b) - len(lower); i >= 0; i-- {
+		if matchASCIIFold(b[i:], lower) {
+			return i
+		}
+	}
+	return -1
+}
+
+func containsASCIIFold(b []byte, lower string) bool {
+	for i := 0; i <= len(b)-len(lower); i++ {
+		if matchASCIIFold(b[i:], lower) {
+			return true
+		}
+	}
+	return false
 }
 
 func insertAt(doc []byte, at int, insert string) []byte {

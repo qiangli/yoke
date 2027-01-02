@@ -237,3 +237,161 @@ func TestWayBackPreservesWebSocketUpgrade(t *testing.T) {
 		t.Fatalf("websocket payload = %q err=%v", string(payload), err)
 	}
 }
+
+func TestWayBackUnicodeInsertionAndMixedCaseEndTags(t *testing.T) {
+	cases := []struct {
+		name   string
+		body   string
+		prefix string
+		suffix string
+	}{
+		{
+			name:   "turkish dotted I before </body>",
+			body:   "<html><body>İstanbul</body></html>",
+			prefix: "<html><body>İstanbul",
+			suffix: "</body></html>",
+		},
+		{
+			name:   "turkish dotted I before mixed-case </BoDy>",
+			body:   "<html><body>İstanbul</BoDy></html>",
+			prefix: "<html><body>İstanbul",
+			suffix: "</BoDy></html>",
+		},
+		{
+			name:   "turkish dotted I before mixed-case </HtMl>",
+			body:   "<html><p>İstanbul</HtMl>",
+			prefix: "<html><p>İstanbul",
+			suffix: "</HtMl>",
+		},
+		{
+			name:   "turkish dotted I with mixed-case doctype and no closing tag",
+			body:   "<!DoCtYpE HtMl><p>İstanbul</p>",
+			prefix: "<!DoCtYpE HtMl><p>İstanbul</p>",
+			suffix: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := withAllAppsButton(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}), "/viewer", func() string { return OpenSameTab })
+
+			req := httptest.NewRequest(http.MethodGet, "/viewer/report.html", nil)
+			req.Header.Set("Accept", "text/html")
+			req.Header.Set("Sec-Fetch-Dest", "document")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			got := rec.Body.String()
+			if !strings.HasPrefix(got, tc.prefix) {
+				t.Fatalf("prefix mismatch:\n got: %q\nwant prefix: %q", got, tc.prefix)
+			}
+			if !strings.HasSuffix(got, tc.suffix) {
+				t.Fatalf("suffix mismatch:\n got: %q\nwant suffix: %q", got, tc.suffix)
+			}
+			added := got[len(tc.prefix) : len(got)-len(tc.suffix)]
+			if !strings.Contains(added, `id="all-apps-btn"`) {
+				t.Fatalf("inserted markup missing #all-apps-btn: %q", added)
+			}
+		})
+	}
+}
+
+func TestWayBackAttachmentDownloadPreservedByteForByte(t *testing.T) {
+	const savedHTML = "<html><body>saved report</body></html>"
+
+	for _, tc := range []struct {
+		name        string
+		openApps    string
+		disposition string
+		wantInject  bool
+	}{
+		{
+			name:        "attachment same-tab passes through untouched",
+			openApps:    OpenSameTab,
+			disposition: "attachment; filename=report.html",
+			wantInject:  false,
+		},
+		{
+			name:        "uppercase attachment same-tab passes through untouched",
+			openApps:    OpenSameTab,
+			disposition: `ATTACHMENT; filename="report.html"`,
+			wantInject:  false,
+		},
+		{
+			name:        "attachment new-tab preserves download headers",
+			openApps:    OpenNewTab,
+			disposition: "attachment; filename=report.html",
+			wantInject:  false,
+		},
+		{
+			name:        "inline disposition still gets way-back link",
+			openApps:    OpenSameTab,
+			disposition: "inline; filename=report.html",
+			wantInject:  true,
+		},
+		{
+			name:        "ordinary inline page without disposition gets way-back link",
+			openApps:    OpenSameTab,
+			disposition: "",
+			wantInject:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := withAllAppsButton(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				if tc.disposition != "" {
+					w.Header().Set("Content-Disposition", tc.disposition)
+				}
+				w.Header().Set("ETag", `"report-v1"`)
+				w.Header().Set("Cache-Control", "private, max-age=60")
+				w.Header().Set("Content-Length", "38")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(savedHTML))
+			}), "/viewer", func() string { return tc.openApps })
+
+			req := httptest.NewRequest(http.MethodGet, "/viewer/report.html", nil)
+			req.Header.Set("Accept", "text/html")
+			req.Header.Set("Sec-Fetch-Dest", "document")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			if got := rec.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+				t.Fatalf("Content-Type = %q", got)
+			}
+			if got := rec.Header().Get("Content-Disposition"); got != tc.disposition {
+				t.Fatalf("Content-Disposition = %q, want %q", got, tc.disposition)
+			}
+
+			if tc.wantInject {
+				got := rec.Body.String()
+				if !strings.Contains(got, `id="all-apps-btn"`) {
+					t.Fatalf("inline page missing #all-apps-btn: %q", got)
+				}
+				return
+			}
+
+			if got := rec.Body.String(); got != savedHTML {
+				t.Fatalf("attachment body modified: len=%d (want %d) body=%q", len(got), len(savedHTML), got)
+			}
+			if got := rec.Header().Get("Content-Length"); got != "38" {
+				t.Fatalf("Content-Length = %q, want 38", got)
+			}
+			if got := rec.Header().Get("ETag"); got != `"report-v1"` {
+				t.Fatalf("ETag = %q, want %q", got, `"report-v1"`)
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "private, max-age=60" {
+				t.Fatalf("Cache-Control = %q, want %q", got, "private, max-age=60")
+			}
+		})
+	}
+}
