@@ -56,7 +56,11 @@
   #today-chat-card .tc-tabs:has(#today-chat-terminal[hidden]) button {background:transparent;padding:0;cursor:default}
   .tc-idle {padding:16px;gap:12px;align-items:flex-start}
   .tc-idle p {margin:0}
-  #today-chat-card.tc-watching > :not(#today-chat-head,#today-chat-to,.tc-pop,.tc-viewer){display:none}
+  #today-chat-card.tc-watching > :not(#today-chat-back,#today-chat-head,#today-chat-to,.tc-pop,.tc-viewer){display:none}
+  #today-chat-back{display:flex;align-items:center;gap:8px;flex:none;min-width:0;padding:6px 12px;border-bottom:1px solid var(--border);font-size:13px}
+  #today-chat-back[hidden]{display:none}
+  #today-chat-card #today-chat-back button{flex:none;border:1px solid var(--border);border-radius:8px;padding:4px 10px;font-size:13px;font-weight:600}
+  #today-chat-back span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted-foreground)}
   .tc-viewer {display:flex;flex-direction:column;min-height:0;flex:1;overflow:hidden;border-radius:0 0 13px 13px}
   .tc-screen {flex:1;overflow:auto;min-height:0;background:#1b1b1f;padding:6px}
   .tc-screen > .xterm {width:max-content;height:fit-content}
@@ -301,11 +305,17 @@
   const soundBtn = button('sound', '');
   soundBtn.setAttribute('aria-label', 'Sound');
   soundBtn.title = 'Arrival sound for a new question';
+  // The way back to the meeting a participant name was tapped in (A-262).
+  const backButton = button('back', 'Back to the meeting');
+  const backTitle = el('span', {id: 'today-chat-back-title'});
+  const backBar = el('div', {id: 'today-chat-back', role: 'navigation', 'aria-label': 'Way back'}, backButton, backTitle);
+  backBar.hidden = true;
+  const head = el('div', {
+    id: 'today-chat-head'
+  }, tabs, soundBtn);
   const card = el('div', {
     id: 'today-chat-card'
-  }, el('div', {
-    id: 'today-chat-head'
-  }, tabs, soundBtn), to, recipients, people, historyBar, list, phoneHint, availability, notice, launch, alertHost, form, viewer, idle, off);
+  }, backBar, head, to, recipients, people, historyBar, list, phoneHint, availability, notice, launch, alertHost, form, viewer, idle, off);
   slot.replaceChildren(card);
   // A question that newly starts waiting on the person shows above the
   // input (A-183/A-184). The light Needs read says what is newest; the
@@ -591,7 +601,7 @@
       const close = button('hide', '×');
       close.title = 'Close chat';
       close.setAttribute('aria-label', close.title);
-      card.firstChild.append(close);
+      head.append(close);
       function open() {
         slot.hidden = false;
         show.hidden = true;
@@ -708,7 +718,7 @@
       class: 'tc-divider'
     });
     layout.append(edge, bar);
-    card.firstChild.append(closeChat);
+    head.append(closeChat);
     let width = 0,
       min = 0,
       max = 0;
@@ -744,7 +754,7 @@
         chatIcon.setAttribute('aria-label', 'Show chat');
       }
       // The way back is in the top bar of the pane that is still open.
-      (closed === 'page' ? card.firstChild : edge).append(reopen);
+      (closed === 'page' ? head : edge).append(reopen);
       reopen.textContent = closed === 'page' ? 'Show ' + (app || 'brief') : 'Show chat';
       delete reopen.dataset.unread;
       reopen.removeAttribute('aria-label');
@@ -1172,6 +1182,60 @@
   let recipientsSig = '', roomTitleSig = '';
   let roomWS = null, roomReconnect = null, roomWSEpoch = 0;
   let savedRoomID = '';
+  // The way back is per tab, like the open room: {id, title} of the
+  // meeting a participant name was tapped in. It survives a reload and
+  // goes when the owner chooses an agent or a conversation by hand.
+  const backStorageKey = () => 'today.back.' + account;
+  let backTo = null;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(backStorageKey()) || 'null');
+    if (saved && typeof saved.id === 'string' && saved.id) backTo = {id: saved.id, title: String(saved.title || '')};
+  } catch {}
+  function shortTitle(text, max = 60) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    return t.length > max ? t.slice(0, max - 1).trimEnd() + '…' : t;
+  }
+  function meetingTitle(room, events = []) {
+    if (!room) return 'Conversation';
+    if (room.title) return shortTitle(room.title);
+    const first = events.find(ev => ev && ev.text && (ev.kind === 'human' || ev.role === 'owner' ||
+      (ev.kind === 'message' && room.human && ev.speaker === room.human)));
+    return shortTitle(first?.text) || recipientSummary(room.chat_to, room.chat_cc) || shortTitle(room.topic) || 'Conversation';
+  }
+  function setBack(next) {
+    backTo = next && next.id ? {id: next.id, title: next.title || ''} : null;
+    try {
+      if (backTo) sessionStorage.setItem(backStorageKey(), JSON.stringify(backTo));
+      else sessionStorage.removeItem(backStorageKey());
+    } catch {}
+    drawBack();
+  }
+  function drawBack() {
+    const show = !!backTo && canUseLocalRooms() && !roomMode;
+    backBar.hidden = !show;
+    backTitle.textContent = show ? backTo.title || 'Conversation' : '';
+    backTitle.title = backTitle.textContent;
+  }
+  async function fetchRoom(id) {
+    const known = openRooms.find(r => r.id === id);
+    if (known) return known;
+    const res = await fetch('/meet/api/rooms/' + encodeURIComponent(id), {cache: 'no-store', credentials: 'same-origin'}).catch(() => null);
+    if (!res?.ok) return null;
+    const body = await res.json().catch(() => null);
+    const room = body?.state || (body?.id ? body : null);
+    return room?.id === id ? room : null;
+  }
+  backButton.onclick = async () => {
+    const target = backTo;
+    if (!target || agent.disabled) return;
+    const room = await fetchRoom(target.id);
+    if (backTo !== target) return;
+    if (!room) {
+      setBack(null);
+      return status('This meeting is no longer available.');
+    }
+    openRoom(room, {focus: true});
+  };
   try {
     if (!account && !wanted) savedRoomID = sessionStorage.getItem(roomStorageKey()) || '';
   } catch {}
@@ -1397,6 +1461,7 @@
   function enterCompose(fromExistingRoom = false) {
     const eligibleMembers = teamMembers();
     if (!canUseLocalRooms() || eligibleMembers.length < 2) return;
+    setBack(null);
     saveCurrentDraft();
     closeRoomSocket();
     closeViewer();
@@ -1478,6 +1543,7 @@
     roomRecipientsOpen = false;
     roomMode = 'room';
     activeRoom = {...room};
+    setBack(null);
     roomEvents = [];
     rendered = '';
     list.replaceChildren();
@@ -1504,7 +1570,11 @@
       'data-member': name,
       'aria-label': 'Open ' + nick + "'s chat with Terminal"
     }, nick);
-    open.onclick = () => openWaitingTerminal(findAgentByMember(name));
+    open.onclick = () => {
+      const a = findAgentByMember(name);
+      if (a && roomMode === 'room' && activeRoom?.id) setBack({id: activeRoom.id, title: meetingTitle(activeRoom, roomEvents)});
+      openWaitingTerminal(a);
+    };
     return open;
   }
 
@@ -1637,6 +1707,7 @@
 
   function drawRoom() {
     if (!canUseLocalRooms()) return;
+    drawBack();
     newMsgBtn.hidden = teamMembers().length < 2;
     newMsgBtn.setAttribute('aria-expanded', String(roomMode === 'compose'));
     terminal.hidden = true;
@@ -1900,7 +1971,7 @@
     more.setAttribute('aria-label', 'Views');
     menu = el('nav', {id:'today-chat-menu', class:'tc-pop', 'aria-label':'Views'});
     more.setAttribute('aria-controls', menu.id);
-    card.firstChild.append(more);
+    head.append(more);
     people.after(menu);
     closeMenus();
     more.onclick = () => {
@@ -2284,6 +2355,7 @@
       if (active === a.id) unavailable('Could not load sprints.')
     });
     draw();
+    drawBack();
     if (!ended && !a.stopped && failures.has(key())) showFailed();
     if (focus) (a.busy || a.stopped ? agent : input).focus({
       preventScroll: true
@@ -2724,6 +2796,7 @@
           agent.focus();
           return status('This session has changed. Choose an agent again.');
         }
+        setBack(null);
         choose(latest);
       };
       people.append(row);
