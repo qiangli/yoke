@@ -1149,10 +1149,18 @@
   }
   const seen = new Map();
   // Unread conversations as the server keeps them (8c3ab167de1b): the same on
-  // every device of the owner; opening one clears it there.
-  let unreadOnServer = new Set();
-  const directID = a => a && (a.agent_key || a.session_key) ? 'direct:' + (a.agent_key || a.session_key) : '';
-  const serverUnread = a => !!directID(a) && (unreadOnServer.has('direct:' + a.agent_key) || unreadOnServer.has('direct:' + a.session_key));
+  // every device of the owner; opening one clears it there. For every
+  // conversation in the last successful list the server's mark decides; the
+  // page's own reply count only for chats outside it.
+  let unreadOnServer = new Set(), knownOnServer = new Set();
+  // The one ID of a direct chat: the one the server's list names it by.
+  const directID = a => {
+    if (!a) return '';
+    const ids = [a.agent_key, a.session_key].filter(Boolean).map(k => 'direct:' + k);
+    return ids.find(id => knownOnServer.has(id)) || ids[0] || '';
+  };
+  const onServer = a => knownOnServer.has(directID(a));
+  const directUnread = a => onServer(a) ? unreadOnServer.has(directID(a)) : replies(a) > seen.get(a.id);
   function markConversationRead(id) {
     if (!id || !unreadOnServer.has(id) || !canUseLocalRooms()) return;
     unreadOnServer.delete(id);
@@ -1232,12 +1240,14 @@
     if (!canUseLocalRooms()) return titles;
     const res = await fetch('/api/today/conversations', {cache: 'no-store', credentials: 'same-origin'}).catch(() => null);
     const body = res?.ok ? await res.json().catch(() => null) : null;
-    const unread = new Set();
-    for (const c of Array.isArray(body?.conversations) ? body.conversations : []) {
+    const unread = new Set(), known = new Set();
+    const list = Array.isArray(body?.conversations) ? body.conversations : null;
+    for (const c of list || []) {
       if (c?.kind === 'group' && c.room && c.renamed && c.title) titles.set(c.room, String(c.title));
+      if (c?.id) known.add(String(c.id));
       if (c?.unread && c.id) unread.add(String(c.id));
     }
-    if (body) unreadOnServer = unread;
+    if (list) unreadOnServer = unread, knownOnServer = known;
     // What is open now is read now.
     if (roomMode === 'room' && activeRoom?.id) markConversationRead('group:' + activeRoom.id);
     return titles;
@@ -2336,7 +2346,8 @@
     agents = Array.from(map.values()).sort((a, b) => rank(a) - rank(b));
     for (const a of agents) {
       const count = replies(a);
-      if (!seen.has(a.id) || a.id === active) seen.set(a.id, count);
+      // A chat the server knows starts counting from here if it leaves the list.
+      if (!seen.has(a.id) || a.id === active || onServer(a)) seen.set(a.id, count);
     }
     // Keep the open list fixed under the pointer. Chat can still refresh.
     if (people.hidden) renderAgents();
@@ -2919,7 +2930,7 @@
     for (const a of agents) {
       const row = choiceRow(...label(a, true));
       row.dataset.agent = a.id;
-      if (replies(a) > seen.get(a.id) || serverUnread(a)) {
+      if (directUnread(a)) {
         row.classList.add('tc-new');
         row.append(el('strong', {class:'tc-unread'}, 'Unread'));
       }

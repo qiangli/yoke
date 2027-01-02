@@ -6,10 +6,12 @@
 package webconsole
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/chromedp/chromedp"
 )
@@ -57,4 +59,60 @@ func TestDOMConversationUnread(t *testing.T) {
 		chromedp.Navigate(base+"/mb/"), clickStill("#tab-conversations"),
 		chromedp.Poll(boldRows+`==='group:room-b:400,direct:key-ada:700U,group:room-a:700U,group:room-c:400,direct:key-dora:400'`, nil))
 	shot("unread-messages-phone-390")
+}
+
+// A-273, Gita's point 1: two views stay open, nothing is reloaded or
+// cleared. A new direct reply for Ada arrives while view A is on Biba; the
+// owner opens Ada in view B. After A's ordinary refresh the server's read
+// mark decides: Ada is no longer bold in A, though A's own reply count for
+// Ada never advanced.
+func TestDOMConversationUnreadTwoViews(t *testing.T) {
+	base, ctx, srv, fix := startConversationsDOM(t)
+	const adaRow = `#today-chat-people .tc-agent[data-agent="key-ada"]`
+	atViewport(t, ctx, 1280)
+	useChat(t, ctx, chromedp.Navigate(base+"/today/"), chromedp.WaitVisible("#today-chat-card", chromedp.ByQuery),
+		clickStill("#today-chat-agent"), clickStill(`#today-chat-people .tc-agent[data-agent="key-biba"]`),
+		chromedp.Poll(`document.querySelector('#today-chat-people .tc-agent[data-agent="key-biba"]')?.getAttribute('aria-current')==='true'&&
+			!!document.querySelector('`+adaRow+`')&&!document.querySelector('`+adaRow+`.tc-new')`, nil))
+
+	// The reply: in the transcript and, as the server keeps it, unread.
+	srv.mu.Lock()
+	srv.dmMessages = append(srv.dmMessages, map[string]any{"role": "assistant", "seat": "assistant", "agent_key": "key-ada",
+		"text": "NEW_ADA_REPLY", "ts": time.Now().UTC().Format(time.RFC3339)})
+	srv.mu.Unlock()
+	fix.mu.Lock()
+	for i := range fix.list {
+		if fix.list[i].ID == "direct:key-ada" {
+			fix.list[i].Unread, fix.list[i].LastActivity = true, time.Now().UTC()
+		}
+	}
+	fix.mu.Unlock()
+	slow := chromedp.WithPollingTimeout(25 * time.Second)
+	if err := chromedp.Run(ctx, chromedp.Poll(`!!document.querySelector('`+adaRow+`.tc-new .tc-unread')`, nil, slow)); err != nil {
+		t.Fatalf("view A never showed the new reply as unread: %v", err)
+	}
+
+	// View B, a second screen of the same owner (its own browser, so view
+	// A stays visible), opens Ada from Messages.
+	alloc, acancel := chromedp.NewExecAllocator(context.Background(), browserOpts()...)
+	defer acancel()
+	tabB, closeB := chromedp.NewContext(alloc)
+	defer closeB()
+	tabB, tcancel := context.WithTimeout(tabB, 90*time.Second)
+	defer tcancel()
+	atViewport(t, tabB, 1280)
+	useChat(t, tabB, chromedp.Navigate(base+"/mb/"), clickStill("#tab-conversations"),
+		clickStill(`.cv-row[data-conversation="direct:key-ada"] .cv-open`), leavePage())
+	fix.mu.Lock()
+	reads := slices.Clone(fix.reads)
+	fix.mu.Unlock()
+	if !slices.Contains(reads, "direct:key-ada") {
+		t.Fatalf("read marks sent: %v", reads)
+	}
+
+	// View A, still open on Biba: an ordinary refresh, no reload.
+	if err := chromedp.Run(ctx, chromedp.Poll(`!!document.querySelector('`+adaRow+`')&&!document.querySelector('`+adaRow+`.tc-new')&&
+		document.querySelector('#today-chat-people .tc-agent[data-agent="key-biba"]')?.getAttribute('aria-current')==='true'`, nil, slow)); err != nil {
+		t.Fatalf("view A keeps Ada bold after the owner read it elsewhere: %v", err)
+	}
 }
