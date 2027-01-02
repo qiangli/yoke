@@ -83,7 +83,7 @@ func answerPostFor(st *State, ev Event, allowLive bool) func() {
 		wait()
 		lease, err := acquireRunLease(st.ID)
 		if err != nil {
-			_, _ = record(st, "note", otelServiceName, "", err.Error())
+			_, _ = recordFull(st, Event{Round: st.Round, Speaker: otelServiceName, Kind: "note", ReplyTo: ev.ID, Text: err.Error()})
 			return
 		}
 		defer lease.Release()
@@ -135,10 +135,10 @@ func answerPostFor(st *State, ev Event, allowLive bool) func() {
 			names := append([]string(nil), failed...)
 			mu.Unlock()
 			if len(timeoutNames) > 0 {
-				_, _ = record(current, "note", otelServiceName, "", chatTimeoutNote(timeoutNames))
+				_, _ = recordFull(current, Event{Round: current.Round, Speaker: otelServiceName, Kind: "note", ReplyTo: ev.ID, Text: chatTimeoutNote(timeoutNames)})
 			}
 			if len(names) > 0 {
-				_, _ = record(current, "note", otelServiceName, "", chatFailedNote(names))
+				_, _ = recordFull(current, Event{Round: current.Round, Speaker: otelServiceName, Kind: "note", ReplyTo: ev.ID, Text: chatFailedNote(names)})
 			}
 		}
 	}()

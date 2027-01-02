@@ -74,7 +74,7 @@ func UnreadRecords(id, reader string, limit int) (directed, other []UnreadRecord
 		return nil, nil, 0, 0, err
 	}
 	through = int64(len(events))
-	directed, other, older = recordsAfter(events, reader, SeenSeq(id, reader), limit)
+	directed, other, older = recordsAfter(events, reader, SeenSeq(id, reader), limit, true)
 	err = briefRoleDMInbox(id, reader, events, directed)
 	return directed, other, older, through, err
 }
@@ -88,12 +88,15 @@ func HistoryRecords(id, reader string, limit int) (directed, other []UnreadRecor
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	directed, other, older = recordsAfter(events, reader, 0, limit)
+	directed, other, older = recordsAfter(events, reader, 0, limit, false)
 	return directed, other, older, nil
 }
 
-func recordsAfter(events []Event, reader string, at int64, limit int) (directed, other []UnreadRecord, older int) {
-	answered := answeredEventIDs(events, reader)
+func recordsAfter(events []Event, reader string, at int64, limit int, excludeAnswered bool) (directed, other []UnreadRecord, older int) {
+	var answered map[string]bool
+	if excludeAnswered {
+		answered = answeredEventIDs(events, reader)
+	}
 	for i, e := range events {
 		seq := int64(i + 1)
 		if seq <= at {
@@ -110,7 +113,7 @@ func recordsAfter(events []Event, reader string, at int64, limit int) (directed,
 		if authoredBy(e, reader) {
 			continue
 		}
-		if e.ID != "" && answered[e.ID] {
+		if excludeAnswered && e.ID != "" && answered[e.ID] {
 			continue
 		}
 		record := UnreadRecord{Seq: seq, Event: e}

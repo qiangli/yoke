@@ -1425,6 +1425,7 @@
     const deliveryState = new Map();
     for (const e of tail) {
       if (!e) continue;
+      if (msgID && e.reply_to && e.reply_to !== msgID) continue;
       if (e.kind === 'note') {
         const txt = String(e.text || '').trim();
         const m = txt.match(/^(.*?)\s+did not answer\b/i);
@@ -1441,7 +1442,6 @@
         }
         continue;
       }
-      if (msgID && e.reply_to && e.reply_to !== msgID) continue;
       const sp = String(e.speaker || '').toLowerCase();
       if (!sp) continue;
       if (e.kind === 'delivery') {

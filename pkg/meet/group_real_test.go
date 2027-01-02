@@ -570,9 +570,13 @@ func TestGroupTwoQuestionsReplyTiedToMessage(t *testing.T) {
 		if err != nil || len(directed) != 2 {
 			t.Fatalf("unread before reply = %d (%+v), err=%v, want 2", len(directed), directed, err)
 		}
-		q1ID, q2ID := directed[0].Event.ID, directed[1].Event.ID
+		q1ID, q1Seq := directed[0].Event.ID, directed[0].Seq
+		q2ID, q2Seq := directed[1].Event.ID, directed[1].Seq
 		if q1ID == "" || q2ID == "" || q1ID == q2ID {
 			t.Fatalf("distinct message IDs required: q1=%q q2=%q", q1ID, q2ID)
+		}
+		if got := SeenSeq(st.ID, fixtureToA); got != 0 {
+			t.Fatalf("SeenSeq = %d, want 0", got)
 		}
 		steerMu.Lock()
 		gotSteers := append([]steerCall(nil), *steers...)
@@ -600,18 +604,41 @@ func TestGroupTwoQuestionsReplyTiedToMessage(t *testing.T) {
 			t.Fatal("accepted reply-to from Cc agent")
 		}
 
-		// Reply to Q1 via CLI `meet tell --as ... --reply-to q1ID`: Q2 must stay unread!
+		// Reply to Q1 via CLI `meet tell --as ... --reply-to q1ID`: Q2 must stay unread,
+		// while HistoryRecords keeps both Q1 and Q2 with original IDs/sequences,
+		// excludes delivery receipts and own posts, and preserves recipient filtering.
 		tell := newTellCmd()
 		tell.SetArgs([]string{st.ID, "--as", fixtureToA, "--reply-to", q1ID, "ETA is 14:00"})
 		if err := tell.Execute(); err != nil {
 			t.Fatalf("meet tell --reply-to: %v", err)
 		}
 		directed, _, _, _, err = UnreadRecords(st.ID, fixtureToA, 0)
-		if err != nil || len(directed) != 1 || directed[0].Event.ID != q2ID {
-			t.Fatalf("unread after replying Q1 = %+v (err=%v), want only Q2 (%s)", directed, err, q2ID)
+		if err != nil || len(directed) != 1 || directed[0].Event.ID != q2ID || directed[0].Seq != q2Seq {
+			t.Fatalf("unread after replying Q1 = %+v (err=%v), want only Q2 (%s, seq=%d)", directed, err, q2ID, q2Seq)
+		}
+		h, hOther, _, err := HistoryRecords(st.ID, fixtureToA, 0)
+		if err != nil || len(h) != 2 {
+			t.Fatalf("history=%d want 2, err=%v (%+v)", len(h), err, h)
+		}
+		if len(hOther) != 0 {
+			t.Fatalf("history other=%+v, want empty (receipts/own replies excluded)", hOther)
+		}
+		if h[0].Event.ID != q1ID || h[0].Seq != q1Seq || h[1].Event.ID != q2ID || h[1].Seq != q2Seq {
+			t.Fatalf("history altered IDs/seqs after Q1 reply: got (%s:%d, %s:%d), want (%s:%d, %s:%d)",
+				h[0].Event.ID, h[0].Seq, h[1].Event.ID, h[1].Seq, q1ID, q1Seq, q2ID, q2Seq)
+		}
+		ccHistDir, ccHistOther, _, err := HistoryRecords(st.ID, fixtureCc, 0)
+		if err != nil || len(ccHistDir) != 0 {
+			t.Fatalf("Cc history leaked directed records: dir=%+v err=%v", ccHistDir, err)
+		}
+		for _, r := range ccHistOther {
+			if r.Event.Kind == "delivery" || addressedEvent(r.Event) {
+				t.Fatalf("Cc history other leaked addressed/receipt record: %+v", r)
+			}
 		}
 
-		// Post Q3, then reply to Q3 out of order -> Q2 must STILL remain unread!
+		// Post Q3, then reply to Q3 out of order -> Q2 must STILL remain unread,
+		// and HistoryRecords keeps Q1, Q2, Q3 with their original IDs and sequences!
 		resp, raw = doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "third question deploy?"})
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("post 3: %d (%s)", resp.StatusCode, raw)
@@ -621,22 +648,36 @@ func TestGroupTwoQuestionsReplyTiedToMessage(t *testing.T) {
 		if err != nil || len(directed) != 2 {
 			t.Fatalf("unread with Q2+Q3 = %+v, want 2", directed)
 		}
-		q3ID := directed[1].Event.ID
+		q3ID, q3Seq := directed[1].Event.ID, directed[1].Seq
 		if _, err := PostAsReply(st.ID, fixtureToA, "", q3ID, "deploy ready"); err != nil {
 			t.Fatal(err)
 		}
 		directed, _, _, _, err = UnreadRecords(st.ID, fixtureToA, 0)
-		if err != nil || len(directed) != 1 || directed[0].Event.ID != q2ID {
+		if err != nil || len(directed) != 1 || directed[0].Event.ID != q2ID || directed[0].Seq != q2Seq {
 			t.Fatalf("out-of-order reply to Q3 cleared Q2: %+v, err=%v", directed, err)
 		}
+		h, _, _, err = HistoryRecords(st.ID, fixtureToA, 0)
+		if err != nil || len(h) != 3 ||
+			h[0].Event.ID != q1ID || h[0].Seq != q1Seq ||
+			h[1].Event.ID != q2ID || h[1].Seq != q2Seq ||
+			h[2].Event.ID != q3ID || h[2].Seq != q3Seq {
+			t.Fatalf("history after out-of-order Q3 reply = %+v err=%v", h, err)
+		}
 
-		// Finally reply to Q2 -> 0 unread.
+		// Finally reply to Q2 -> 0 unread, all 3 remain in HistoryRecords.
 		if _, err := PostAsReply(st.ID, fixtureToA, "", q2ID, "tests pass"); err != nil {
 			t.Fatal(err)
 		}
 		directed, _, _, _, err = UnreadRecords(st.ID, fixtureToA, 0)
 		if err != nil || len(directed) != 0 {
 			t.Fatalf("unread after answering all = %+v, err=%v, want 0", directed, err)
+		}
+		h, _, _, err = HistoryRecords(st.ID, fixtureToA, 0)
+		if err != nil || len(h) != 3 ||
+			h[0].Event.ID != q1ID || h[0].Seq != q1Seq ||
+			h[1].Event.ID != q2ID || h[1].Seq != q2Seq ||
+			h[2].Event.ID != q3ID || h[2].Seq != q3Seq {
+			t.Fatalf("history after answering all = %+v err=%v", h, err)
 		}
 	})
 
@@ -682,6 +723,10 @@ func TestGroupTwoQuestionsReplyTiedToMessage(t *testing.T) {
 		directed, _, _, _, err := UnreadRecords(st.ID, fixtureToB, 0)
 		if err != nil || len(directed) != 1 || directed[0].Event.ID != q2.ID {
 			t.Fatalf("completed copy cleared newer mail: unread=%+v err=%v, want only %s", directed, err, q2.ID)
+		}
+		h, _, _, err := HistoryRecords(st.ID, fixtureToB, 0)
+		if err != nil || len(h) != 2 || h[1].Event.ID != q2.ID || h[1].Seq != directed[0].Seq {
+			t.Fatalf("copy HistoryRecords=%+v err=%v, want both questions with original IDs/seqs", h, err)
 		}
 	})
 }
@@ -792,4 +837,74 @@ func TestGroupDeliveryStatesAndMixedFailureLateAnswer(t *testing.T) {
 	if err != nil || len(dirB) != 1 {
 		t.Fatalf("B unread after A answered = %+v err=%v, want 1", dirB, err)
 	}
+	// Failure notes carry reply_to of the human question they belong to.
+	var qMixID string
+	for _, e := range mustTranscript(t, stMix.ID) {
+		if e.Kind == "human" {
+			qMixID = e.ID
+			break
+		}
+	}
+	if qMixID == "" || notes[0].ReplyTo != qMixID {
+		t.Fatalf("failure note ReplyTo = %q, want %q", notes[0].ReplyTo, qMixID)
+	}
+	// HistoryRecords for both A (answered) and B (unanswered) preserves the
+	// human question and excludes delivery receipts.
+	hA, hAOther, _, err := HistoryRecords(stMix.ID, fixtureToA, 0)
+	if err != nil || len(hA) != 1 || hA[0].Event.ID != qMixID {
+		t.Fatalf("HistoryRecords(A) = %+v err=%v, want qMixID=%q", hA, err, qMixID)
+	}
+	for _, r := range append(hA, hAOther...) {
+		if r.Event.Kind == "delivery" {
+			t.Fatalf("HistoryRecords leaked delivery receipt: %+v", r)
+		}
+	}
+	hB, _, _, err := HistoryRecords(stMix.ID, fixtureToB, 0)
+	if err != nil || len(hB) != 1 || hB[0].Event.ID != qMixID {
+		t.Fatalf("HistoryRecords(B) = %+v err=%v, want qMixID=%q", hB, err, qMixID)
+	}
+}
+
+func TestGroupFailureAndTimeoutNotesCarryReplyTo(t *testing.T) {
+	chatRoomEnv(t)
+	seatEverything(t)
+	setupGroupRealCards(t, nil)
+
+	oldRunner := apiRunner
+	apiRunner = func() chat.Runner {
+		return concurrentCopyRunnerRunErr{onRun: func(ctx context.Context) error {
+			return context.DeadlineExceeded
+		}}
+	}
+	t.Cleanup(func() { apiRunner = oldRunner })
+
+	srv := serveTest(t)
+	st := createChatRoomForTest(t, srv, "Timeout reply_to", []string{fixtureToA}, []string{fixtureCc})
+	resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "will timeout"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("post: %d (%s)", resp.StatusCode, raw)
+	}
+	awaitAnswers(t, &st)
+
+	var qID string
+	var timeoutNote Event
+	for _, e := range mustTranscript(t, st.ID) {
+		if e.Kind == "human" {
+			qID = e.ID
+		}
+		if e.Kind == "note" {
+			timeoutNote = e
+		}
+	}
+	if qID == "" || timeoutNote.ReplyTo != qID {
+		t.Fatalf("timeout note = %+v, want ReplyTo=%q", timeoutNote, qID)
+	}
+}
+
+type concurrentCopyRunnerRunErr struct {
+	onRun func(context.Context) error
+}
+
+func (b concurrentCopyRunnerRunErr) Run(ctx context.Context, _ string, _ []string, _ string) (string, int, error) {
+	return "", 1, b.onRun(ctx)
 }

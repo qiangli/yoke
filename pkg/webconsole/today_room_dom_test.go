@@ -36,6 +36,8 @@ type mockRoomState struct {
 }
 
 type mockRoomEvent struct {
+	ID      string   `json:"id,omitempty"`
+	ReplyTo string   `json:"reply_to,omitempty"`
 	Speaker string   `json:"speaker"`
 	Role    string   `json:"role,omitempty"`
 	Kind    string   `json:"kind"`
@@ -215,25 +217,25 @@ func (m *mockChatmailServer) wrap(next http.Handler) http.Handler {
 				encode(map[string]any{"ok": true, "id": "dm-1", "status": "sent"})
 				return
 			}
-		m.mu.Lock()
-		phone := m.isPhone(r)
-		chatRead, chatWrite := m.rights(r)
-		resp := map[string]any{
-			"phone":          phone,
-			"can_start":      !phone,
-			"chat_read":      chatRead,
-			"chat_write":     chatWrite,
-			"can_terminal":   m.canTerminal,
-			"assistant_name": "Ada",
-			"seats":          m.seats,
-			"messages":       m.dmMessages,
-		}
-		if m.needTermPerm {
-			resp["terminal_needs_permission"] = true
-		}
-		m.mu.Unlock()
-		encode(resp)
-		return
+			m.mu.Lock()
+			phone := m.isPhone(r)
+			chatRead, chatWrite := m.rights(r)
+			resp := map[string]any{
+				"phone":          phone,
+				"can_start":      !phone,
+				"chat_read":      chatRead,
+				"chat_write":     chatWrite,
+				"can_terminal":   m.canTerminal,
+				"assistant_name": "Ada",
+				"seats":          m.seats,
+				"messages":       m.dmMessages,
+			}
+			if m.needTermPerm {
+				resp["terminal_needs_permission"] = true
+			}
+			m.mu.Unlock()
+			encode(resp)
+			return
 		case r.URL.Path == "/meet/api/rooms" && r.Method == http.MethodGet:
 			m.mu.Lock()
 			m.roomListHits++
@@ -292,6 +294,7 @@ func (m *mockChatmailServer) wrap(next http.Handler) http.Handler {
 				}
 			}
 			ev := mockRoomEvent{
+				ID:      fmt.Sprintf("m-%d", len(m.roomPosts)),
 				Speaker: st.Human,
 				Kind:    "human",
 				To:      to,
@@ -1876,6 +1879,32 @@ func TestDOMGroupMixedFailureAndDeliveryStates(t *testing.T) {
 	srv.pushEvent("room-1", mockRoomEvent{Speaker: "ada", Kind: "message", Status: "answered", Text: "Ada unconfirmed late reply", TS: time.Now().UTC().Format(time.RFC3339Nano)})
 	useChat(t, ctx,
 		seeChat("Ada unconfirmed late reply"),
+		pollState("open"),
+	)
+
+	// 4. Overlapping questions: Q3 (m-3) and Q4 (m-4). An older failure note
+	// tied to Q3 (reply_to: m-3) arriving after Q4 must NOT hide Biba waiting on Q4.
+	useChat(t, ctx,
+		typeChat("Question 3 overlapping"),
+		clickStill("#today-chat-send"),
+		seeChat("Question 3 overlapping"),
+		typeChat("Question 4 overlapping"),
+		clickStill("#today-chat-send"),
+		seeChat("Question 4 overlapping"),
+	)
+	srv.pushEvent("room-1", mockRoomEvent{ReplyTo: "m-4", Speaker: "ada", Kind: "delivery", Status: "delivered", TS: time.Now().UTC().Format(time.RFC3339Nano)})
+	srv.pushEvent("room-1", mockRoomEvent{ReplyTo: "m-4", Speaker: "biba", Kind: "delivery", Status: "queued", TS: time.Now().UTC().Format(time.RFC3339Nano)})
+	srv.pushEvent("room-1", mockRoomEvent{ReplyTo: "m-3", Speaker: "meet", Kind: "note", Text: "Biba did not answer this message: its turn stopped.", TS: time.Now().UTC().Format(time.RFC3339Nano)})
+	useChat(t, ctx,
+		pollState("Ada is writing…; Biba queued"),
+	)
+	srv.pushEvent("room-1", mockRoomEvent{ReplyTo: "m-4", Speaker: "ada", Kind: "message", Status: "answered", Text: "Ada Q4 reply", TS: time.Now().UTC().Format(time.RFC3339Nano)})
+	useChat(t, ctx,
+		seeChat("Ada Q4 reply"),
+		pollState("Biba queued"),
+	)
+	srv.pushEvent("room-1", mockRoomEvent{ReplyTo: "m-4", Speaker: "meet", Kind: "note", Text: "Biba did not answer this message: its turn stopped.", TS: time.Now().UTC().Format(time.RFC3339Nano)})
+	useChat(t, ctx,
 		pollState("open"),
 	)
 }
