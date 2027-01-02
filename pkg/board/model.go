@@ -26,11 +26,12 @@ type Options struct {
 	// HideBashy leaves out bashy's own sprints and stories, the ones of its
 	// source under $BASHY_HOME/src: a page for a person who only uses bashy.
 	HideBashy bool
-	// PublicOnly is "Show private" off: the board of the public sprints and
-	// stories alone (public.go). AlsoPublic collects the whole board and
-	// keeps that view beside it in Board.Public, from the same reading.
-	PublicOnly bool
-	AlsoPublic bool
+	// Facet is whose view to collect (facet.go): "" and owner the whole
+	// board, visitor the public sprints and stories alone, which is "Show
+	// private" off. AlsoVisitor collects the whole board and keeps the
+	// visitor's beside it in Board.Visitor, from the same reading.
+	Facet       Facet
+	AlsoVisitor bool
 	// Marks are the public/private marks; nil reads the host's record.
 	Marks *weave.SprintVisibility
 }
@@ -39,10 +40,10 @@ type Board struct {
 	PageCounts *team.StatusCounts `json:"-"`
 	// BashyHidden: HideBashy left at least one sprint out.
 	BashyHidden bool `json:"-"`
-	// PublicOnly: private items are left out of this record. Public is that
-	// record beside a whole one (Options.AlsoPublic).
-	PublicOnly    bool   `json:"public_only,omitempty"`
-	Public        *Board `json:"-"`
+	// Facet: "visitor" when private items are left out of this record.
+	// Visitor is that record beside a whole one (Options.AlsoVisitor).
+	Facet         Facet  `json:"facet,omitempty"`
+	Visitor       *Board `json:"-"`
 	dashboard     dashboardInputs
 	ready         []weave.ReadySprint
 	Gauges        []Gauge     `json:"gauges,omitempty"`
@@ -428,22 +429,23 @@ func Collect(ctx context.Context, opts Options, sources []Source, panels *Regist
 			b.Warnings = append(b.Warnings, fmt.Sprintf("%s: slow source, took %.1fs", s.Name(), d.Seconds()))
 		}
 	}
-	if opts.PublicOnly || opts.AlsoPublic {
+	facet := ParseFacet(string(opts.Facet))
+	if facet != FacetOwner || opts.AlsoVisitor {
 		marks := opts.Marks
 		if marks == nil {
 			// An unreadable record is an empty one: nothing is public.
 			marks, _ = weave.LoadSprintVisibility()
 		}
-		if opts.PublicOnly {
-			keepPublic(b, marks)
+		if facet != FacetOwner {
+			applyFacet(b, facet, marks)
 			panels = publicPanels()
 		} else {
 			pub := b.rawCopy()
-			keepPublic(pub, marks)
+			applyFacet(pub, FacetVisitor, marks)
 			if err := pub.derive(opts, publicPanels()); err != nil {
 				return nil, err
 			}
-			b.Public = pub
+			b.Visitor = pub
 		}
 	}
 	if err := b.derive(opts, panels); err != nil {

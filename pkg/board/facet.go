@@ -11,20 +11,46 @@ import (
 	"github.com/qiangli/yoke/pkg/weave"
 )
 
-// The public view: "Show private" off.
+// Facets of the board. "Show private" off is the owner looking at the
+// visitor facet of the same record.
 //
-// ONE function decides what is left of a board when private items are
-// hidden, and it runs on the collected record BEFORE anything is derived
+// The names are the relationship stamps' (pkg/webconsole/app_facet.go, R11
+// of docs/plan-shapeware-facets-surfaces-runtime.md). Only owner and visitor
+// are told apart here: "member" answers like visitor until members by circle
+// are built, and so does every word this package does not know.
+//
+// ONE function, applyFacet, decides what is left of a board for a facet,
+// and it runs on the collected record BEFORE anything is derived
 // from it: counts, totals, progress figures, lanes, rows, panels and gauges
 // are then figures of the public items alone. A page, the live stream and
 // `sprint board --public-only` all read that record; none hides anything
 // itself.
 //
-// It is a view for the owner who shows the page, never an access right.
+// It is a view for the owner who shows the page, never an access right: a
+// facet here narrows what an owner sees and adds nothing for anybody.
 //
 // Unknown is private (weave.SprintVisibility). What cannot be tied to a
 // public sprint or story is left out whole: pipeline runs, claims, the
 // steward's and the sessions' panels, warnings.
+
+// Facet is whose view of the board a record is.
+type Facet string
+
+const (
+	FacetOwner   Facet = "owner"
+	FacetVisitor Facet = "visitor"
+)
+
+// ParseFacet reads a facet as a request or an option names it. No word and
+// "owner" are the owner's whole board; every other word, known elsewhere
+// ("member", "account", "anonymous") or not, is the visitor facet.
+func ParseFacet(word string) Facet {
+	switch strings.ToLower(strings.TrimSpace(word)) {
+	case "", string(FacetOwner):
+		return FacetOwner
+	}
+	return FacetVisitor
+}
 
 // publicPanels are the panels built for the public view: those that are
 // projections of the board's sprints, stories and runs.
@@ -32,19 +58,15 @@ func publicPanels() *Registry {
 	return NewRegistry(todoPanel(), sprintPanel(), runPanel(), utilizationPanel(), workPanel())
 }
 
-// storyRoot is the checkout a story's store is in, "" for a personal list.
-func storyRoot(t Todo) string {
-	for i := 0; i+1 < len(t.Store); i++ {
-		if t.Store[i] == "--base-dir" {
-			return t.Store[i+1]
-		}
+// applyFacet is the filter: board + facet -> board. It changes b in place; b
+// must not be finalized. The owner's board is left as it is; every other
+// facet gets the visitor's: the sprints and stories marked public.
+func applyFacet(b *Board, facet Facet, marks *weave.SprintVisibility) {
+	if facet == FacetOwner {
+		return
 	}
-	return ""
-}
-
-// keepPublic is the filter. It changes b in place; b must not be finalized.
-func keepPublic(b *Board, marks *weave.SprintVisibility) {
-	b.PublicOnly = true
+	b.Facet = FacetVisitor
+	b.PageCounts = nil // they count every agent and session
 	// Attribute runs while every sprint is still here: a run of a private
 	// sprint must not pass as a run of none.
 	var links []weave.SprintRunLink
@@ -75,7 +97,7 @@ func keepPublic(b *Board, marks *weave.SprintVisibility) {
 	stories := map[string]bool{}
 	todos := make([]Todo, 0, len(b.Todos))
 	for _, t := range b.Todos {
-		if !public[t.SprintID] || !marks.StoryPublic(t.ID, t.SprintID, uuid[t.SprintID], storyRoot(t)) {
+		if !public[t.SprintID] || !marks.StoryPublic(t.ID, t.SprintID, uuid[t.SprintID]) {
 			continue
 		}
 		stories[t.ID] = true

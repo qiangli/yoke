@@ -96,7 +96,7 @@ func TestLauncherScriptIsValidJavaScript(t *testing.T) {
 // consoleScripts is every script the console ships. Held in one place so the
 // syntax check and the validator check cannot cover different subsets — the
 // gap that lets an unparseable page slip through with a green suite.
-var consoleScripts = []string{"/app.js", "/term.js", "/mb.js", "/chat_link.js", "/board.js", "/inbox.js", "/stats.js", "/page_links.js", "/sprint.js", "/trip.js", "/dashboard.js"}
+var consoleScripts = []string{"/app.js", "/term.js", "/mb.js", "/chat_link.js", "/board.js", "/inbox.js", "/stats.js", "/page_links.js", "/facet.js", "/sprint.js", "/trip.js", "/dashboard.js"}
 
 // Embedded assets must carry a validator.
 //

@@ -37,7 +37,10 @@ func NewCommand(sources []Source) *cobra.Command {
 		}
 		// Steward scope is always the machine-global union, including completed
 		// records. Panels never silently hide a subset of the underlying stores.
-		opts := Options{All: true, Gauges: cmd.Name() == "dashboard" || expand["gauges"] || expand["ready"], Expand: expand, PublicOnly: publicOnly}
+		opts := Options{All: true, Gauges: cmd.Name() == "dashboard" || expand["gauges"] || expand["ready"], Expand: expand}
+		if publicOnly {
+			opts.Facet = FacetVisitor
+		}
 		if sources == nil {
 			sources = DefaultSources()
 		}
@@ -72,7 +75,7 @@ func NewCommand(sources []Source) *cobra.Command {
 		_, err = cmd.OutOrStdout().Write(payload)
 		return err
 	}}
-	cmd.Flags().BoolVar(&publicOnly, "public-only", false, "leave out private sprints and stories, as \"Show private\" off does on the Sprint page (a view, not an access right; see sprint visibility)")
+	cmd.Flags().BoolVar(&publicOnly, "public-only", false, "the visitor facet: leave out private sprints and stories, as \"Show private\" off does on the Sprint page (a view, not an access right; see sprint visibility)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the bashy-board-v1 JSON envelope")
 	cmd.Flags().BoolVar(&htmlOut, "html", false, "emit a self-contained responsive HTML dashboard")
 	cmd.Flags().StringVar(&outPath, "out", "", "write rendered output to a file")

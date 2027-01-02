@@ -20,18 +20,8 @@
 
   // "Show private": the Sprint page's switch, remembered in this browser.
   // Off, the server leaves private sprints and members' work out of the record.
-  const SHOW_PRIVATE_STORE = 'bashy.showPrivate';
-  function showPrivate() {
-    try { return localStorage.getItem(SHOW_PRIVATE_STORE) !== '0'; } catch (_) { return true; }
-  }
-  const privateBox = document.getElementById('team-private-box');
-  if (privateBox) {
-    privateBox.checked = showPrivate();
-    privateBox.addEventListener('change', function () {
-      try { localStorage.setItem(SHOW_PRIVATE_STORE, privateBox.checked ? '1' : '0'); } catch (_) {}
-      location.reload();
-    });
-  }
+  // (facet.js adds facet=visitor to every request of this page.)
+  window.bashyFacet.bind(document.getElementById('team-private-box'));
 
   let pendingAction = null;
   let openRole = '';
@@ -717,7 +707,7 @@
 
   async function loadTeam() {
     try {
-      const res = await fetch(showPrivate() ? 'api/team' : 'api/team?public_only=1', {
+      const res = await fetch('api/team', {
         cache: 'no-store',
         credentials: 'same-origin'
       });
@@ -742,7 +732,7 @@
       }
       const data = await res.json();
       signInEl.hidden = true;
-      addBtn.hidden = !!data.read_only;
+      addBtn.hidden = !!data.read_only || data.facet === 'visitor'; // the visitor's view manages nothing
       if (data.read_only) {
         setStatus('This phone can only view your team. Make a new code with Team checked to add, start, stop or remove members.');
       } else if (data.can_manage) {

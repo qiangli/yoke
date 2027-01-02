@@ -283,6 +283,8 @@
     padding: 1.25rem;
     color: var(--muted-foreground);
   }
+  /* The visitor's view manages nothing: a control, no record, is put away. */
+  [data-facet=visitor] .tm-change-roles { display: none !important; }
 </style>
 </head>
 <body class="standalone">
@@ -292,6 +294,7 @@
     <span id="wordmark">Bashy</span>
   </a>
   <nav class="page-links" id="team-nav" aria-label="Pages"><!--page-links--></nav>
+  <script src="facet.js"></script>
   <script src="page_links.js"></script>
   <span class="spacer"></span>
 </header>

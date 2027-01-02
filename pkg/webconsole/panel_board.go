@@ -107,21 +107,52 @@ func collectBoard(ctx context.Context) (*board.Board, error) {
 // boardOptions: a person's page leaves out bashy's own sprints and stories
 // unless the setting shows them.
 func boardOptions() board.Options {
-	return board.Options{All: true, Gauges: true, HideBashy: !weave.BashySprintsShown(), AlsoPublic: true}
+	return board.Options{All: true, Gauges: true, HideBashy: !weave.BashySprintsShown(), AlsoVisitor: true}
 }
 
-// publicOnly reports "Show private" off for this request: the page sends
-// public_only=1 with every read while its switch is off. It selects a VIEW
-// and grants or refuses nothing; the console gate decides who may read.
-func publicOnly(r *http.Request) bool { return r.URL.Query().Get("public_only") == "1" }
+// requestedFacet is the facet a request asks to see: the page sends
+// facet=visitor with every read while "Show private" is off. No word is the
+// owner's whole view; "member" and every unknown word answer like visitor
+// (board.ParseFacet). It NARROWS a view and grants or refuses nothing: the
+// console gate has already decided who may read, and this never changes who
+// the caller is.
+func requestedFacet(r *http.Request) board.Facet {
+	return board.ParseFacet(r.URL.Query().Get("facet"))
+}
+
+// publicOnly reports a request for a narrowed (visitor) view.
+func publicOnly(r *http.Request) bool { return requestedFacet(r) != board.FacetOwner }
+
+// facetAware are the records that have a visitor view: the ones that run
+// through board's applyFacet, and the Team record's publicTeam.
+func facetAware(path string) bool {
+	switch path {
+	case "/api/sprint", "/api/sprint/stream", "/api/team":
+		return true
+	}
+	return strings.HasPrefix(path, "/api/sprint/panel/") || strings.HasPrefix(path, "/api/sprint/story/")
+}
+
+// facetGate answers every other record asked for with a narrowed facet as if
+// it did not exist, whatever the method: a record without a filter of its own
+// is never served beside a filtered page. New records are closed by default.
+func facetGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.RawQuery, "facet=") && publicOnly(r) && strings.HasPrefix(r.URL.Path, "/api/") && !facetAware(r.URL.Path) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 // publicBoard is the board with private items left out (board.Options.
-// AlsoPublic). A board collected without that view shows nothing at all.
+// AlsoVisitor). A board collected without that view shows nothing at all.
 func publicBoard(b *board.Board) *board.Board {
-	if b.Public != nil {
-		return b.Public
+	if b.Visitor != nil {
+		return b.Visitor
 	}
-	return &board.Board{PublicOnly: true, SchemaVersion: b.SchemaVersion, Role: b.Role, Scope: b.Scope,
+	return &board.Board{Facet: board.FacetVisitor, SchemaVersion: b.SchemaVersion, Role: b.Role, Scope: b.Scope,
 		Title: b.Title, GeneratedAt: b.GeneratedAt}
 }
 
@@ -308,9 +339,9 @@ type boardView struct {
 	TodoTotal   int `json:"todo_total"`
 	// BashyHidden: bashy's own sprints are here and the setting hides them.
 	BashyHidden bool `json:"bashy_hidden"`
-	// PublicOnly: "Show private" is off for this answer; private sprints and
-	// stories are not in it and not in any figure of it.
-	PublicOnly bool `json:"public_only"`
+	// Facet: whose view this answer is. "visitor": "Show private" is off;
+	// private sprints and stories are not in it and not in any figure of it.
+	Facet board.Facet `json:"facet"`
 }
 
 // terminalRun and doneSprint name the records that are HISTORY rather than live
@@ -403,7 +434,10 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		All:         all,
 		SprintTotal: len(b.Sprints), RunTotal: len(b.Runs), TodoTotal: len(b.Todos),
 		BashyHidden: b.BashyHidden,
-		PublicOnly:  public,
+		Facet:       requestedFacet(r),
+	}
+	if public {
+		v.PageCounts = nil
 	}
 	if !public {
 		v.NeedsYou = append(needs, s.visibleWaits(r, now, asking)...)

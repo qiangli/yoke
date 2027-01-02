@@ -216,7 +216,8 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 	if public {
 		write = writePublicJSON
 		marks, _ := weave.LoadSprintVisibility()
-		members, chain = publicTeam(members, chain, marks)
+		members, chain = publicTeam(members, chain, marks, weave.SprintUUIDs())
+		addable = nil // the visitor's view manages nothing
 	}
 	if paired {
 		live, ok := s.livePhoneDevice(r, false, false)
@@ -231,10 +232,10 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			members[i].StopReason = ""
 		}
 		if r.Context().Value(phoneConnKey{}) == nil || !live.TeamWrite || !s.scopeAllows(live.Scope, "/api/team/add") {
-			write(w, http.StatusOK, map[string]any{"ok": true, "members": members, "chain": chain, "read_only": true, "public_only": public})
+			write(w, http.StatusOK, map[string]any{"ok": true, "members": members, "chain": chain, "read_only": true, "facet": requestedFacet(r)})
 			return
 		}
-		write(w, http.StatusOK, map[string]any{"ok": true, "members": members, "chain": chain, "addable": addable, "read_only": false, "can_manage": true, "public_only": public})
+		write(w, http.StatusOK, map[string]any{"ok": true, "members": members, "chain": chain, "addable": addable, "read_only": false, "can_manage": !public, "facet": requestedFacet(r)})
 		return
 	}
 	// Keep the single Team member row. Today needs a separate address for
@@ -248,6 +249,9 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		counts = &snapshot
+	}
+	if public {
+		counts = nil // they count every agent and the managers of private sprints
 	}
 	var background []map[string]any
 	if s.localViewer(r, false) && !public {
@@ -297,7 +301,7 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	write(w, http.StatusOK, map[string]any{
-		"public_only": public,
+		"facet":       requestedFacet(r),
 		"background":  background,
 		"page_counts": counts,
 		"ok":          true,
@@ -309,10 +313,12 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 
 // publicTeam is the Team page's record with "Show private" off: a member's
 // private sprint and whatever is written about its work are left out, and so
-// is every role of a private sprint. Members themselves stay.
-func publicTeam(members []teamMemberView, chain []teamChainRow, marks *weave.SprintVisibility) ([]teamMemberView, []teamChainRow) {
+// is every role of a private sprint. Members themselves stay, and a member
+// keeps its public sprint beside a private one. uuids are the cards' uuids
+// by number: a mark counts only for the card it was made for.
+func publicTeam(members []teamMemberView, chain []teamChainRow, marks *weave.SprintVisibility, uuids map[int64]string) ([]teamMemberView, []teamChainRow) {
 	shown := func(sprint int64) int64 {
-		if marks.SprintPublic(sprint, "") {
+		if marks.SprintPublic(sprint, uuids[sprint]) {
 			return sprint
 		}
 		return 0

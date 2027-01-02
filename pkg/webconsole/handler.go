@@ -627,7 +627,7 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 	// otelhttp costs nothing without an exporter: the global provider is a no-op,
 	// so this is span-shaped bookkeeping that never leaves the process.
 	h := otelhttp.NewHandler(
-		stripInboundPrincipal(coopauth.StripSpoofedTrustHeaders(s.consoleGate(rememberLauncherBase(mux)))),
+		stripInboundPrincipal(coopauth.StripSpoofedTrustHeaders(s.consoleGate(facetGate(rememberLauncherBase(mux))))),
 		otelServiceName,
 	)
 	s.root = h

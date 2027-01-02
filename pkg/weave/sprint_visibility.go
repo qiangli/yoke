@@ -38,13 +38,11 @@ const (
 	VisibilityPrivate = "private"
 )
 
-// SprintMark is one sprint's mark. Repo is the story store (a checkout's
-// root) whose stories are public with the sprint; stories from another
-// repository stay private until marked themselves.
+// SprintMark is one sprint's mark, for the card with this uuid. It says
+// nothing about the sprint's stories: each story needs its own mark.
 type SprintMark struct {
 	Mark string `json:"mark"`
 	UUID string `json:"uuid,omitempty"`
-	Repo string `json:"repo,omitempty"`
 }
 
 // SprintVisibility is the whole record.
@@ -91,14 +89,34 @@ func LoadSprintVisibility() (*SprintVisibility, error) {
 	return &got, nil
 }
 
-// SprintPublic reports a sprint marked public. uuid is the card's; a mark
-// recorded for another card of the same number does not count.
+// SprintPublic reports a sprint marked public. uuid is the card's: the number
+// alone proves nothing, so a mark for another card of the same number, a mark
+// without a uuid and a caller that does not know the card's uuid all get no.
 func (v *SprintVisibility) SprintPublic(id int64, uuid string) bool {
-	if v == nil || id <= 0 {
+	if v == nil || id <= 0 || uuid == "" {
 		return false
 	}
 	m, ok := v.Sprints[strconv.FormatInt(id, 10)]
-	return ok && m.Mark == VisibilityPublic && (m.UUID == "" || uuid == "" || m.UUID == uuid)
+	return ok && m.Mark == VisibilityPublic && m.UUID == uuid
+}
+
+// SprintUUIDs reads the uuid of every card in the sprint store, by number:
+// what a reader that holds only a sprint's number needs to ask SprintPublic.
+// An unreadable store gives none, so nothing is public.
+func SprintUUIDs() map[int64]string {
+	out := map[int64]string{}
+	dir, err := sprintStoreDir()
+	if err != nil {
+		return out
+	}
+	q, err := loadStoredBriefBoard(dir)
+	if err != nil {
+		return out
+	}
+	for _, s := range q.Stories {
+		out[s.ID] = s.UUID
+	}
+	return out
 }
 
 // storyMark is the story's own mark, "" when it has none. A mark is recorded
@@ -107,44 +125,27 @@ func (v *SprintVisibility) storyMark(id string) string {
 	if v == nil || id == "" {
 		return ""
 	}
-	if m, ok := v.Stories[id]; ok {
-		return m
-	}
+	// Explicit private wins over a second mark under another length of the id.
+	found := ""
 	for key, m := range v.Stories {
-		if len(key) >= 8 && strings.HasPrefix(id, key) {
-			return m
+		if key == id || len(key) >= 8 && strings.HasPrefix(id, key) {
+			if m == VisibilityPrivate {
+				return m
+			}
+			found = m
 		}
 	}
-	return ""
+	return found
 }
 
-// StoryPublic is the rule for one story. root is the checkout its store is
-// in, "" when not known.
-//
-//   - a story of a sprint that is not public is private, whatever its mark;
-//   - its own mark decides next;
-//   - unmarked, it is public only when it lives in the sprint's public
-//     repository;
-//   - a story of no sprint is public only when marked.
-func (v *SprintVisibility) StoryPublic(id string, sprint int64, sprintUUID, root string) bool {
-	if v == nil {
+// StoryPublic is the rule for one story: it needs its own public mark AND,
+// when it is in a sprint, a public sprint. A story without a mark is private,
+// also in a public sprint and whatever repository it lives in.
+func (v *SprintVisibility) StoryPublic(id string, sprint int64, sprintUUID string) bool {
+	if v == nil || v.storyMark(id) != VisibilityPublic {
 		return false
 	}
-	mark := v.storyMark(id)
-	if sprint == 0 {
-		return mark == VisibilityPublic
-	}
-	if !v.SprintPublic(sprint, sprintUUID) {
-		return false
-	}
-	switch mark {
-	case VisibilityPublic:
-		return true
-	case "":
-		repo := v.Sprints[strconv.FormatInt(sprint, 10)].Repo
-		return repo != "" && root != "" && sameStoryRoot(repo, root)
-	}
-	return false
+	return sprint == 0 || v.SprintPublic(sprint, sprintUUID)
 }
 
 // writeSprintVisibility changes the record under a lock and replaces the file
@@ -181,8 +182,8 @@ func writeSprintVisibility(change func(*SprintVisibility) error) error {
 }
 
 func newSprintVisibilityCmd() *cobra.Command {
-	var story, repo, redact string
-	var jsonOut bool
+	var story, redact string
+	var jsonOut, withStories bool
 	cmd := &cobra.Command{
 		Use:   "visibility [N] [public|private]",
 		Short: "Mark a sprint or a story public or private for the \"Show private\" switch",
@@ -193,14 +194,15 @@ every sprint and story that is not public; ` + "`bashy sprint board --public-onl
 does the same for the command. It is a view for recording and showing, NOT
 an access right: whoever may read the page may turn the switch on.
 
-Unknown is private. A story of a private sprint is private. A story can be
-private in a public sprint. A story is public with its sprint only when it
-lives in the sprint's public repository (--repo, by default the sprint's
-only story store); one from another repository is private until marked.
+Unknown is private. A story of a private sprint is private. A story without
+a mark of its own is private, also in a public sprint: marking the sprint
+shows its title, status and goal and none of its stories. --with-stories
+marks the stories the sprint has at this moment, prints them, and leaves
+out the ones marked private; a story added later is private until marked.
 
   bashy sprint visibility                      list the marks
-  bashy sprint visibility 12 public            sprint 12, stories of its store
-  bashy sprint visibility 12 public --repo DIR the repository whose stories follow
+  bashy sprint visibility 12 public            sprint 12 alone, no story
+  bashy sprint visibility 12 public --with-stories   and its stories of now
   bashy sprint visibility 12 private
   bashy sprint visibility 12 --story ID private
   bashy sprint visibility --redact WORD        a name to leave out as well
@@ -256,11 +258,7 @@ store). It changes nothing on the card or the story.`,
 				})
 				for _, id := range ids {
 					m := v.Sprints[id]
-					line := "sprint #" + id + "  " + m.Mark
-					if m.Repo != "" {
-						line += "  stories of " + m.Repo
-					}
-					fmt.Fprintln(out, line)
+					fmt.Fprintln(out, "sprint #"+id+"  "+m.Mark)
 				}
 				stories := make([]string, 0, len(v.Stories))
 				for id := range v.Stories {
@@ -300,10 +298,8 @@ store). It changes nothing on the card or the story.`,
 				}
 				if story != "" {
 					mark := VisibilityPrivate
-					for _, root := range append([]string{""}, card.StoryRoots...) {
-						if v.StoryPublic(story, id, card.UUID, root) {
-							mark = VisibilityPublic
-						}
+					if v.StoryPublic(strings.ToLower(strings.TrimSpace(story)), id, card.UUID) {
+						mark = VisibilityPublic
 					}
 					fmt.Fprintf(out, "story %s of sprint #%d: %s\n", story, id, mark)
 					return nil
@@ -324,8 +320,8 @@ store). It changes nothing on the card or the story.`,
 				if len(story) < 8 {
 					return fmt.Errorf("give at least 8 characters of the story id")
 				}
-				if repo != "" {
-					return fmt.Errorf("--repo goes with a sprint, not with --story")
+				if withStories {
+					return fmt.Errorf("--with-stories goes with a sprint, not with --story")
 				}
 				if err := writeSprintVisibility(func(v *SprintVisibility) error {
 					if v.Stories == nil {
@@ -344,41 +340,61 @@ store). It changes nothing on the card or the story.`,
 				}
 				return nil
 			}
-			if repo != "" && mark == VisibilityPrivate {
-				return fmt.Errorf("--repo goes with public")
+			if withStories && mark != VisibilityPublic {
+				return fmt.Errorf("--with-stories goes with public")
 			}
-			if mark == VisibilityPublic {
-				if repo == "" && len(card.StoryRoots) == 1 {
-					repo = card.StoryRoots[0]
-				}
-				if repo != "" {
-					if repo, err = filepath.Abs(repo); err != nil {
-						return err
-					}
+			if card.UUID == "" {
+				return fmt.Errorf("sprint #%d has no uuid on its card, so a mark could not be tied to it", id)
+			}
+			// The stories of this moment, read before anything is written.
+			var now []sprintStoryState
+			if withStories {
+				if now, err = loadSprintStories(card); err != nil {
+					return err
 				}
 			}
+			var marked, kept []sprintStoryState
 			if err := writeSprintVisibility(func(v *SprintVisibility) error {
 				if v.Sprints == nil {
 					v.Sprints = map[string]SprintMark{}
 				}
-				v.Sprints[strconv.FormatInt(id, 10)] = SprintMark{Mark: mark, UUID: card.UUID, Repo: repo}
+				v.Sprints[strconv.FormatInt(id, 10)] = SprintMark{Mark: mark, UUID: card.UUID}
+				for _, st := range now {
+					// Explicit private wins.
+					if v.storyMark(st.Ref.ID) == VisibilityPrivate {
+						kept = append(kept, st)
+						continue
+					}
+					if v.Stories == nil {
+						v.Stories = map[string]string{}
+					}
+					v.Stories[st.Ref.ID] = VisibilityPublic
+					marked = append(marked, st)
+				}
 				return nil
 			}); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "sprint #%d: %s\n", id, mark)
-			if mark == VisibilityPublic {
-				if repo != "" {
-					fmt.Fprintln(out, "its stories in", repo, "are public; others stay private until marked")
-				} else {
-					fmt.Fprintf(out, "no public repository is set, so each story stays private until marked: bashy sprint visibility %d --story ID public, or --repo DIR\n", id)
-				}
+			if mark != VisibilityPublic {
+				return nil
 			}
+			if !withStories {
+				fmt.Fprintf(out, "its stories stay private until marked: bashy sprint visibility %d --story ID public, or --with-stories for the ones it has now\n", id)
+				return nil
+			}
+			for _, st := range marked {
+				fmt.Fprintf(out, "story %s: public  %s\n", st.Ref.ID, st.Title)
+			}
+			for _, st := range kept {
+				fmt.Fprintf(out, "story %s: stays private (marked private)  %s\n", st.Ref.ID, st.Title)
+			}
+			fmt.Fprintf(out, "%d stories marked public; a story added later is private until marked\n", len(marked))
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&story, "story", "", "mark this story of the sprint instead of the sprint")
-	cmd.Flags().StringVar(&repo, "repo", "", "with public: the checkout whose stories are public with the sprint")
+	cmd.Flags().BoolVar(&withStories, "with-stories", false, "with public: also mark the stories the sprint has now (never later ones)")
 	cmd.Flags().StringVar(&redact, "redact", "", "a word (computer, account) to leave out with private items hidden")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "print the record as JSON")
 	return cmd
