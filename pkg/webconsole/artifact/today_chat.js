@@ -141,6 +141,8 @@
   @media (hover:hover){.tc-time:hover::after{display:block}}
   #today-chat-form {display:flex;gap:8px;align-items:end;border:1px solid var(--border);margin:12px 16px 16px;padding:9px;border-radius:12px}
   #today-chat-form:focus-within{border-color:var(--primary)}
+  #today-chat-mention{margin:10px 16px -4px;font-size:.85rem;color:var(--muted-foreground);overflow-wrap:anywhere}
+  #today-chat-mention:has(+ #today-chat-form[hidden]){display:none}
   #today-chat-input {flex:1;resize:none;padding:4px;min-width:0;outline:none}
   #today-chat-card #today-chat-send{background:var(--primary);color:var(--on-accent,white);font-weight:600;padding:7px 15px}
   #today-chat-launch,#today-chat-notice:not(:empty){padding:8px 16px 0;font-size:14px}
@@ -297,6 +299,9 @@
   const form = el('form', {
     id: 'today-chat-form'
   }, input, send);
+  // One quiet line above the composer when an @name reaches no one (A-274).
+  const mentionNote = el('p', {id: 'today-chat-mention', role: 'status'});
+  mentionNote.hidden = true;
   const replying = button('cancel-reply', '');
   replying.hidden = true;
   replying.onclick = () => {
@@ -320,7 +325,7 @@
   }, tabs, soundBtn);
   const card = el('div', {
     id: 'today-chat-card'
-  }, backBar, head, to, recipients, people, historyBar, list, phoneHint, teamHint, availability, notice, launch, alertHost, form, viewer, idle, off);
+  }, backBar, head, to, recipients, people, historyBar, list, phoneHint, teamHint, availability, notice, launch, alertHost, mentionNote, form, viewer, idle, off);
   slot.replaceChildren(card);
   // A question that newly starts waiting on the person shows above the
   // input (A-183/A-184). The light Needs read says what is newest; the
@@ -1825,7 +1830,43 @@
     }
   }
 
+  // @name in a group (A-274), as the computer reads it: an @ that does not
+  // follow a letter, digit or address character (so no e-mail address), a
+  // To member by agent id or the name people see, in any case. A name that
+  // is no one, or more than one, stays text and the page says so once,
+  // before sending, with who the message goes to. It never blocks sending.
+  const mentionRe = /(?:^|[^\p{L}\p{N}_.@+\-/])@([\p{L}\p{N}][\p{L}\p{N}_.\-]*)/gu;
+  function joinNames(names) {
+    return names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+  }
+  function mentionLine(text, toList) {
+    const to = uniqueNames(toList || []);
+    if (!to.length) return '';
+    const low = x => String(x || '').trim().toLowerCase();
+    const called = [], none = [], many = [], seen = new Set();
+    for (const m of String(text || '').matchAll(mentionRe)) {
+      const name = m[1].replace(/[.\-]+$/, '');
+      if (!name || seen.has(low(name))) continue;
+      seen.add(low(name));
+      const hits = to.filter(p => low(p) === low(name) || low(teamDisplayName(p)) === low(name));
+      if (hits.length === 1) { if (!called.includes(hits[0])) called.push(hits[0]); }
+      else (hits.length ? many : none).push('@' + name);
+    }
+    if (!none.length && !many.length) return '';
+    const parts = [];
+    if (none.length) parts.push('No one here is called ' + none.join(' or ') + '.');
+    if (many.length) parts.push('More than one here is called ' + many.join(' or ') + '.');
+    parts.push('It goes to ' + joinNames((called.length ? called : to).map(teamDisplayName)) + '.');
+    return parts.join(' ');
+  }
+  function drawMentionNote() {
+    const to = roomMode === 'room' && activeRoom ? activeRoom.chat_to : isGroupCompose() ? composeTo : null;
+    const line = to ? mentionLine(input.value, to) : '';
+    if (mentionNote.textContent !== line) mentionNote.textContent = line;
+    mentionNote.hidden = !line;
+  }
   function drawRoom() {
+    drawMentionNote();
     if (!canUseLocalRooms()) return;
     drawBack();
     newMsgBtn.hidden = !canWriteRooms() || teamMembers().length < 2;
@@ -1997,6 +2038,7 @@
       }
       if (input.value === text) input.value = '';
       drafts.write(input.value);
+      drawMentionNote();
       if (body && (body.text || body.kind)) {
         body._fromPost = true;
         appendRoomEvent(body);
@@ -2633,6 +2675,7 @@
 
   function draw() {
     if (roomMode === 'room' || isFreshCompose()) return drawRoom();
+    drawMentionNote();
     roomTitleSig = '';
     const a = current();
     if (!a) return;
@@ -3223,6 +3266,7 @@
   }
   input.oninput = () => {
     drafts.write(input.value);
+    drawMentionNote();
     if (pending && input.value !== pending.text) remember(null)
   };
   input.onkeydown = e => {
