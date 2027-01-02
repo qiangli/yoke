@@ -6,7 +6,6 @@ package webconsole
 import (
 	"bytes"
 	"context"
-	"html"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -69,7 +68,7 @@ func filesPanelWithMode(scope string, allowWrite bool, openApps func() string) (
 		}
 	}
 	p := &lazyFilesPanel{opts: fbembed.Options{Scope: scope, AllowWrite: allowWrite}}
-	return filesBrandLogo(p, openApps), p.close, nil
+	return withAllAppsButton(filesBrandLogo(p), "/files", openApps), p.close, nil
 }
 
 // lazyFilesPanel boots the embedded File Browser on first use and closes it
@@ -130,32 +129,6 @@ func (p *lazyFilesPanel) close() error {
 	return closer()
 }
 
-// filesLauncherHref derives the console launcher URL from X-Forwarded-Prefix.
-func filesLauncherHref(r *http.Request) string {
-	raw := strings.TrimRight(r.Header.Get("X-Forwarded-Prefix"), "/")
-	if raw == "" {
-		return "/"
-	}
-	if strings.HasSuffix(raw, "/files") {
-		return strings.TrimSuffix(raw, "/files") + "/"
-	}
-	return raw + "/"
-}
-
-// filesAppsControlSnippet builds the small style+link injected into the Files
-// HTML page so it carries the console's own 4-square Apps return link (reusing
-// allAppsButtonHTML), positioned cleanly above the bottom bar with solid
-// contrast in both themes.
-func filesAppsControlSnippet(launcherHref string) string {
-	btn := strings.Replace(allAppsButtonHTML(), `id="all-apps-btn" class="iconbtn" href="./"`, `class="apps-button" href="`+html.EscapeString(launcherHref)+`"`, 1)
-	return `<style>` +
-		`.apps-button{position:fixed;bottom:56px;right:16px;z-index:2147483647;display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:10px;background:#ffffff;color:#0f172a;border:1px solid #cbd5e1;box-shadow:0 2px 8px rgba(0,0,0,0.18);text-decoration:none}` +
-		`html.dark-mode .apps-button{background:#1e293b;color:#f8fafc;border:1px solid #475569;box-shadow:0 2px 8px rgba(0,0,0,0.45)}` +
-		`.apps-button svg{width:20px;height:20px;display:block}` +
-		`</style>` +
-		btn
-}
-
 // filesThemeScript makes the Files page follow the console's theme.
 //
 // File Browser takes its theme from the user record's darkMode only, which is
@@ -210,7 +183,7 @@ func filesFollowTheme(body []byte) []byte {
 // on every boot, and favicon.svg ships inside fbembed's generated dist.zip (a
 // Node-toolchain rebuild to repatch). This keeps the vendored bytes pristine
 // and the branding where the seam already lives.
-func filesBrandLogo(next http.Handler, openApps func() string) http.Handler {
+func filesBrandLogo(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/public/static/favicon.svg" {
 			w.Header().Set("Content-Type", "image/svg+xml")
@@ -233,9 +206,6 @@ func filesBrandLogo(next http.Handler, openApps func() string) http.Handler {
 		ct := strings.ToLower(rec.Header().Get("Content-Type"))
 		if strings.HasPrefix(ct, "text/html") && bytes.Contains(bytes.ToLower(body), []byte("</body>")) {
 			body = filesFollowTheme(body)
-			if openApps == nil || openApps() != OpenNewTab {
-				body = insertBeforeLast(body, "</body>", filesAppsControlSnippet(filesLauncherHref(r)))
-			}
 			w.Header().Del("Content-Length")
 		}
 		w.WriteHeader(rec.Code)

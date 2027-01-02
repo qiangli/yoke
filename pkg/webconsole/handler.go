@@ -608,6 +608,8 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		}
 		if p.Name == "today" && mount == "/today" {
 			h = s.todayFrameHandler(h)
+		} else {
+			h = withAllAppsButton(h, mount, s.openAppsMode)
 		}
 		mounted := coopauth.Mount(mount, h)
 		if p.Name == "meet" {

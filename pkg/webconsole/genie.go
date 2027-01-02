@@ -339,16 +339,20 @@ func draftOf(r *http.Request) bool {
 // handleGenieAsset serves the component from the embedded bytes, whoever
 // asks and whatever they have shaped: the one file under /_shape/.
 func handleGenieAsset(w http.ResponseWriter, r *http.Request) {
-	if r.PathValue("name") == "page.js" {
+	switch r.PathValue("name") {
+	case "page.js":
 		pagecontrol.ServeScript(w, r)
 		return
-	}
-	if r.PathValue("name") != genieAsset {
-		http.NotFound(w, r)
+	case waybackAsset:
+		serveWaybackCSS(w, r)
 		return
-	}
-	if !serveEmbeddedAsset(w, r, genieAsset) {
-		http.Error(w, "console UI missing from this build", http.StatusInternalServerError)
+	case genieAsset:
+		if !serveEmbeddedAsset(w, r, genieAsset) {
+			http.Error(w, "console UI missing from this build", http.StatusInternalServerError)
+		}
+		return
+	default:
+		http.NotFound(w, r)
 	}
 }
 

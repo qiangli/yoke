@@ -298,7 +298,9 @@ func (w *cspLockResponseWriter) Write(p []byte) (int, error) {
 func (s *server) todayFrameHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isTodayRelayed(r) {
-			serveRelayedToday(w, r, next)
+			withAllAppsButton(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				serveRelayedToday(w, r, next)
+			}), "/today", nil).ServeHTTP(w, r)
 			return
 		}
 		if r.URL.Path == "/stream" {
