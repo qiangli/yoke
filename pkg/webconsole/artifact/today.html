@@ -64,6 +64,40 @@
   #today-chat-slot {
     min-width: 0;
   }
+  /* Side by side, Today is as high as the window. The requests, the stats and
+     the two panes share that height, the requests give way first, and what is
+     longer scrolls in its own box: the message field does not leave the
+     screen. A window lower than the smallest sizes below scrolls as a whole,
+     and so does the page with one pane above the other, as before. */
+  #today-page:has(> .tc-layout:not(.tc-stack)) {
+    flex: 1 1 auto;
+    min-height: 0;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+  }
+  #today-page:has(> .tc-layout:not(.tc-stack)) > * { flex: none; }
+  #today-page:has(> .tc-layout:not(.tc-stack)) > #today-needs {
+    flex: 0 1 auto;
+    min-height: 3.75rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  #today-page > .tc-layout:not(.tc-stack) {
+    flex: 1 0 24rem;
+    min-height: 0;
+    align-items: stretch;
+    grid-template-rows: 46px minmax(0, 1fr);
+  }
+  #today-page > .tc-layout:not(.tc-stack) > #today-chat-slot {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  #today-page > .tc-layout:not(.tc-stack) > #today-chat-slot > #today-chat-card {
+    flex: 1 1 0;
+    height: auto;
+  }
   #brand img { border-radius: 6px; }
   @media (max-width: 600px) {
     #today-page { padding-bottom: 1rem; }
