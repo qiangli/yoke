@@ -16,6 +16,7 @@ import (
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/feed"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/policy/coord"
@@ -68,6 +69,7 @@ type unifiedInboxOrigin struct {
 
 type inboxBatch struct {
 	remoteReadWarning string
+	stale             *feed.StoreNotice // a shared store read from its saved copy
 	events            []unifiedInboxEvent
 	// hintIncomplete means the bounded per-command MB probe may have older
 	// unread records. Explicit inbox reads never set this flag.
@@ -813,7 +815,7 @@ func runUnifiedInboxWithOptions(ctx context.Context, out, errOut io.Writer, read
 	beatEvery := weave.SprintLeaseTTL / 3
 	delivered := 0
 	var lastBatch inboxBatch
-	var reportedRemoteWarning string
+	var reportedRemoteWarning, reportedStale string
 	for {
 		// BEFORE the read, not after it. Rendering is what advances a cursor,
 		// so a watcher whose owning session has exited must discover that
@@ -851,6 +853,12 @@ func runUnifiedInboxWithOptions(ctx context.Context, out, errOut io.Writer, read
 			if batch.remoteReadWarning != "" && batch.remoteReadWarning != reportedRemoteWarning {
 				fmt.Fprintln(errOut, batch.remoteReadWarning)
 				reportedRemoteWarning = batch.remoteReadWarning
+			}
+			// For a program that shows this read: the same report as one
+			// structured line. Stdout stays the events alone.
+			if jsonOut && batch.stale != nil && batch.stale.Line() != reportedStale {
+				reportedStale = batch.stale.Line()
+				fmt.Fprintln(errOut, reportedStale)
 			}
 			lastBatch = batch
 			if !peek && len(batch.events) > 0 {
@@ -1021,6 +1029,7 @@ func snapshotInboxWithOptions(reader string, limit int, includeBus, deliver, hin
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			rep, derr := deliverSessionMail(ctx, cwd, reader)
 			cancel()
+			batch.stale = rep.Stale
 			switch {
 			case derr != nil:
 				batch.remoteReadWarning = fmt.Sprintf("session: not synced — %v (local mail unaffected)", derr)

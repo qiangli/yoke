@@ -842,6 +842,52 @@ func TestChatReadReportsPendingStorePost(t *testing.T) {
 		!strings.Contains(diagnostics, "bashy profile storage verify --address") {
 		t.Fatalf("chat read with unreachable storage = stderr %q, error %v", diagnostics, err)
 	}
+	if strings.Contains(diagnostics, "bashy-store-notice-v1 ") {
+		t.Fatalf("a text read wrote the structured line: %q", diagnostics)
+	}
+
+	// With --json (bashy adds the flag to this command) the same read also
+	// writes one structured line, with the last fetch that worked.
+	cmd := NewOutpostChatCmd()
+	for _, sub := range cmd.Commands() {
+		if sub.Name() == "read" {
+			sub.Flags().Bool("json", false, "")
+		}
+	}
+	var stderr bytes.Buffer
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(&stderr)
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{"read", "--json"})
+	_ = cmd.Execute()
+	notice := storeNoticeLine(t, stderr.String())
+	if last, err := time.Parse(time.RFC3339, notice.LastGood); notice.Store != store || err != nil || time.Since(last) > time.Hour {
+		t.Fatalf("notice = %+v", notice)
+	}
+}
+
+// storeNoticeLine is the one structured line of stderr, as the Brief reads it.
+func storeNoticeLine(t *testing.T, stderr string) (n struct {
+	Store    string `json:"store"`
+	LastGood string `json:"last_good"`
+	More     int    `json:"more"`
+}) {
+	t.Helper()
+	var lines []string
+	for _, line := range strings.Split(stderr, "\n") {
+		if rest, ok := strings.CutPrefix(line, "bashy-store-notice-v1 "); ok {
+			lines = append(lines, rest)
+		}
+	}
+	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &n) != nil {
+		t.Fatalf("want one notice line, stderr = %q", stderr)
+	}
+	if path := os.Getenv("BASHY_TEST_PRODUCER_OUT"); path != "" {
+		if err := os.WriteFile(path, []byte(stderr), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return n
 }
 
 // fetchStoresEveryPass turns off the intake's store fetch window for a test

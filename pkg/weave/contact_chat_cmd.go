@@ -132,12 +132,19 @@ func NewOutpostChatCmd() *cobra.Command {
 				var intakeErr error
 				if accountRoom {
 					intake, err := meet.DeliverSharedStorage(ctx)
-					report.Held, intakeErr = intake.Held, err
+					report.Held, report.Stale, intakeErr = intake.Held, intake.Stale, err
 				} else {
 					report, intakeErr = deliverRemoteMail(ctx, cwd, reader, false)
 				}
 				for _, held := range report.Held {
 					if _, err := fmt.Fprintln(cmd.ErrOrStderr(), held); err != nil {
+						return errors.Join(intakeErr, err)
+					}
+				}
+				// bashy adds --json to this command; its caller reads the
+				// store notice from stderr.
+				if f := cmd.Flags().Lookup("json"); f != nil && f.Value.String() == "true" && report.Stale != nil {
+					if _, err := fmt.Fprintln(cmd.ErrOrStderr(), report.Stale.Line()); err != nil {
 						return errors.Join(intakeErr, err)
 					}
 				}

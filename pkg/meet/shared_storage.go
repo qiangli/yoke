@@ -309,6 +309,8 @@ type SharedStorageIntake struct {
 	Delivered int
 	// Held names posts and stores awaiting admission or transport repair.
 	Held []string
+	// Stale is the structured form of the StoreNotSynced line in Held.
+	Stale *feed.StoreNotice
 }
 
 // StoreNotSynced starts the Held line for a store read from its saved copy.
@@ -613,6 +615,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 	}
 	if len(stale) > 0 {
 		intake.Held = append(intake.Held, fmt.Sprintf("%s %v%s", StoreNotSynced, stale[0], more(len(stale)+len(history))))
+		intake.Stale = stale[0].Notice(len(stale) + len(history) - 1)
 	} else if len(history) > 0 {
 		intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: history store %q of a circle you belong to held pending (new messages still arrive through the hub): %v; ask the circle owner for read access%s",
 			historyStore, history[0], more(len(history))))

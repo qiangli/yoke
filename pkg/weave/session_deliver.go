@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/feed"
 	"github.com/qiangli/yoke/pkg/feedback"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/secrets"
@@ -43,8 +44,11 @@ type DeliveryReport struct {
 	// Held names owner stores the shared-storage intake left pending
 	// because the own profile could not be read, each entry naming the
 	// store, the read error and its fix. A hold never fails the pass.
-	Held []string  `json:"held,omitempty"`
-	AsOf time.Time `json:"as_of"`
+	Held []string `json:"held,omitempty"`
+	// Stale names a shared store read from its saved copy, for the inbox
+	// and chat reads. It is not part of the report's JSON.
+	Stale *feed.StoreNotice `json:"-"`
+	AsOf  time.Time         `json:"as_of"`
 	// Skipped is set when there is no relay to drain (not paired, no origin):
 	// an unpaired host reads its inbox exactly as before, silently.
 	Skipped string `json:"skipped,omitempty"`
@@ -150,6 +154,7 @@ func deliverRemoteMail(ctx context.Context, repoRoot, reader string, reportMissi
 	}
 	rep.Delivered += intake.Delivered
 	rep.Held = append(rep.Held, intake.Held...)
+	rep.Stale = intake.Stale
 	return rep, errors.Join(storeErr, relayErr)
 }
 
