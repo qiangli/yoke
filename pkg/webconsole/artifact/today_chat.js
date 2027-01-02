@@ -2937,11 +2937,12 @@
       }
       if (!wantRooms) openRooms = [];
       // Draw the saved conversation now; team and rooms follow side by side,
-      // so slow side reads never hold back the answer. The first draw waits
-      // for a team list, which says who can be chosen (at most one time limit).
+      // so slow side reads never hold back the answer. Choosing a person
+      // ("wanted") waits for the team answer or its failure, as does the
+      // first draw, which needs a team list (at most one time limit).
       // A conversation chosen in Messages or a saved room is drawn once found.
       const restoring = wantRooms && !wanted && ((savedRoomID && !roomMode) || !!wantedConversation);
-      if (!restoring && (!wantTeam || teamKnown)) {
+      if (!restoring && !wanted && (!wantTeam || teamKnown)) {
         roster();
         openDiscuss();
       }
