@@ -230,3 +230,32 @@ func TestDirectConversationMessages(t *testing.T) {
 		t.Fatalf("group read through direct history: %v %v", msgs, err)
 	}
 }
+
+// A null or unreadable title record is never a panic and never overwritten;
+// the error names the file and how to repair it.
+func TestConversationTitlesBrokenRecord(t *testing.T) {
+	conversationFixture(t)
+	path, err := conversationTitlesPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{"null", `{"owner": null}`, "{not json"} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("%s: panic %v", body, r)
+				}
+			}()
+			_, err = RenameConversation("owner", "group:g-budget", "Budget")
+		}()
+		if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "remove") {
+			t.Fatalf("%s: error %v, want the path and how to repair it", body, err)
+		}
+		if got, _ := os.ReadFile(path); string(got) != body {
+			t.Fatalf("%s: record overwritten with %q", body, got)
+		}
+	}
+}

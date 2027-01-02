@@ -289,8 +289,19 @@ func readAllConversationTitles() (map[string]map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	broken := func(why string) error {
+		return fmt.Errorf("meet: conversation titles %s %s; it was left as it is: repair it or remove it (only the local titles are lost)", path, why)
+	}
 	if err := json.Unmarshal(b, &all); err != nil {
-		return nil, fmt.Errorf("meet: reading conversation titles %s: %w", path, err)
+		return nil, broken(fmt.Sprintf("cannot be read (%v)", err))
+	}
+	if all == nil {
+		return nil, broken("holds null instead of an object")
+	}
+	for who, titles := range all {
+		if titles == nil {
+			return nil, broken(fmt.Sprintf("holds null for %q instead of an object", who))
+		}
 	}
 	return all, nil
 }
