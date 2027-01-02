@@ -1179,7 +1179,7 @@
 
   // Local rooms (Chatmail first cut: local owner only, never hosted or phone).
   const DAY_MS = 24 * 60 * 60 * 1000;
-  const freshGroupNoticeText = 'Agents start fresh here and do not get your private 1:1 chats. Agents here read and answer. To have work done, write to one agent.';
+  const freshGroupNoticeText = 'A running agent answers with what it already knows; an offline agent starts fresh. Your private 1:1 chats are not copied in. Agents here read and answer. To have work done, write to one agent.';
   const ccChipTitle = 'Gets the conversation when you add it under To';
   const roomStorageKey = () => 'today.room.' + account;
   let roomMode = ''; // '' | 'compose' | 'room'
@@ -1443,19 +1443,69 @@
     if (inTo) return false;
     return (room.chat_cc || []).some(n => String(n).toLowerCase() === low);
   }
-  function roomWriters(room, events) {
+  function roomPendingWriters(room, events) {
     if (!room || roomEnded(room)) return [];
     const idx = events.findLastIndex(e => e?.kind === 'human');
     if (idx < 0) return [];
     const at = postedAt(events[idx]);
     if (at && Date.now() - at.getTime() > 20 * 60 * 1000) return [];
+    const ev = events[idx], msgID = ev.id || '';
     const tail = events.slice(idx + 1);
-    if (tail.some(e => e?.kind === 'note')) return [];
-    const done = new Set(tail.filter(e => e?.kind === 'turn' || e?.kind === 'agent-mail' ||
-      (e?.kind === 'message' && e.role !== 'owner' && e.speaker !== room.human)).map(e => String(e.speaker || '').toLowerCase()));
-    const ev = events[idx], raw = [ev.to, ...(Array.isArray(ev.also_to) ? ev.also_to : [])].filter(Boolean);
+    const raw = [ev.to, ...(Array.isArray(ev.also_to) ? ev.also_to : [])].filter(Boolean);
     const to = new Set((raw.length ? raw : room.chat_to || []).map(n => String(n).toLowerCase()));
-    return uniqueNames(room.chat_to || []).filter(n => to.has(n.toLowerCase()) && !done.has(n.toLowerCase()));
+    const toList = uniqueNames(room.chat_to || []).filter(n => to.has(n.toLowerCase()));
+    const done = new Set();
+    const deliveryState = new Map();
+    for (const e of tail) {
+      if (!e) continue;
+      if (msgID && e.reply_to && e.reply_to !== msgID) continue;
+      if (e.kind === 'note') {
+        const txt = String(e.text || '').trim();
+        const m = txt.match(/^(.*?)\s+did not answer\b/i);
+        if (m) {
+          for (const part of m[1].split(',')) {
+            const p = part.trim().toLowerCase();
+            if (!p) continue;
+            for (const n of toList) {
+              if (n.toLowerCase() === p || teamDisplayName(n).toLowerCase() === p) done.add(n.toLowerCase());
+            }
+          }
+        } else if (txt) {
+          return [];
+        }
+        continue;
+      }
+      const sp = String(e.speaker || '').toLowerCase();
+      if (!sp) continue;
+      if (e.kind === 'delivery') {
+        if (['failed', 'error', 'timeout', 'stopped'].includes(e.status)) {
+          done.add(sp);
+        } else if (e.status === 'queued' || e.status === 'unconfirmed' || e.status === 'delivered') {
+          deliveryState.set(sp, e.status);
+        }
+        continue;
+      }
+      if (e.kind === 'turn' || e.kind === 'agent-mail' ||
+        (e.kind === 'message' && e.role !== 'owner' && e.speaker !== room.human)) {
+        done.add(sp);
+      }
+    }
+    return toList
+      .filter(n => !done.has(n.toLowerCase()))
+      .map(n => ({name: n, state: deliveryState.get(n.toLowerCase()) || 'writing'}));
+  }
+  function roomWriters(room, events) {
+    return roomPendingWriters(room, events).map(w => w.name);
+  }
+  function formatRoomPending(items) {
+    const writing = items.filter(x => x.state === 'writing' || x.state === 'delivered').map(x => teamDisplayName(x.name));
+    const queued = items.filter(x => x.state === 'queued').map(x => teamDisplayName(x.name));
+    const unconfirmed = items.filter(x => x.state === 'unconfirmed').map(x => teamDisplayName(x.name));
+    const parts = [];
+    if (writing.length) parts.push(writing.join(', ') + (writing.length > 1 ? ' are writing…' : ' is writing…'));
+    if (queued.length) parts.push(queued.join(', ') + ' queued');
+    if (unconfirmed.length) parts.push(unconfirmed.join(', ') + ' handed over (unconfirmed)');
+    return parts.join('; ');
   }
   function roomTopic(toList) {
     const names = uniqueNames(toList).map(teamDisplayName);
@@ -1473,7 +1523,7 @@
     return toPart;
   }
   function roomEventSig(ev) {
-    return [ev.kind || '', ev.speaker || '', ev.to || '', (ev.also_to || []).join(','), ev.text || '', ev.ts || '', ev.status || ''].join('\u0000');
+    return [ev.id || '', ev.reply_to || '', ev.kind || '', ev.speaker || '', ev.to || '', (ev.also_to || []).join(','), ev.text || '', ev.ts || '', ev.status || ''].join('\u0000');
   }
   function appendRoomEvent(ev) {
     if (!ev || typeof ev !== 'object') return;
@@ -1919,14 +1969,14 @@
     if (roomMode === 'room' && activeRoom) {
       const chatTo = uniqueNames(activeRoom.chat_to || []);
       const closed = roomEnded(activeRoom);
-      const writing = roomWriters(activeRoom, roomEvents).map(teamDisplayName);
-      const state = closed ? 'closed' : writing.length ? writing.join(', ') + (writing.length > 1 ? ' are writing…' : ' is writing…') : 'open';
+      const pending = roomPendingWriters(activeRoom, roomEvents);
+      const state = closed ? 'closed' : pending.length ? formatRoomPending(pending) : 'open';
       const titleSig = 'room:' + state;
       if (roomTitleSig !== titleSig) {
         roomTitleSig = titleSig;
         agent.replaceChildren(el('span', {class: 'tc-dot' + (closed ? '' : ' live'), title: state, 'aria-label': state}),
           el('span', {class: 'tc-label'}, el('strong', {id: 'today-chat-title'}, 'Conversation'), ' ',
-            el('small', {class: 'tc-state' + (writing.length ? ' tc-writing' : '')}, state)));
+            el('small', {class: 'tc-state' + (pending.length ? ' tc-writing' : '')}, state)));
       }
       // Read right alone: the group reads, without a composer.
       form.hidden = closed || !canWriteRooms();
@@ -1973,6 +2023,7 @@
       let lastDay = '';
       const seenTimes = new Map();
       for (const ev of visibleEvents) {
+        if (ev.kind === 'delivery') continue;
         if ((ev.kind === 'turn' || ev.kind === 'agent-mail') &&
           ['stopped', 'error', 'timeout'].includes(ev.status) && !String(ev.text || '').trim()) continue;
         if (ev.kind === 'note') {

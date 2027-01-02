@@ -38,7 +38,18 @@ func queueAnswer(id string) (wait, finish func()) {
 // blocks until they are recorded. The HTTP surface ignores it — its delivery
 // lives in the serve process — while the CLI waits, because a command that
 // exits has no process left to deliver with.
+type chatOwnerKey struct{}
+
+func chatOwnerSpeaker(ctx context.Context) (string, bool) {
+	s, ok := ctx.Value(chatOwnerKey{}).(string)
+	return s, ok
+}
+
 func answerPost(st *State, ev Event) func() {
+	return answerPostFor(st, ev, false)
+}
+
+func answerPostFor(st *State, ev Event, allowLive bool) func() {
 	if st.Status != "open" || len(st.Participants) == 0 {
 		return nil
 	}
@@ -72,7 +83,7 @@ func answerPost(st *State, ev Event) func() {
 		wait()
 		lease, err := acquireRunLease(st.ID)
 		if err != nil {
-			_, _ = record(st, "note", otelServiceName, "", err.Error())
+			_, _ = recordFull(st, Event{Round: st.Round, Speaker: otelServiceName, Kind: "note", ReplyTo: ev.ID, Text: err.Error()})
 			return
 		}
 		defer lease.Release()
@@ -89,10 +100,14 @@ func answerPost(st *State, ev Event) func() {
 				continue
 			}
 			replies.Go(func() {
+				turnCtx := context.Background()
+				if isChat && allowLive {
+					turnCtx = context.WithValue(turnCtx, chatOwnerKey{}, ev.Speaker)
+				}
 				// Only the one-shot path requests a runner. Give it the
 				// same visible acknowledgement as a live delivery, even
 				// when the observer misses the transient speaking frame.
-				answer, aerr := answerAddress(context.Background(), current, name, ev.Text, func() chat.Runner {
+				answer, aerr := answerAddressFor(turnCtx, current, name, ev.ID, ev.Text, func() chat.Runner {
 					if !isChat && len(targets) > 1 {
 						_, _ = record(current, "note", otelServiceName, "", "starting a turn for "+name)
 					}
@@ -120,10 +135,10 @@ func answerPost(st *State, ev Event) func() {
 			names := append([]string(nil), failed...)
 			mu.Unlock()
 			if len(timeoutNames) > 0 {
-				_, _ = record(current, "note", otelServiceName, "", chatTimeoutNote(timeoutNames))
+				_, _ = recordFull(current, Event{Round: current.Round, Speaker: otelServiceName, Kind: "note", ReplyTo: ev.ID, Text: chatTimeoutNote(timeoutNames)})
 			}
 			if len(names) > 0 {
-				_, _ = record(current, "note", otelServiceName, "", chatFailedNote(names))
+				_, _ = recordFull(current, Event{Round: current.Round, Speaker: otelServiceName, Kind: "note", ReplyTo: ev.ID, Text: chatFailedNote(names)})
 			}
 		}
 	}()

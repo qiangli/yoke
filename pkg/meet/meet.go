@@ -1034,7 +1034,7 @@ func repl(cmd *cobra.Command, st *State) error {
 }
 
 func newTellCmd() *cobra.Command {
-	var as, to string
+	var as, to, replyTo string
 	var jsonOut bool
 	cmd := &cobra.Command{
 		Use:   "tell <room>|<id> <text...>",
@@ -1061,7 +1061,7 @@ func newTellCmd() *cobra.Command {
 					return err
 				}
 			}
-			ev, err := PostAs(args[0], as, to, text)
+			ev, err := PostAsReply(args[0], as, to, replyTo, text)
 			if err != nil {
 				if strings.Contains(err.Error(), "failed:") {
 					fmt.Fprintf(cmd.ErrOrStderr(), "failed: %s\n", strings.TrimSpace(strings.TrimPrefix(to, "@")))
@@ -1074,7 +1074,7 @@ func newTellCmd() *cobra.Command {
 			// recorded before the process that asked for them is gone.
 			if ev.Kind == "human" {
 				if st, rerr := roomOf(args[0]); rerr == nil && st.chat() {
-					if wait := answerPost(st, ev); wait != nil {
+					if wait := answerPostFor(st, ev, isChatOwnerCLI(ev)); wait != nil {
 						wait()
 					}
 				}
@@ -1094,8 +1094,22 @@ func newTellCmd() *cobra.Command {
 	cmd.Flags().StringVar(&to, "to", "",
 		"participant name to address, or `all` to address every participant "+
 			"(omit to post room history that is addressed to nobody; in a chat room the To line is the room's own and this flag is ignored)")
+	cmd.Flags().StringVar(&replyTo, "reply-to", "", "message ID being answered in a chat room")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the posted event as JSON")
 	return cmd
+}
+
+func isChatOwnerCLI(ev Event) bool {
+	if ev.Kind != "human" {
+		return false
+	}
+	if _, isAgent := bus.CurrentSpeaker(); isAgent {
+		return false
+	}
+	if p, err := bus.ProveCaller(); err == nil && !p.Person {
+		return false
+	}
+	return isComputerOwner(ev.Speaker)
 }
 
 func newReadCmd() *cobra.Command {
