@@ -1001,50 +1001,28 @@
       closeMenus()
     }
   });
-  // appendSafeText renders untrusted assistant output strictly as plain text
-  // plus safe http/https markdown links that show their destination address.
-  // No HTML is parsed, no images or external resources are loaded, and
-  // javascript: or other schemes remain inert text.
-  const linkRe = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
-
+  // Chat text is drawn as plain text; http, https and bashy:// addresses become
+  // links through the one shared function (chat_link.js, window.bashyLinkText),
+  // the same for Chat, groups and Messages on every device. Where that script
+  // is not loaded, the text stays plain. No HTML is parsed, nothing is loaded.
   function appendSafeText(parent, text) {
     const src = String(text == null ? '' : text);
-    let last = 0;
-    let m;
-    linkRe.lastIndex = 0;
-    while ((m = linkRe.exec(src)) !== null) {
-      if (m.index > last) {
-        parent.append(document.createTextNode(src.slice(last, m.index)));
-      }
-      const a = document.createElement('a');
-      a.href = m[2];
-      a.textContent = m[1] + ' (' + m[2] + ')';
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      parent.append(a);
-      last = linkRe.lastIndex;
-    }
-    if (last < src.length) {
-      parent.append(document.createTextNode(src.slice(last)));
-    }
+    if (window.bashyLinkText) return window.bashyLinkText(parent, src);
+    parent.append(document.createTextNode(src));
   }
 
   // Agents answer in Markdown. markdown-it draws it with HTML switched off, so a
-  // tag in an answer is shown and never runs; no image is loaded and only
-  // http(s) links work. Where the library is not there, the text is shown plain.
-  const markdown = window.markdownit?.({html: false, linkify: false, breaks: true}).disable('image');
-  if (markdown) markdown.validateLink = url => /^https?:\/\//i.test(url);
+  // tag in an answer is shown and never runs; no image is loaded. Its links and
+  // the addresses in its text then go through the same shared function.
+  // Where the library is not there, the text is shown plain.
+  const markdown = window.bashyLinkDrawn && window.markdownit?.({html: false, linkify: false, breaks: true}).disable('image');
+  if (markdown) markdown.validateLink = url => !!window.bashyLinkTarget(url);
 
   function appendAnswer(parent, text) {
     if (!markdown) return appendSafeText(parent, text);
     const drawn = el('template');
     drawn.innerHTML = markdown.render(String(text)).trim();
-    for (const a of drawn.content.querySelectorAll('a')) {
-      const url = a.getAttribute('href');
-      if (a.textContent !== url) a.append(' (' + url + ')');
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-    }
+    window.bashyLinkDrawn(drawn.content);
     parent.classList.add('tc-answer');
     parent.append(drawn.content);
   }
@@ -3174,6 +3152,8 @@
       form.requestSubmit()
     }
   };
+  // No file or media goes into a conversation: a link or a path is sent as text.
+  window.bashyRefuseFiles?.(input, text => status(text));
   form.onsubmit = e => {
     e.preventDefault();
     const text = input.value;

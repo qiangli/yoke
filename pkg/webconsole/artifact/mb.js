@@ -25,6 +25,14 @@ const el = (tag, cls, text) => {
 };
 
 const MAX_BODY = 1024;
+
+// Message text: plain text, with web and bashy:// addresses drawn as links by
+// the one shared function (chat_link.js), the same as in Chat.
+function linked(node, text) {
+  if (window.bashyLinkText) window.bashyLinkText(node, text);
+  else node.textContent = text == null ? "" : String(text);
+  return node;
+}
 const state = { posts: [], high: 0, reader: "", seen: 0, matched: 0, facets: "", members: [], membersStamp: "[]", teamDenied: false };
 
 // ---- filters live in the hash, so a filtered board is a link -----------------
@@ -94,7 +102,7 @@ function postEl(p) {
   if (chat) head.append(chat);
   card.append(head);
 
-  card.append(el("p", "body", p.body));
+  card.append(linked(el("p", "body"), p.body));
 
   const receipt = el("div", "receipt");
   receipt.hidden = true;
@@ -525,7 +533,7 @@ async function readClosed(c) {
   head.append(back, el("h2", "", conv.title), el("span", "cv-closed", "Closed"));
   const msgs = (d.messages || []).map((m) => {
     const b = el("div", "cv-msg" + (m.role === "owner" ? " own" : ""));
-    b.append(el("div", "who", (m.speaker || "") + " · " + when(m.ts)), el("p", "text", m.text));
+    b.append(el("div", "who", (m.speaker || "") + " · " + when(m.ts)), linked(el("p", "text"), m.text));
     return b;
   });
   box.replaceChildren(head, el("div", "cv-who", recipientsText(conv)), ...msgs);
@@ -561,6 +569,7 @@ function init() {
   });
 
   $("c-body").addEventListener("input", countBody);
+  window.bashyRefuseFiles?.($("c-body"), (text) => { $("c-result").textContent = text; });
   $("c-body").addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") $("mb-composer").requestSubmit();
   });
