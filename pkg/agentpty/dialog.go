@@ -275,7 +275,9 @@ func (o *dialogOutput) Write(p []byte) (int, error) {
 	return o.w.Write(p)
 }
 
-var dialogPrompt = regexp.MustCompile(`^(?:❯|›|>)(?:$| (?:ask |type |try ).*)`)
+// dialogPrompt matches an empty composer prompt or one of the exact built-in
+// placeholder hints; typed text starting with ask, type, or try is not empty.
+var dialogPrompt = regexp.MustCompile(`(?i)^(?:❯|›|>)(?:$| try "[^"]*"| ask codex| ask anything)$`)
 var trustOption = regexp.MustCompile(`^([❯›>➤]\s*)?(?:[0-9]+[.)]\s+)?(.+)$`)
 
 func isComposerReadyRow(low string) bool {

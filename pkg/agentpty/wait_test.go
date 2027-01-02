@@ -136,8 +136,242 @@ func TestWaitSecretsNeverFree(t *testing.T) {
 		"Enter passphrase for key 'id_ed25519':", "Passphrase:", "Token:", "Enter your token:", "Enter PIN:",
 		"OTP:", "Enter your 2FA code:", "Authentication code:", "Secret key:", "Password for user:", "Paste your key here:", "Password",
 	} {
-		if p, ok := ParseWait(screen); ok && p.Kind != WaitKindSignIn {
-			t.Errorf("%q: kind=%s question=%q", screen, p.Kind, p.Question)
+		p, ok := ParseWait(screen)
+		if !ok || p.Kind != WaitKindSignIn || !p.Sensitive || p.Question != "" || len(p.Choices) != 0 {
+			t.Errorf("%q: got %+v ok=%v, want WaitKindSignIn with Sensitive=true and empty text", screen, p, ok)
+		}
+	}
+}
+
+func TestParseWaitCredentialCounterExamples(t *testing.T) {
+	for _, screen := range []string{
+		// Linux/custom sudo
+		"[sudo] password for user:",
+		"sudo password:",
+		// OpenSSH password/PAM
+		"user@host's password:",
+		"(user@host) Password:",
+		"(user@host) Verification code:",
+		// ssh-keygen passphrases
+		"Enter passphrase (empty for no passphrase):",
+		"Enter same passphrase again:",
+		// Defaults before colon
+		"API key [none]:",
+		"Password (default: none):",
+		// Masked or default input row >= 4 chars
+		"Password:\n> ****",
+		"Token:\n> default-token",
+		// Provider-qualified API keys
+		"OpenAI API key:",
+		"Enter Anthropic API key:",
+		// Paste-key and qualified verification-code prompts
+		"Paste your key here:",
+		"Enter the code from your authenticator app:",
+		"Enter 6-digit verification code:",
+		// Baseline credential shapes
+		"Password: ****",
+		"Password for example:",
+		"Enter current password:",
+		"Password:",
+		"Enter your password:\n>",
+		"Paste code here if prompted\n>\nesc to cancel",
+		"One-time code:\n>",
+		"PIN:\n>",
+		"Enter your authentication code:\n>",
+		"Login\nOpening browser to sign in…\nesc to cancel",
+	} {
+		p, ok := ParseWait(screen)
+		if !ok || p.Kind != WaitKindSignIn || !p.Sensitive || p.Question != "" || len(p.Choices) != 0 {
+			t.Errorf("counterexample %q: got %+v ok=%v, want WaitKindSignIn Sensitive=true without text", screen, p, ok)
+		}
+	}
+	// Discrepancy with 443b1e05: Git HTTPS username ("Username for 'https://example.invalid':")
+	// is not matched by sensitiveWaitRow or VisibleDialogGate; verify it never becomes a free/choice/yesno wait.
+	if p, ok := ParseWait("Username for 'https://example.invalid':"); ok && p.Kind != WaitKindSignIn {
+		t.Errorf("git username leaked as non-signin wait: %+v", p)
+	}
+}
+
+func TestParseWaitSensitiveQuestionYesNoChoiceNeverLeak(t *testing.T) {
+	for _, screen := range []string{
+		"Enter your OpenAI API key? SYNTH-KEY-111",
+		"What is your sudo password? SYNTH-SUDO-222",
+		"Password [default: SYNTH-DEF-333]?\n>",
+		"Use API key SYNTH-TOKEN-444?\n>",
+		"Enter your API key SYNTH-MULTI-555?\nline two\nline three\n>",
+		"Save password SYNTH-YN-666? (y/n)",
+		"Save password SYNTH-YN-777?\n(y/n)",
+		"Choose your API key SYNTH-MENU-888:\n❯ 1. Option Alpha\n  2. Option Beta",
+		"Select an authentication code option SYNTH-MENU-999:\n❯ 1. First\n  2. Second\n  3. Third",
+		"Pick a method:\n❯ 1. Use password SYNTH-OPT-101\n  2. Use token SYNTH-OPT-102",
+	} {
+		p, ok := ParseWait(screen)
+		if !ok || p.Kind != WaitKindSignIn || !p.Sensitive || p.Question != "" || len(p.Choices) != 0 {
+			t.Errorf("sensitive prompt leaked or dropped %q: got %+v ok=%v", screen, p, ok)
+		}
+		if strings.Contains(p.Question, "SYNTH-") {
+			t.Errorf("question leaked marker: %q", p.Question)
+		}
+		for _, c := range p.Choices {
+			if strings.Contains(c.Label, "SYNTH-") {
+				t.Errorf("choice leaked marker: %q", c.Label)
+			}
+		}
+	}
+}
+
+func TestParseWaitOrdinarySensitiveProseComposerException(t *testing.T) {
+	// Made-up equivalent of recorded frame 300627 and other ordinary prose
+	// above the agent's own empty composer (empty input row + recognized status footer).
+	for _, screen := range []string{
+		"Has the computer shown any\npassword or login keychain window since restarting? If you answer no\n❯\nesc to interrupt",
+		"The token was rotated SYNTH-HIDE-1.\n❯\n? for shortcuts",
+		"Use the pin to keep the card visible SYNTH-HIDE-2.\n❯\n? for shortcuts",
+		"The API key is stored in vault SYNTH-HIDE-3.\n›\n← for agents · ? for shortcuts",
+		"Password rotation finished SYNTH-HIDE-4.\n❯ ask anything\n⏵⏵ bypass permissions on (shift+tab to cycle)",
+		"Token count was 420 SYNTH-HIDE-5.\n› Ask Codex\n100% context left",
+		"Did the script ask for a password SYNTH-HIDE-6?\n❯\n? for shortcuts",
+		"Should I skip the token check? (y/n) SYNTH-HIDE-7\n❯\n? for shortcuts",
+	} {
+		p, ok := ParseWait(screen)
+		if ok || !p.Sensitive || p.Question != "" || len(p.Choices) != 0 {
+			t.Errorf("ordinary prose above empty composer %q: got %+v ok=%v, want ok=false Sensitive=true and no text", screen, p, ok)
+		}
+		if !IsComposerScreen(screen) {
+			t.Errorf("expected IsComposerScreen=true for %q", screen)
+		}
+	}
+
+	// Without a valid empty composer + recognized agent status footer, the broad
+	// sensitive rule must still raise a text-free sign-in card.
+	for _, screen := range []string{
+		"Has the computer shown any\npassword or login keychain window since restarting?\n❯",
+		"Password:\nLogin successful\n❯",
+		"Enter your password:\n>",
+		"The token was rotated.\n›",
+		"Paste code here if prompted\n>\nesc to cancel",
+		"Enter your password:\n❯\nEnter to confirm",
+		"Enter your API key:\n>\nPress enter to continue",
+		"Verify OTP:\n❯\n(Use Enter to select)",
+		"Password:\n> ****\n? for shortcuts",
+		"Token:\n> default-token\n? for shortcuts",
+		"API key:\n❯ sk-test\n? for shortcuts",
+		"Password:\n❯ x\n? for shortcuts",
+		"Done.\n❯ my password\n? for shortcuts",
+	} {
+		p, ok := ParseWait(screen)
+		if !ok || p.Kind != WaitKindSignIn || !p.Sensitive || p.Question != "" || len(p.Choices) != 0 {
+			t.Errorf("without valid empty composer %q: got %+v ok=%v, want WaitKindSignIn Sensitive=true", screen, p, ok)
+		}
+	}
+
+	// Completion screens and unrelated questions remain unaffected.
+	for _, screen := range []string{
+		"✔ Login successful. Press Enter to continue",
+		"❯ /login\n⎿ Login successful\n❯\n⏵⏵ bypass permissions on (shift+tab to cycle)",
+	} {
+		if p, ok := ParseWait(screen); ok || p.Sensitive {
+			t.Errorf("completed screen %q: got %+v ok=%v, want ok=false Sensitive=false", screen, p, ok)
+		}
+	}
+	if p, ok := ParseWait("How should I name the output file?\n> "); !ok || p.Kind != WaitKindFree || p.Sensitive || p.Question != "How should I name the output file?" {
+		t.Errorf("unrelated free question broke: %+v ok=%v", p, ok)
+	}
+	if !sensitiveWaitRow("A password window appeared") || permissionQuestion("Use token example?") != "A permission question is waiting" {
+		t.Fatal("redaction must stay conservative")
+	}
+}
+
+func TestParseWaitComposerExceptionGapsClosed(t *testing.T) {
+	// Every review counterexample must raise a text-free sign-in card and
+	// ComposerInputText must never report hasComposer=true under one.
+	for _, screen := range []string{
+		"Enter your password:\n>\nshift+tab to show",
+		"Paste your key here:\n>\nctrl+o to open the browser",
+		"PIN:\n>\nshift+tab to go back · esc to go back",
+		"Password:\n>\nHint: ? for shortcuts",
+		"Enter password:\n>\n? for help, ctrl+c to clear",
+		"Enter password:\n>\n\\? for help, ctrl+c to clear",
+		"Password:\n> type or paste ... here\n? for shortcuts",
+		"Password:\n> try SYNTH-DEFAULT\n? for shortcuts",
+		"Password:\n> ask for help\n? for shortcuts",
+		"Password:\n> try \"something\" extra\n? for shortcuts",
+		"Enter your password:\n>",
+		"Password:\n> ****\n? for shortcuts",
+		"Token:\n> default-token\n? for shortcuts",
+		"API key:\n❯ sk-test\n? for shortcuts",
+		"Password:\n❯ x\n? for shortcuts",
+		// Unknown status line, extra prefix/suffix text, or mixed allowed/unknown segments = card (safe side).
+		"The token was rotated SYNTH-UNK-1.\n❯\ncustom status line",
+		"The token was rotated SYNTH-UNK-2.\n❯\n? for shortcuts · unknown status",
+		"The token was rotated SYNTH-UNK-3.\n❯\n? for shortcuts · ",
+		"Password:\n❯\n? for shortcuts (extra)",
+		"Password:\n❯\n100% context left extra",
+	} {
+		p, ok := ParseWait(screen)
+		if !ok || p.Kind != WaitKindSignIn || !p.Sensitive || p.Question != "" || len(p.Choices) != 0 {
+			t.Errorf("review/unknown case %q: got %+v ok=%v, want WaitKindSignIn Sensitive=true and no text", screen, p, ok)
+		}
+		if gotText, hasComposer := ComposerInputText(screen); hasComposer || gotText != "" {
+			t.Errorf("ComposerInputText(%q) = (%q, %v), want (\"\", false) under credential/unknown prompt", screen, gotText, hasComposer)
+		}
+	}
+
+	// Typed text beginning with ask, type, or try is NOT empty in ComposerInputText.
+	for _, tc := range []struct {
+		prompt string
+		want   string
+	}{
+		{"Worked for 12s\n> try SYNTH-DEFAULT\n? for shortcuts", "try SYNTH-DEFAULT"},
+		{"Worked for 12s\n> type or paste ... here\n? for shortcuts", "type or paste ... here"},
+		{"Worked for 12s\n> ask for help\n? for shortcuts", "ask for help"},
+		{"Worked for 12s\n❯ try \"a\" extra\n? for shortcuts", "try \"a\" extra"},
+		// Known empty/hint forms still report empty composer.
+		{"Worked for 12s\n❯\n? for shortcuts", ""},
+		{"Worked for 12s\n❯ ask anything\n? for shortcuts", ""},
+		{"Worked for 12s\n› Ask Codex\n? for shortcuts", ""},
+		{"Worked for 12s\n❯ Try \"fix lint\"\n? for shortcuts", ""},
+	} {
+		gotText, hasComposer := ComposerInputText(tc.prompt)
+		if !hasComposer || gotText != tc.want {
+			t.Errorf("ComposerInputText(%q) = (%q, %v), want (%q, true)", tc.prompt, gotText, hasComposer, tc.want)
+		}
+	}
+
+	// Known status lines of Claude, Codex, agy, OpenCode, and Muse as yoke's
+	// composer/dialog code already knows them (synthetic strings, not live
+	// vendor captures) still give no card after a finished sign-in or above
+	// ordinary sensitive prose.
+	for _, screen := range []string{
+		// Claude
+		"❯ /login\n⎿ Login successful\n❯ Try \"fix lint\"\n⏵⏵ bypass permissions on (shift+tab to cycle)",
+		"❯ /login\n⎿ Login successful\n❯ ask anything\n⏵⏵ accept edits on (shift+tab to cycle)",
+		"❯ /login\n⎿ Login successful\n❯\n? for shortcuts",
+		// Codex
+		"› /login\n⎿ Login successful\n› Ask Codex\n← for agents · ? for shortcuts",
+		"› /login\n⎿ Login successful\n›\n100% context left · ? for shortcuts",
+		// agy
+		"> /login\n⎿ Login successful\n>\n100% context left",
+		"> /login\n⎿ Login successful\n>\n? for shortcuts",
+		// OpenCode
+		"> /login\n⎿ Login successful\n>\ntab to queue message",
+		"> /login\n⎿ Login successful\n>\n? for shortcuts · tab to queue message",
+		// Muse
+		"❯ /login\n⎿ Login successful\n❯\nesc to interrupt",
+		"❯ /login\n⎿ Login successful\n❯\n? for shortcuts",
+	} {
+		if p, ok := ParseWait(screen); ok || p.Sensitive {
+			t.Errorf("finished sign-in %q: got %+v ok=%v, want ok=false Sensitive=false", screen, p, ok)
+		}
+	}
+	for _, screen := range []string{
+		"The token was rotated SYNTH-KNOWN-1.\n❯ Try \"fix lint\"\n⏵⏵ accept edits on (shift+tab to cycle)",
+		"The token was rotated SYNTH-KNOWN-2.\n› Ask Codex\n100% context left · ? for shortcuts",
+		"The token was rotated SYNTH-KNOWN-3.\n>\ntab to queue message",
+		"The token was rotated SYNTH-KNOWN-4.\n❯\nesc to interrupt",
+	} {
+		if p, ok := ParseWait(screen); ok || !p.Sensitive || p.Question != "" || len(p.Choices) != 0 {
+			t.Errorf("ordinary sensitive prose above known composer %q: got %+v ok=%v, want ok=false Sensitive=true", screen, p, ok)
 		}
 	}
 }
