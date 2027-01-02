@@ -10,22 +10,17 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/qiangli/yoke/pkg/hostauth"
 	"github.com/qiangli/yoke/pkg/meet"
 )
 
-// conversationOwner lets exactly the signed-in owner of this computer
-// through (A-264). Every Today chat boundary applies first: no relay, the
-// console's own Host and Origin, device scopes. Then only the owner's own
-// sign-in counts: a paired device, a visitor, an agent on loopback and
-// another person's session get nothing, on list, open and rename alike.
+// conversationOwner lets the owner through on list, open and rename
+// (A-264, A-267): the owner signed in here, or the owner's directly paired
+// phone with the chat right (read; rename also needs write). chatAccess is
+// the one decision; a visitor, an agent on loopback, another person, a
+// device without the right and a relayed request get nothing.
 func (s *server) conversationOwner(w http.ResponseWriter, r *http.Request, write bool) (string, bool) {
-	human, ok := s.todayChatGate(w, r, write)
+	owner, ok := s.chatAccess(r, write)
 	if !ok {
-		return "", false
-	}
-	owner, _ := s.boardAnswerer(r)
-	if owner == "" || !hostauth.SameUser(human, owner) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"ok":    false,
 			"error": "Only the owner of this computer sees conversations here.",

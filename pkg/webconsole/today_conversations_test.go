@@ -64,7 +64,8 @@ func conversationStore(t *testing.T) {
 }
 
 // A-264: only the owner lists or opens conversations, and only their own.
-// An agent, a visitor, a paired device with or without the right and
+// An agent, a visitor, a paired device without the right (A-267 covers
+// the phone with it, TestConversationPhoneRights) and
 // another person's session get nothing; an ID alone grants nothing; a
 // direct chat never reaches the board or the group list.
 func TestConversationAccess(t *testing.T) {
@@ -156,7 +157,6 @@ func TestConversationAccess(t *testing.T) {
 		"agent on loopback":      {nil, nil},
 		"visitor via the cloud":  {ownerCookie, func(r *http.Request) { r.Header.Set(coopauth.HdrForwardedPrefix, "/matrix/h/host/app/console") }},
 		"device without a right": {mintDevice("dev-default", defaultDeviceScope), nil},
-		"device with chat right": {mintDevice("dev-chat", []string{"today", "today.chat.read", "today.chat.write"}), nil},
 		"another person":         {&http.Cookie{Name: sessionCookie, Value: other}, nil},
 		"foreign origin":         {ownerCookie, func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }},
 	}
@@ -193,5 +193,121 @@ func TestConversationAccess(t *testing.T) {
 	// Direct chats never appear to a group or on the board.
 	if posts, err := bus.Posts(); err != nil || strings.Contains(func() string { b, _ := json.Marshal(posts); return string(b) }(), "PRIVATE") {
 		t.Fatalf("board carries a direct chat: %v", err)
+	}
+}
+
+// A-267: the owner's directly paired phone lists and opens conversations
+// with the chat read right and renames only with the write right too, through
+// the same chatAccess decision the chat rooms use (their cases are in
+// TestChatRoomAccess*). Pairing alone grants nothing; a device paired for
+// another person, a relayed request, a foreign Origin, a visitor, an agent
+// on loopback and another person get nothing.
+func TestConversationPhoneRights(t *testing.T) {
+	isolateNeedsStore(t)
+	h, s, ownerCookie := newTodayChatTestServer(t)
+	conversationStore(t)
+	const host, origin = "127.0.0.1:8080", "http://127.0.0.1:8080"
+	if s.pairing == nil {
+		s.pairing = newPairStore(filepath.Join(t.TempDir(), "pair.json"))
+	}
+	mint := func(id, principal string, scopes []string) *http.Cookie {
+		t.Helper()
+		if err := s.pairing.mutate(func(st *pairState) error {
+			now := time.Now()
+			if st.Grant == nil {
+				st.Grant = &grant{ID: "g1", Issued: now, Expires: now.Add(time.Hour)}
+			}
+			st.Devices = append(st.Devices, device{ID: id, Grant: st.Grant.ID, Scope: scopes, Principal: principal, Issued: now, Expires: now.Add(time.Hour)})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		tok, err := s.sessions.Mint(deviceSubject(currentOSUser(), id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &http.Cookie{Name: sessionCookie, Value: tok}
+	}
+	base := append([]string{"today"}, defaultDeviceScope...)
+	read := append(append([]string{}, base...), scopeTodayChatRead)
+	both := append(append([]string{}, read...), scopeTodayChatWrite)
+
+	type action struct {
+		name, method, path, body string
+		write                    bool
+		secret                   string
+	}
+	open := "/api/today/conversations/open?id=" + url.QueryEscape("direct:key-ada")
+	list := action{"list", "GET", "/api/today/conversations", "", false, "group:g-one"}
+	actions := []action{
+		list,
+		{"open", "GET", open, "", false, "PRIVATE_DIRECT_ANSWER"},
+		{"rename", "POST", "/api/today/conversations/title", `{"id":"group:g-one","title":"Phone title"}`, true, "Phone title"},
+	}
+	do := func(a action, cookie *http.Cookie, mutate func(*http.Request)) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(a.method, "http://"+host+a.path, strings.NewReader(a.body))
+		if a.body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		r.RemoteAddr, r.Host = "127.0.0.1:5555", host
+		r.Header.Set("Origin", origin)
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		if mutate != nil {
+			mutate(r)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	refused := map[string]struct {
+		cookie *http.Cookie
+		mutate func(*http.Request)
+		writes bool // refused only on write actions
+	}{
+		"paired, no right":      {mint("dev-none", "", base), nil, false},
+		"read right only":       {mint("dev-ro", "", read), nil, true},
+		"device of another":     {mint("dev-mallory", "mallory", both), nil, false},
+		"relayed phone":         {mint("dev-relay", "", both), func(r *http.Request) { r.Header.Set("X-Forwarded-For", "203.0.113.9") }, false},
+		"phone, foreign origin": {mint("dev-origin", "", both), func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }, false},
+		"visitor via the hub":   {ownerCookie, func(r *http.Request) { r.Header.Set(coopauth.HdrForwardedPrefix, "/matrix/h/host/app/console") }, false},
+		"agent on loopback":     {nil, nil, false},
+		"another person": {func() *http.Cookie {
+			tok, _ := s.sessions.Mint("mallory")
+			return &http.Cookie{Name: sessionCookie, Value: tok}
+		}(), nil, false},
+		"owner, foreign origin": {ownerCookie, func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }, false},
+	}
+	for name, c := range refused {
+		for _, a := range actions {
+			if c.writes && !a.write {
+				continue
+			}
+			w := do(a, c.cookie, c.mutate)
+			body := w.Body.String()
+			if w.Code < 400 || strings.Contains(body, "group question") || strings.Contains(body, "PRIVATE") ||
+				strings.Contains(body, "g-one") || strings.Contains(body, "key-ada") {
+				t.Fatalf("%s: %s = %d %s", name, a.name, w.Code, body)
+			}
+		}
+	}
+	if w := do(list, ownerCookie, nil); strings.Contains(w.Body.String(), "Phone title") {
+		t.Fatalf("a refused caller renamed: %s", w.Body.String())
+	}
+
+	// Allowed: the read right lists and opens, both rights rename.
+	for _, a := range actions[:2] {
+		if w := do(a, mint("dev-read-"+a.name, "", read), nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), a.secret) {
+			t.Fatalf("read right: %s = %d %s", a.name, w.Code, w.Body.String())
+		}
+	}
+	if w := do(actions[2], mint("dev-rw", "", both), nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"renamed":true`) {
+		t.Fatalf("write right: rename = %d %s", w.Code, w.Body.String())
+	}
+	// The owner's computer sees the phone's rename: one record.
+	if w := do(list, ownerCookie, nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Phone title") {
+		t.Fatalf("owner list after phone rename = %d %s", w.Code, w.Body.String())
 	}
 }
