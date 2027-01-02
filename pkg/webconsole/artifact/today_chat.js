@@ -1182,6 +1182,37 @@
   let recipientsSig = '', roomTitleSig = '';
   let roomWS = null, roomReconnect = null, roomWSEpoch = 0;
   let savedRoomID = '';
+  // A conversation chosen in Messages (A-265): today/?conversation=ID. The
+  // ID alone grants nothing; the owner's list is checked again at open.
+  let wantedConversation = '';
+  try {
+    const params = new URLSearchParams(location.search);
+    if (!account) wantedConversation = params.get('conversation') || '';
+    if (params.has('conversation')) {
+      params.delete('conversation');
+      const rest = params.toString();
+      history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+    }
+  } catch {}
+  async function openConversation(id) {
+    const res = await fetch('/api/today/conversations/open?id=' + encodeURIComponent(id), {cache: 'no-store', credentials: 'same-origin'}).catch(() => null);
+    const body = res?.ok ? await res.json().catch(() => null) : null;
+    const c = body?.conversation;
+    if (!c) return status('This conversation is not available.'), false;
+    if (c.kind === 'group') {
+      // The durable room ID, never a reusable room number.
+      const room = await fetchRoom(c.room);
+      if (!room) return status('This conversation is not available.'), false;
+      setBack(null);
+      openRoom({...room, title: c.title}, {restore: true});
+      return true;
+    }
+    const a = agents.find(x => x.agent_key === c.agent_key || x.session_key === c.agent_key);
+    if (!a || c.closed) return status('This conversation is closed. Read it in Messages.'), false;
+    setBack(null);
+    choose(a, false);
+    return true;
+  }
   // The way back is per tab, like the open room: {id, title} of the
   // meeting a participant name was tapped in. It survives a reload and
   // goes when the owner chooses an agent or a conversation by hand.
@@ -2731,6 +2762,16 @@
           openRooms = Array.isArray(listData) ? listData.filter(r => r && r.id && r.status !== 'closed' && Array.isArray(r.chat_to) && r.chat_to.length > 0) : [];
         }
         if (n !== epoch) return;
+        if (wantedConversation && !wanted) {
+          const id = wantedConversation;
+          wantedConversation = savedRoomID = '';
+          roster();
+          if (await openConversation(id)) {
+            if (n !== epoch) return;
+            schedule(data.working || agents.some(working));
+            return;
+          }
+        }
         if (savedRoomID && !wanted && !roomMode) {
           const targetID = savedRoomID;
           savedRoomID = '';

@@ -568,6 +568,10 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 	mux.HandleFunc("GET /api/today/chat/assistant/options", s.handleTodayChatAssistantOptions)
 	mux.HandleFunc("POST /api/today/chat/assistant", s.handleTodayChatAssistantAssign)
 	mux.HandleFunc("POST /api/today/chat/assistant/signin", s.handleTodayChatAssistantSignIn)
+	// The owner's conversations (A-263..A-266): owner-only, same record as
+	// `bashy meet conversations --json`.
+	mux.HandleFunc("GET /api/today/conversations", s.handleConversations)
+	mux.HandleFunc("GET /api/today/conversations/open", s.handleConversationOpen)
 
 	// Today uses the same authenticated member list even if the Team
 	// page is disabled. Today may be registered after this mux is built.

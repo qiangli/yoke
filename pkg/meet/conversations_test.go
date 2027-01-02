@@ -216,3 +216,17 @@ func TestConversationOwnerOnlyAndRename(t *testing.T) {
 		t.Fatal("overlong title accepted")
 	}
 }
+
+func TestDirectConversationMessages(t *testing.T) {
+	conversationFixture(t)
+	c, msgs, err := DirectConversationMessages("owner", "direct:key-dora")
+	if err != nil || !c.Closed || len(msgs) != 2 || msgs[0].Role != "owner" || msgs[0].Text != "PRIVATE note to Dora" || msgs[1].Speaker != "Dora" {
+		t.Fatalf("%+v %+v %v", c, msgs, err)
+	}
+	if _, _, err := DirectConversationMessages("mallory", "direct:key-dora"); !errors.Is(err, ErrNoConversation) {
+		t.Fatalf("another person read a direct chat: %v", err)
+	}
+	if _, msgs, err := DirectConversationMessages("owner", "group:g-budget"); err != nil || msgs != nil {
+		t.Fatalf("group read through direct history: %v %v", msgs, err)
+	}
+}

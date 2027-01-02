@@ -362,9 +362,130 @@ async function send(e) {
   }
 }
 
+// ---- conversations -----------------------------------------------------------
+//
+// The owner's conversations, drawn from the same record as
+// `bashy meet conversations --json`. Every title and name is set as text,
+// never as HTML. Selecting a row continues that exact chat in Today; an
+// ended direct chat is read here, without a composer.
+
+const cv = { list: [], stamp: "", chosen: false };
+
+function postFilterInHash() {
+  const f = readHash();
+  return !!(f.from || f.to || f.topic || f.q || f.unread);
+}
+
+function showTab(name, remember) {
+  const posts = name === "posts";
+  $("tab-posts").setAttribute("aria-selected", String(posts));
+  $("tab-conversations").setAttribute("aria-selected", String(!posts));
+  $("tab-posts").tabIndex = posts ? 0 : -1;
+  $("tab-conversations").tabIndex = posts ? -1 : 0;
+  $("mb-posts").hidden = !posts;
+  $("mb-conversations").hidden = posts;
+  $("mb-foot").hidden = !posts;
+  if (remember) {
+    cv.chosen = true;
+    try { sessionStorage.setItem("mb.tab", name); } catch (_) {}
+  }
+  if (!posts) loadConversations();
+}
+
+function recipientsText(c) {
+  let who = (c.recipients || []).join(", ");
+  if ((c.cc || []).length) who += (who ? " · " : "") + "Cc " + c.cc.join(", ");
+  return who;
+}
+
+function continueConversation(c) {
+  location.href = url("today/?conversation=" + encodeURIComponent(c.id)).href;
+}
+
+function conversationRow(c) {
+  const row = el("article", "cv-row");
+  row.dataset.conversation = c.id;
+  const open = el("button", "cv-open");
+  open.type = "button";
+  open.append(el("span", "cv-title", c.title), el("span", "cv-who", recipientsText(c)));
+  open.title = c.title;
+  open.addEventListener("click", () => (c.closed && c.kind === "direct" ? readClosed(c) : continueConversation(c)));
+  const side = el("span", "cv-side");
+  if (c.closed) side.append(el("span", "cv-closed", "Closed"));
+  side.append(el("time", "cv-at", when(c.last_activity)));
+  side.lastChild.dateTime = c.last_activity || "";
+  row.append(open, side);
+  return row;
+}
+
+function drawConversations() {
+  const list = $("cv-list");
+  const stamp = JSON.stringify(cv.list);
+  if (stamp === cv.stamp && list.childElementCount) return;
+  cv.stamp = stamp;
+  if (!cv.list.length) {
+    list.replaceChildren(el("p", "empty", "No conversations on this computer yet."));
+    return;
+  }
+  list.replaceChildren(...cv.list.map(conversationRow));
+}
+
+async function loadConversations() {
+  try {
+    const res = await fetch(url("api/today/conversations"), { cache: "no-store", credentials: "same-origin" });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      cv.list = [];
+      cv.stamp = "";
+      // Whoever may not see conversations here gets the board as before,
+      // unless they chose the tab themselves.
+      if (res.status === 403 && !cv.chosen) return showTab("posts", false);
+      $("cv-list").replaceChildren(el("p", "empty", d.error || "Conversations are not available here."));
+      return;
+    }
+    cv.list = Array.isArray(d.conversations) ? d.conversations : [];
+    drawConversations();
+  } catch (_) {
+    $("cv-list").replaceChildren(el("p", "empty", "The console did not answer."));
+  }
+}
+
+async function readClosed(c) {
+  const box = $("cv-read");
+  const res = await fetch(url("api/today/conversations/open?id=" + encodeURIComponent(c.id)), { cache: "no-store", credentials: "same-origin" }).catch(() => null);
+  const d = res ? await res.json().catch(() => ({})) : {};
+  if (!res || !res.ok) {
+    $("cv-list").prepend(el("p", "empty", d.error || "This conversation is not available."));
+    return;
+  }
+  const conv = d.conversation || c;
+  const back = el("button", "btn", "All conversations");
+  back.type = "button";
+  back.addEventListener("click", () => { box.hidden = true; $("cv-list").hidden = false; loadConversations(); });
+  const head = el("header");
+  head.append(back, el("h2", "", conv.title), el("span", "cv-closed", "Closed"));
+  const msgs = (d.messages || []).map((m) => {
+    const b = el("div", "cv-msg" + (m.role === "owner" ? " own" : ""));
+    b.append(el("div", "who", (m.speaker || "") + " · " + when(m.ts)), el("p", "text", m.text));
+    return b;
+  });
+  box.replaceChildren(head, el("div", "cv-who", recipientsText(conv)), ...msgs);
+  $("cv-list").hidden = true;
+  box.hidden = false;
+}
+
 // ---- wiring ------------------------------------------------------------------
 
 function init() {
+  let tab = "conversations";
+  try { tab = sessionStorage.getItem("mb.tab") || tab; } catch (_) {}
+  if (postFilterInHash()) tab = "posts";
+  $("tab-posts").addEventListener("click", () => showTab("posts", true));
+  $("tab-conversations").addEventListener("click", () => showTab("conversations", true));
+  addEventListener("hashchange", () => { if (postFilterInHash()) showTab("posts", false); });
+  showTab(tab, false);
+  setInterval(() => { if (!$("mb-conversations").hidden && !$("cv-list").hidden) loadConversations(); }, 5000);
+
   syncControls(readHash());
   addEventListener("hashchange", onHashChange);
 

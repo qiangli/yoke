@@ -427,3 +427,61 @@ func newConversationsCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the conversation records as JSON")
 	return cmd
 }
+
+// ConversationMessage is one line of a direct conversation as the owner
+// reads it. Only for the owner's own direct chats: a group is read through
+// its room as before.
+type ConversationMessage struct {
+	Role    string    `json:"role"` // owner | agent
+	Speaker string    `json:"speaker"`
+	Text    string    `json:"text"`
+	TS      time.Time `json:"ts"`
+}
+
+// DirectConversationMessages returns the owner's own history with one agent,
+// checked against the owner's list again. It reads the Today history and
+// writes nothing.
+func DirectConversationMessages(owner, id string) (Conversation, []ConversationMessage, error) {
+	c, err := OwnerConversation(owner, id)
+	if err != nil {
+		return Conversation{}, nil, err
+	}
+	if c.Kind != "direct" {
+		return c, nil, nil
+	}
+	sessions, err := listSessions()
+	if err != nil {
+		return Conversation{}, nil, err
+	}
+	out := []ConversationMessage{}
+	for _, st := range sessions {
+		if st.DMRole != "assistant" || st.Human != roleDMHuman(owner) {
+			continue
+		}
+		events, err := relayDMRoomEvents(st, false)
+		if err != nil {
+			return Conversation{}, nil, err
+		}
+		for _, e := range events {
+			key := "assistant"
+			if e.Today != nil {
+				if e.Today.AgentKey != "" {
+					key = e.Today.AgentKey
+				} else if e.Today.Seat != "" {
+					key = e.Today.Seat
+				}
+			}
+			if key != c.AgentKey || strings.TrimSpace(e.Text) == "" {
+				continue
+			}
+			m := ConversationMessage{Role: "agent", Speaker: e.Speaker, Text: e.Text, TS: e.TS}
+			if e.Role == "user" || e.Role == "owner" {
+				m.Role, m.Speaker = "owner", "You"
+			} else if e.Status == "error" {
+				m.Text = TodayFailure(e.Text)
+			}
+			out = append(out, m)
+		}
+	}
+	return c, out, nil
+}
