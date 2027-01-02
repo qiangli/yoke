@@ -615,6 +615,8 @@ body.no-needs.no-stats #top-strip { display: none !important; }
   font-size: .78rem; color: var(--muted-foreground);
 }
 #bd-controls .chk { display: inline-flex; align-items: center; gap: .3rem; }
+/* "Show private" off: the records with no public view are not on the page. */
+[data-public-only] :is(#bd-needs-box, bashy-stats, #bd-plan, #bd-needs, #bd-runbooks, #bd-sec-runbooks, #bd-sec-leaderboard, #bd-leaderboard, #bd-warnings) { display: none !important; }
 
 #bd-lanes {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));

@@ -107,7 +107,57 @@ func collectBoard(ctx context.Context) (*board.Board, error) {
 // boardOptions: a person's page leaves out bashy's own sprints and stories
 // unless the setting shows them.
 func boardOptions() board.Options {
-	return board.Options{All: true, Gauges: true, HideBashy: !weave.BashySprintsShown()}
+	return board.Options{All: true, Gauges: true, HideBashy: !weave.BashySprintsShown(), AlsoPublic: true}
+}
+
+// publicOnly reports "Show private" off for this request: the page sends
+// public_only=1 with every read while its switch is off. It selects a VIEW
+// and grants or refuses nothing; the console gate decides who may read.
+func publicOnly(r *http.Request) bool { return r.URL.Query().Get("public_only") == "1" }
+
+// publicBoard is the board with private items left out (board.Options.
+// AlsoPublic). A board collected without that view shows nothing at all.
+func publicBoard(b *board.Board) *board.Board {
+	if b.Public != nil {
+		return b.Public
+	}
+	return &board.Board{PublicOnly: true, SchemaVersion: b.SchemaVersion, Role: b.Role, Scope: b.Scope,
+		Title: b.Title, GeneratedAt: b.GeneratedAt}
+}
+
+// publicScrubber leaves computer names, home paths and account names out of
+// a public answer.
+func publicScrubber() *board.Scrubber {
+	marks, _ := weave.LoadSprintVisibility()
+	return board.NewScrubber(marks)
+}
+
+// writePublicJSON is writeJSON for an answer given with private items hidden.
+func writePublicJSON(w http.ResponseWriter, code int, v any) {
+	raw, err := json.Marshal(v)
+	if err == nil {
+		raw, err = publicScrubber().JSON(raw)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not prepare the public view"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_, _ = w.Write(raw)
+}
+
+// privateOnly guards a record that has no public view yet (the leaderboards,
+// the runbooks, the agenda): with private items hidden it answers as if the
+// record did not exist, rather than showing figures that count private work.
+func privateOnly(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if publicOnly(r) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+			return
+		}
+		h(w, r)
+	}
 }
 
 func collectBoardFrom(ctx context.Context, sources []board.Source) (*board.Board, error) {
@@ -258,6 +308,9 @@ type boardView struct {
 	TodoTotal   int `json:"todo_total"`
 	// BashyHidden: bashy's own sprints are here and the setting hides them.
 	BashyHidden bool `json:"bashy_hidden"`
+	// PublicOnly: "Show private" is off for this answer; private sprints and
+	// stories are not in it and not in any figure of it.
+	PublicOnly bool `json:"public_only"`
 }
 
 // terminalRun and doneSprint name the records that are HISTORY rather than live
@@ -311,6 +364,11 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		return boardView{}, err
 	}
 
+	public := publicOnly(r)
+	if public {
+		b = publicBoard(b)
+	}
+
 	q := r.URL.Query()
 	all := q.Get("all") == "1"
 	rows := boardPanelRows
@@ -319,7 +377,12 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 	}
 
 	now := time.Now()
-	needs := needsForBoard(now)
+	// Requests to the person are free text from agents about any work: none
+	// of them is in the public view.
+	var needs []needView
+	if !public {
+		needs = needsForBoard(now)
+	}
 	if coopauth.ArrivedViaCloud(r) {
 		for i := range needs {
 			needs[i].StewardRelay = needs[i].StewardQuestion
@@ -340,7 +403,12 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		All:         all,
 		SprintTotal: len(b.Sprints), RunTotal: len(b.Runs), TodoTotal: len(b.Todos),
 		BashyHidden: b.BashyHidden,
-		NeedsYou:    append(needs, s.visibleWaits(r, now, asking)...),
+		PublicOnly:  public,
+	}
+	if !public {
+		v.NeedsYou = append(needs, s.visibleWaits(r, now, asking)...)
+	} else {
+		v.NeedsYou = []needView{}
 	}
 	if who, _ := s.needAnswerer(r); who != "" {
 		v.CanAnswer = true
@@ -351,7 +419,9 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 	if len(v.NeedsYou) > 0 {
 		v.Outposts = map[string]needSource{v.NeedsYou[0].Outpost: {Mount: coopauth.BaseHref(r), CanAnswer: v.CanAnswer, Phone: v.Phone}}
 	}
-	if raw, err := s.boards.agendaRecord(time.Now().UTC()); err != nil {
+	if public {
+		// The one box counts requests about private work too.
+	} else if raw, err := s.boards.agendaRecord(time.Now().UTC()); err != nil {
 		v.Warnings = append(append([]string(nil), v.Warnings...), "needs summary: "+err.Error())
 	} else {
 		var rec struct {
@@ -413,6 +483,13 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		v.Panels = append(v.Panels, pv)
 	}
 
+	if public {
+		var clean boardView
+		if err := publicScrubber().ScrubInto(v, &clean); err != nil {
+			return boardView{}, err
+		}
+		return clean, nil
+	}
 	return v, nil
 }
 
@@ -448,6 +525,10 @@ func (s *server) handleBoardPanel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	write := writeJSON
+	if publicOnly(r) {
+		b, write = publicBoard(b), writePublicJSON
+	}
 	id := r.PathValue("id")
 	q := r.URL.Query()
 	offset, _ := strconv.Atoi(q.Get("offset"))
@@ -466,7 +547,7 @@ func (s *server) handleBoardPanel(w http.ResponseWriter, r *http.Request) {
 		if len(p.Badges) == total {
 			badges = p.Badges[offset:end]
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		write(w, http.StatusOK, map[string]any{
 			"schema_version": boardSchemaVersion, "badges": badges,
 			"id": p.ID, "title": p.Title, "collapsed": p.Collapsed,
 			"columns": p.Columns, "rows": p.Rows[offset:end],
@@ -505,6 +586,12 @@ func (s *server) handleBoardStory(w http.ResponseWriter, r *http.Request) {
 			"error": "the board has not been collected yet"})
 		return
 	}
+	public := publicOnly(r)
+	if public {
+		// A private story is not on this board: the answer below is the one a
+		// story that does not exist gets.
+		b = publicBoard(b)
+	}
 	// Match on the id the page rendered, which is the short form; a prefix
 	// match keeps the link working whichever length a caller pasted.
 	var found *board.Todo
@@ -525,6 +612,10 @@ func (s *server) handleBoardStory(w http.ResponseWriter, r *http.Request) {
 		// same defect class this sprint is about.
 		writeJSON(w, http.StatusBadGateway, map[string]string{
 			"error": "could not read story " + id + ": " + err.Error()})
+		return
+	}
+	if public {
+		writePublicJSON(w, http.StatusOK, board.PublicStory(st))
 		return
 	}
 	writeJSON(w, http.StatusOK, st)

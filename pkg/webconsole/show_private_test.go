@@ -1,0 +1,459 @@
+// Copyright (c) 2027 qiangli
+// See LICENSE for licensing information
+
+package webconsole
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/qiangli/yoke/pkg/board"
+	"github.com/qiangli/yoke/pkg/team"
+	todopkg "github.com/qiangli/yoke/pkg/todo"
+	"github.com/qiangli/yoke/pkg/weave"
+)
+
+// showPrivateSecret stands in every text field of every private item of the
+// store below. With "Show private" off it must be in no answer.
+const showPrivateSecret = "ZEBRASECRET"
+
+// showPrivateStore fills a real sprint store and two repositories' story
+// stores through the commands a person uses:
+//
+//	#1 public   "Open demo sprint"   stories of repository A are public
+//	     story  "Open story"                     public (repository A)
+//	     story  "... hidden story"               marked private
+//	     story  "... other repository story"     repository B, unmarked
+//	#2 private  marked private, one story
+//	#3 unknown  no mark, one story
+//	a todo of no sprint
+//
+// The public card quotes the secret word in every free-text field it has.
+type showPrivateStore struct {
+	repoA, repoB string
+	public       string   // the public story's id
+	private      []string // ids of every story that is not public
+}
+
+func newShowPrivateStore(t *testing.T) *showPrivateStore {
+	t.Helper()
+	home := t.TempDir()
+	for _, key := range []string{"HOME", "USERPROFILE", "BASHY_HOME"} {
+		t.Setenv(key, home)
+	}
+	for _, key := range []string{"BASHY_ROOM_DIR", "BASHY_MEET_DIR", "BASHY_MB_DIR", "BASHY_SPRINT_DIR", "BASHY_COORD_DIR", "XDG_RUNTIME_DIR"} {
+		t.Setenv(key, t.TempDir())
+	}
+	for _, key := range []string{"BASHY_PRINCIPAL", "BASHY_AGENT_ID", "BASHY_AGENT", "BASHY_INSTANCE_UUID", "BASHY_SESSION_CLAIM", "BASHY_SPRINT_LEASE_TOKEN", "WEAVE_CONDUCTOR"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("BASHY_SPRINT_ENFORCE", "should")
+	t.Setenv("BASHY_SPRINT_ANNOUNCE", "0")
+	s := &showPrivateStore{repoA: filepath.Join(t.TempDir(), "open-repo"), repoB: filepath.Join(t.TempDir(), "closed-repo")}
+	for _, root := range []string{s.repoA, s.repoB} {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.CommandContext(t.Context(), "git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v: %s", err, out)
+		}
+	}
+	t.Chdir(s.repoA)
+
+	secret := showPrivateSecret
+	s.sprint(t, "add", "Open demo sprint", "--primary-goal", "Show the pages with real work",
+		"--epic", secret+" epic", "--spec", "docs/"+secret+"-plan.md", "--acceptance", secret+" acceptance")
+	s.sprint(t, "add", secret+" private sprint", "--primary-goal", secret+" goal", "--epic", secret+" epic")
+	s.sprint(t, "add", secret+" unmarked sprint", "--primary-goal", secret+" goal")
+	s.sprint(t, "comment", "1", "-m", secret+" comment on the public card")
+	s.sprint(t, "directive", "add", "1", secret+" directive on the public card", "--by", "owner")
+	// The continuity note is written at a handoff; put one on the card as
+	// that does.
+	queue := filepath.Join(os.Getenv("BASHY_SPRINT_DIR"), "queue.json")
+	raw, err := os.ReadFile(queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var card map[string]any
+	if err := json.Unmarshal(raw, &card); err != nil {
+		t.Fatal(err)
+	}
+	card["stories"].([]any)[0].(map[string]any)["continuity"] = "STATE: " + secret + " continuity note"
+	if raw, err = json.Marshal(card); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(queue, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	add := func(root, title string, args ...string) string {
+		out := s.todo(t, root, append([]string{"add", title, "--note", title + " body " + home + "/notes.txt", "--json"}, args...)...)
+		var got struct {
+			ID     string `json:"id"`
+			Result struct {
+				ID string `json:"id"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("todo add: %v: %s", err, out)
+		}
+		if got.ID == "" {
+			got.ID = got.Result.ID
+		}
+		if got.ID == "" {
+			t.Fatalf("todo add gave no id: %s", out)
+		}
+		return got.ID
+	}
+	s.public = add(s.repoA, "Open story", "--sprint", "1")
+	hidden := add(s.repoA, secret+" hidden story", "--sprint", "1")
+	s.private = []string{
+		hidden,
+		add(s.repoB, secret+" other repository story", "--sprint", "1"),
+		add(s.repoA, secret+" story of the private sprint", "--sprint", "2"),
+		add(s.repoA, secret+" story of the unmarked sprint", "--sprint", "3"),
+		add(s.repoA, secret+" todo of no sprint", "--no-sprint"),
+	}
+
+	s.sprint(t, "visibility", "1", "public", "--repo", s.repoA)
+	s.sprint(t, "visibility", "2", "private")
+	s.sprint(t, "visibility", "1", "--story", hidden, "private")
+	// A public mark does not lift a story out of a private sprint.
+	s.sprint(t, "visibility", "2", "--story", s.private[2], "public")
+	return s
+}
+
+func (s *showPrivateStore) sprint(t *testing.T, args ...string) string {
+	t.Helper()
+	cmd := weave.NewSprintCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(args)
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("sprint %v: %v: %s", args, err, out.String())
+	}
+	return out.String()
+}
+
+func (s *showPrivateStore) todo(t *testing.T, root string, args ...string) string {
+	t.Helper()
+	cmd := todopkg.NewTodoCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(append([]string{"--base-dir", root}, args...))
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("todo %v: %v: %s", args, err, out.String())
+	}
+	return out.String()
+}
+
+// serve collects the board from the store, as the console does, and returns
+// the console.
+func (s *showPrivateStore) serve(t *testing.T) http.Handler {
+	t.Helper()
+	orig := collectBoardFn
+	t.Cleanup(func() { collectBoardFn = orig })
+	collectBoardFn = func(ctx context.Context) (*board.Board, error) {
+		return collectBoardFrom(ctx, []board.Source{board.NewSprintSource(), board.NewTodoSource()})
+	}
+	return newTestHandler(t, Options{})
+}
+
+const showPrivatePeer = "127.0.0.1:50000"
+
+// The one test of the switch's promise: a store with a private sprint, a
+// private story in a public sprint, an unmarked sprint and the secret word in
+// every text field; with the switch off the word is in no answer.
+func TestShowPrivateOffLeavesNoPrivateWord(t *testing.T) {
+	s := newShowPrivateStore(t)
+	h := s.serve(t)
+	home := os.Getenv("HOME")
+
+	get := func(path string) (int, string) {
+		w := do(h, "GET", path, showPrivatePeer, nil)
+		return w.Code, w.Body.String()
+	}
+	clean := func(what, body string) {
+		t.Helper()
+		if strings.Contains(body, showPrivateSecret) {
+			i := strings.Index(body, showPrivateSecret)
+			t.Errorf("%s: the secret word is in the answer: …%s…", what, body[max(0, i-80):min(len(body), i+60)])
+		}
+		for _, id := range s.private {
+			if strings.Contains(body, id) {
+				t.Errorf("%s: the id of a private story (%s) is in the answer", what, id)
+			}
+		}
+		if strings.Contains(body, home) || strings.Contains(body, s.repoA) {
+			t.Errorf("%s: a path under the home folder or a checkout is in the answer", what)
+		}
+	}
+
+	// Switch on (the default): the owner sees everything. This also proves
+	// that the secret reaches the record, so its absence below means something.
+	code, whole := get("/api/sprint?all=1")
+	if code != http.StatusOK || !strings.Contains(whole, showPrivateSecret+" private sprint") ||
+		!strings.Contains(whole, showPrivateSecret+" hidden story") || !strings.Contains(whole, showPrivateSecret+" continuity") {
+		t.Fatalf("switch on: the whole board is not served (%d): %.400s", code, whole)
+	}
+
+	code, body := get("/api/sprint?all=1&public_only=1")
+	if code != http.StatusOK {
+		t.Fatalf("switch off: %d %s", code, body)
+	}
+	clean("overview", body)
+	var v struct {
+		PublicOnly  bool `json:"public_only"`
+		SprintTotal int  `json:"sprint_total"`
+		TodoTotal   int  `json:"todo_total"`
+		Summary     struct {
+			Todos, Sprints int
+		} `json:"summary"`
+		Sprints []struct {
+			ID                        int64
+			Title                     string
+			StoryTotal                int `json:"story_total"`
+			StoryOpen                 int `json:"story_open"`
+			Continuity, Epic, SpecRef string
+			StoryRoots                []string `json:"story_roots"`
+		} `json:"sprints"`
+		Todos  []struct{ ID, Title string } `json:"todos"`
+		Rollup struct {
+			ByState map[string]int `json:"by_state"`
+		} `json:"rollup"`
+		NeedsYou []json.RawMessage `json:"needs_you"`
+	}
+	if err := json.Unmarshal([]byte(body), &v); err != nil {
+		t.Fatal(err)
+	}
+	if !v.PublicOnly {
+		t.Error("the answer does not say it is the public view")
+	}
+	if len(v.Sprints) != 1 || v.Sprints[0].ID != 1 || v.Sprints[0].Title != "Open demo sprint" {
+		t.Fatalf("switch off: want the one public sprint with its title, got %+v", v.Sprints)
+	}
+	if len(v.Todos) != 1 || v.Todos[0].ID != s.public || v.Todos[0].Title != "Open story" {
+		t.Errorf("switch off: want the one public story, got %+v", v.Todos)
+	}
+	// Counts, totals and progress figures are figures of the public items.
+	if v.SprintTotal != 1 || v.TodoTotal != 1 || v.Summary.Sprints != 1 || v.Summary.Todos != 1 {
+		t.Errorf("totals count private items: sprint_total %d todo_total %d summary %+v", v.SprintTotal, v.TodoTotal, v.Summary)
+	}
+	if sp := v.Sprints[0]; sp.StoryTotal != 1 || sp.StoryOpen != 1 {
+		t.Errorf("the public sprint's progress counts its private stories: total %d open %d", sp.StoryTotal, sp.StoryOpen)
+	}
+	n := 0
+	for _, c := range v.Rollup.ByState {
+		n += c
+	}
+	if n != 2 {
+		t.Errorf("the rollup counts %d records, want 2 (one sprint, one story): %v", n, v.Rollup.ByState)
+	}
+	if len(v.NeedsYou) != 0 {
+		t.Errorf("requests to the person are in the public view: %d", len(v.NeedsYou))
+	}
+
+	// Every panel, in full.
+	var panels struct {
+		Panels []struct{ ID string } `json:"panels"`
+	}
+	_ = json.Unmarshal([]byte(body), &panels)
+	if len(panels.Panels) == 0 {
+		t.Error("the public view has no panels")
+	}
+	for _, p := range panels.Panels {
+		code, body := get("/api/sprint/panel/" + p.ID + "?public_only=1&limit=2000")
+		if code != http.StatusOK {
+			t.Errorf("panel %s: %d", p.ID, code)
+		}
+		clean("panel "+p.ID, body)
+	}
+	_, wholePanels := get("/api/sprint?all=1")
+	var all struct {
+		Panels []struct{ ID string } `json:"panels"`
+	}
+	_ = json.Unmarshal([]byte(wholePanels), &all)
+	for _, p := range all.Panels {
+		_, body := get("/api/sprint/panel/" + p.ID + "?public_only=1&limit=2000")
+		clean("panel "+p.ID+" by its address", body)
+	}
+
+	// Detail by direct address: a private story answers exactly as one that
+	// does not exist.
+	code, body = get("/api/sprint/story/" + s.public + "?public_only=1")
+	if code != http.StatusOK || !strings.Contains(body, "Open story") {
+		t.Errorf("the public story's detail: %d %s", code, body)
+	}
+	clean("public story detail", body)
+	const nobody = "0123456789ab"
+	missCode, miss := get("/api/sprint/story/" + nobody + "?public_only=1")
+	for _, id := range s.private {
+		code, body := get("/api/sprint/story/" + id + "?public_only=1")
+		if code != missCode || body != strings.ReplaceAll(miss, nobody, id) {
+			t.Errorf("private story %s answers %d %q, a missing one %d %q", id, code, body, missCode, miss)
+		}
+		if on, _ := get("/api/sprint/story/" + id); on != http.StatusOK {
+			t.Errorf("switch on: story %s is not served (%d)", id, on)
+		}
+	}
+
+	// Records with no public view answer as if they did not exist.
+	for _, path := range []string{"/api/sprint/agenda", "/api/sprint/needs", "/api/sprint/runbooks", "/api/sprint/runbook/x",
+		"/api/sprint/leaderboard", "/api/sprint/leaderboard/duty", "/api/sprint/leaderboard/duty/agent?name=x"} {
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		code, body := get(path + sep + "public_only=1")
+		if code != http.StatusNotFound {
+			t.Errorf("%s with the switch off: %d, want 404", path, code)
+		}
+		clean(path, body)
+	}
+
+	// The live updates: the first event is the same public record.
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/sprint/stream?all=1&public_only=1", nil)
+	req.Host = "localhost"
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	rd := bufio.NewReaderSize(res.Body, 1<<20)
+	var event string
+	for {
+		line, err := rd.ReadString('\n')
+		if err != nil {
+			t.Fatalf("stream: %v (status %d)", err, res.StatusCode)
+		}
+		if strings.HasPrefix(line, "data: ") {
+			event = line
+			break
+		}
+	}
+	if !strings.Contains(event, "Open demo sprint") || !strings.Contains(event, `"public_only":true`) {
+		t.Errorf("the stream's snapshot is not the public record: %.300s", event)
+	}
+	clean("stream snapshot", event)
+	cancel()
+
+	// The command: one option, the same record.
+	cmd := board.NewCommand([]board.Source{board.NewSprintSource(), board.NewTodoSource()})
+	for _, args := range [][]string{{"--json", "--public-only"}, {"--public-only", "--expand", "all"}} {
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatalf("board %v: %v: %s", args, err, out.String())
+		}
+		if !strings.Contains(out.String(), "Open demo sprint") {
+			t.Errorf("board %v: the public sprint is missing: %.300s", args, out.String())
+		}
+		clean("board "+strings.Join(args, " "), out.String())
+	}
+}
+
+// The mark is a record of its own: a program that rewrites the card whole,
+// as an older bashy does, cannot lose it.
+func TestShowPrivateMarkSurvivesCardRewrite(t *testing.T) {
+	s := newShowPrivateStore(t)
+	dir := os.Getenv("BASHY_SPRINT_DIR")
+	before, err := os.ReadFile(filepath.Join(dir, "visibility.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err := os.ReadFile(filepath.Join(dir, "queue.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(card, []byte(`"public"`)) || bytes.Contains(card, []byte("visibility")) {
+		t.Error("the mark is written on the card, where an older program would drop it")
+	}
+	// Another agent edits the card; then a program that knows only some of
+	// the card's fields writes it back.
+	s.sprint(t, "edit", "1", "--acceptance", "changed by another agent")
+	s.sprint(t, "comment", "1", "-m", "a later comment")
+	raw, _ := os.ReadFile(filepath.Join(dir, "queue.json"))
+	var old struct {
+		Stories []struct {
+			ID     int64  `json:"id"`
+			UUID   string `json:"uuid"`
+			Title  string `json:"title"`
+			Column string `json:"column"`
+		} `json:"stories"`
+		NextID int64 `json:"next_id,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &old); err != nil {
+		t.Fatal(err)
+	}
+	rewritten, _ := json.Marshal(old)
+	if err := os.WriteFile(filepath.Join(dir, "queue.json"), rewritten, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "visibility.json"))
+	if !bytes.Equal(before, after) {
+		t.Errorf("the marks changed:\n%s\n%s", before, after)
+	}
+	marks, err := weave.LoadSprintVisibility()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !marks.SprintPublic(1, old.Stories[0].UUID) || marks.SprintPublic(2, "") || marks.SprintPublic(3, "") {
+		t.Errorf("after the rewrite: #1 public %v, #2 public %v, #3 public %v",
+			marks.SprintPublic(1, old.Stories[0].UUID), marks.SprintPublic(2, ""), marks.SprintPublic(3, ""))
+	}
+	// Setting a mark changes nothing else: the card is byte for byte as it was.
+	s.sprint(t, "visibility", "3", "public")
+	if now, _ := os.ReadFile(filepath.Join(dir, "queue.json")); !bytes.Equal(now, rewritten) {
+		t.Error("sprint visibility wrote to the card")
+	}
+}
+
+// The Team page's assignments with the switch off: a role of a private or
+// unmarked sprint is gone, a member keeps its name and loses what is written
+// about its work.
+func TestShowPrivateOffTeamAssignments(t *testing.T) {
+	marks := &weave.SprintVisibility{Sprints: map[string]weave.SprintMark{
+		"1": {Mark: weave.VisibilityPublic}, "2": {Mark: weave.VisibilityPrivate}}}
+	members := []teamMemberView{
+		{Name: "ada", Sprint: 1, StopSprint: 1, Task: showPrivateSecret + " task", Todo: showPrivateSecret},
+		{Name: "bo", Sprint: 2, StopSprint: 2, Task: showPrivateSecret, StopReason: showPrivateSecret, Window: showPrivateSecret},
+		{Name: "cy", Sprint: 3, Progress: showPrivateSecret},
+	}
+	chain := []teamChainRow{
+		{ReportLine: team.ReportLine{Role: "steward", Kind: "steward", Task: showPrivateSecret}},
+		{ReportLine: team.ReportLine{Role: "conductor:1", Kind: "manager", Sprint: 1, SprintTitle: "Open demo sprint", Task: showPrivateSecret}},
+		{ReportLine: team.ReportLine{Role: "conductor:2", Kind: "manager", Sprint: 2, SprintTitle: showPrivateSecret}},
+		{ReportLine: team.ReportLine{Role: "conductor:3", Kind: "manager", Sprint: 3, SprintTitle: showPrivateSecret}},
+	}
+	members, chain = publicTeam(members, chain, marks)
+	raw, err := json.Marshal(map[string]any{"members": members, "chain": chain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), showPrivateSecret) {
+		t.Errorf("the secret word is in the team record: %s", raw)
+	}
+	if len(members) != 3 || members[0].Sprint != 1 || members[1].Sprint != 0 || members[1].StopSprint != 0 || members[2].Sprint != 0 {
+		t.Errorf("members: %+v", members)
+	}
+	if len(chain) != 2 || chain[1].Sprint != 1 || chain[1].SprintTitle != "Open demo sprint" {
+		t.Errorf("chain: %+v", chain)
+	}
+}

@@ -11,7 +11,20 @@
 // like a working conductor. Its one write is the human's answer to a "needs
 // you" request (renderNeeds), which the server accepts only from a signed-in
 // owner and which touches no sprint, lease or run.
-const url = (p) => new URL(p, document.baseURI);
+// "Show private" (on by default, remembered in this browser, shared with the
+// Team page). Off, every read of the sprint record asks the SERVER for the
+// public view: nothing private reaches this page to be hidden here. It is a
+// view for showing the page, not an access right.
+const SHOW_PRIVATE_STORE = "bashy.showPrivate";
+const showPrivate = () => {
+  try { return localStorage.getItem(SHOW_PRIVATE_STORE) !== "0"; } catch (_) { return true; }
+};
+if (!showPrivate()) document.documentElement.dataset.publicOnly = "1";
+const url = (p) => {
+  const u = new URL(p, document.baseURI);
+  if (!showPrivate() && String(p).startsWith("api/sprint")) u.searchParams.set("public_only", "1");
+  return u;
+};
 
 try {
   const cfg = JSON.parse(localStorage.getItem("bashy.apps.config") || "{}");
@@ -2018,6 +2031,12 @@ function init() {
   state.runbook = params.get("runbook") || "";
   restoreFilter(params);
   writeHash();
+  $("f-private").checked = showPrivate();
+  $("f-private").addEventListener("change", () => {
+    try { localStorage.setItem(SHOW_PRIVATE_STORE, $("f-private").checked ? "1" : "0"); } catch (_) {}
+    // A fresh page: no private record may stay in memory or in the document.
+    location.reload();
+  });
   $("f-all").checked = state.all;
   $("f-all").addEventListener("change", () => {
     state.all = $("f-all").checked;

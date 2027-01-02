@@ -21,6 +21,7 @@ import (
 	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/teamctl"
 	"github.com/qiangli/yoke/pkg/teamrun"
+	"github.com/qiangli/yoke/pkg/weave"
 )
 
 const teamMaxBody = 16 * 1024
@@ -209,6 +210,14 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		}
 		members = append(members, v)
 	}
+	// "Show private" off: the same view as the Sprint page, on the phone too.
+	public := publicOnly(r)
+	write := writeJSON
+	if public {
+		write = writePublicJSON
+		marks, _ := weave.LoadSprintVisibility()
+		members, chain = publicTeam(members, chain, marks)
+	}
 	if paired {
 		live, ok := s.livePhoneDevice(r, false, false)
 		if !ok {
@@ -222,10 +231,10 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			members[i].StopReason = ""
 		}
 		if r.Context().Value(phoneConnKey{}) == nil || !live.TeamWrite || !s.scopeAllows(live.Scope, "/api/team/add") {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members, "chain": chain, "read_only": true})
+			write(w, http.StatusOK, map[string]any{"ok": true, "members": members, "chain": chain, "read_only": true, "public_only": public})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members, "chain": chain, "addable": addable, "read_only": false, "can_manage": true})
+		write(w, http.StatusOK, map[string]any{"ok": true, "members": members, "chain": chain, "addable": addable, "read_only": false, "can_manage": true, "public_only": public})
 		return
 	}
 	// Keep the single Team member row. Today needs a separate address for
@@ -241,7 +250,7 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		counts = &snapshot
 	}
 	var background []map[string]any
-	if s.localViewer(r, false) {
+	if s.localViewer(r, false) && !public {
 		groups := map[string]map[string]teamctl.GroupOrder{}
 		actions := teamctl.MemberActions(groups)
 		state, _ := teamrun.Load()
@@ -287,7 +296,8 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	write(w, http.StatusOK, map[string]any{
+		"public_only": public,
 		"background":  background,
 		"page_counts": counts,
 		"ok":          true,
@@ -295,6 +305,33 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		"chain":       chain,
 		"addable":     addable,
 	})
+}
+
+// publicTeam is the Team page's record with "Show private" off: a member's
+// private sprint and whatever is written about its work are left out, and so
+// is every role of a private sprint. Members themselves stay.
+func publicTeam(members []teamMemberView, chain []teamChainRow, marks *weave.SprintVisibility) ([]teamMemberView, []teamChainRow) {
+	shown := func(sprint int64) int64 {
+		if marks.SprintPublic(sprint, "") {
+			return sprint
+		}
+		return 0
+	}
+	for i := range members {
+		m := &members[i]
+		// What a member works on is free text about any work.
+		m.Todo, m.Task, m.Window, m.StopReason, m.Progress = "", "", "", "", ""
+		m.Sprint, m.StopSprint = shown(m.Sprint), shown(m.StopSprint)
+	}
+	kept := make([]teamChainRow, 0, len(chain))
+	for _, row := range chain {
+		if row.Sprint != 0 && shown(row.Sprint) == 0 {
+			continue // a role of a private sprint: its manager, its workers
+		}
+		row.Task = ""
+		kept = append(kept, row)
+	}
+	return members, kept
 }
 
 func decodeTeamName(w http.ResponseWriter, r *http.Request) (string, bool) {

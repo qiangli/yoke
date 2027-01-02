@@ -18,6 +18,21 @@
   const numberEl = document.getElementById('team-confirm-number');
   const numberInput = document.getElementById('team-confirm-input');
 
+  // "Show private": the Sprint page's switch, remembered in this browser.
+  // Off, the server leaves private sprints and members' work out of the record.
+  const SHOW_PRIVATE_STORE = 'bashy.showPrivate';
+  function showPrivate() {
+    try { return localStorage.getItem(SHOW_PRIVATE_STORE) !== '0'; } catch (_) { return true; }
+  }
+  const privateBox = document.getElementById('team-private-box');
+  if (privateBox) {
+    privateBox.checked = showPrivate();
+    privateBox.addEventListener('change', function () {
+      try { localStorage.setItem(SHOW_PRIVATE_STORE, privateBox.checked ? '1' : '0'); } catch (_) {}
+      location.reload();
+    });
+  }
+
   let pendingAction = null;
   let openRole = '';
   let lastAddable = [];
@@ -702,7 +717,7 @@
 
   async function loadTeam() {
     try {
-      const res = await fetch('api/team', {
+      const res = await fetch(showPrivate() ? 'api/team' : 'api/team?public_only=1', {
         cache: 'no-store',
         credentials: 'same-origin'
       });
