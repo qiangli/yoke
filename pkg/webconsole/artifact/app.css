@@ -968,11 +968,16 @@ body.no-needs.no-stats #top-strip { display: none !important; }
   body.standalone:has(> :is(#bd-page, #team-page, #today-page)) { overflow-x: clip; }
   #bd-page { flex: none; overflow: visible; }
   #app, #bar, #view, #foot, #nav { min-width: 0; }
-  #bar { padding: .6rem .75rem; }
-  #brand { gap: .5rem; min-width: 0; }
+  #bar { padding: .6rem .75rem; gap: .25rem; }
+  #brand { gap: .5rem; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+  #wordmark { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #who, #ver { display: none; }
+  #bd-verdict, #bd-age { display: none; }
+  #status { min-width: 0; overflow: hidden; }
+  #status > span { display: none; }
+  #status > button { white-space: nowrap; }
   #nav { flex: none; gap: .1rem; }
-  .iconbtn { width: 40px; height: 40px; }
+  .iconbtn { width: 40px; height: 40px; flex: none; }
 
   #view { margin: 1rem auto; padding: 1rem .75rem; border-radius: 14px; }
   #search-wrap { margin-bottom: 1rem; }

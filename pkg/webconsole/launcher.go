@@ -46,6 +46,8 @@ func (s *server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			// the frame and the chat belong here as well as on the panels.
 			if mount == "/today" {
 				h = s.todayFrameHandler(h)
+			} else {
+				h = withAllAppsButton(h, mount, s.openAppsMode)
 			}
 			coopauth.Mount(mount, h).ServeHTTP(w, r)
 			return
