@@ -836,10 +836,11 @@ func TestChatReadReportsPendingStorePost(t *testing.T) {
 	if err := os.Rename(store, store+".offline"); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = read()
-	if err == nil || !strings.Contains(err.Error(), "git-store-pull") ||
-		!strings.Contains(err.Error(), "bashy profile storage verify owner") {
-		t.Fatalf("chat read with unreachable storage = %v", err)
+	// The saved copy is read; the store that is not in sync is one line.
+	_, diagnostics, err = read()
+	if strings.Count(diagnostics, meet.StoreNotSynced) != 1 || !strings.Contains(diagnostics, "git-store-pull") ||
+		!strings.Contains(diagnostics, "bashy profile storage verify --address") {
+		t.Fatalf("chat read with unreachable storage = stderr %q, error %v", diagnostics, err)
 	}
 }
 
