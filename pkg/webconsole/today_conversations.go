@@ -43,7 +43,8 @@ func (s *server) handleConversations(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Conversations could not be read.", "next": "bashy meet conversations"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversations": list})
+	_, canWrite := s.chatAccess(r, true)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversations": list, "chat_read": true, "chat_write": canWrite})
 }
 
 // GET /api/today/conversations/open?id=ID checks readership again at open

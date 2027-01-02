@@ -5,6 +5,7 @@ package webconsole
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -309,5 +310,38 @@ func TestConversationPhoneRights(t *testing.T) {
 	// The owner's computer sees the phone's rename: one record.
 	if w := do(list, ownerCookie, nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Phone title") {
 		t.Fatalf("owner list after phone rename = %d %s", w.Code, w.Body.String())
+	}
+
+	// The page is told the rights in the answers it already gets; it never
+	// guesses from the device.
+	rights := func(path string, cookie *http.Cookie) string {
+		t.Helper()
+		w := do(action{method: "GET", path: path}, cookie, nil)
+		var got struct {
+			Read  *bool `json:"chat_read"`
+			Write *bool `json:"chat_write"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Read == nil || got.Write == nil {
+			t.Fatalf("%s = %d %s", path, w.Code, w.Body.String())
+		}
+		return fmt.Sprint(*got.Read, *got.Write)
+	}
+	for _, c := range []struct {
+		name   string
+		cookie *http.Cookie
+		want   string
+	}{
+		{"owner", ownerCookie, "true true"},
+		{"phone read", mint("dev-view-ro", "", read), "true false"},
+		{"phone read+write", mint("dev-view-rw", "", both), "true true"},
+	} {
+		for _, path := range []string{"/api/today/chat/messages", "/api/today/conversations"} {
+			if got := rights(path, c.cookie); got != c.want {
+				t.Fatalf("%s: %s rights = %s, want %s", c.name, path, got, c.want)
+			}
+		}
+	}
+	if got := rights("/api/today/chat/messages", mint("dev-view-none", "", append(append([]string{}, base...), "today.chat.write"))); got != "false false" {
+		t.Fatalf("phone without read: rights = %s", got)
 	}
 }

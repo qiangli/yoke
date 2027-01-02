@@ -30,6 +30,7 @@ type conversationsFixture struct {
 	list    []meet.Conversation
 	renames []string
 	opens   []string
+	srv     *mockChatmailServer
 }
 
 func newConversationsFixture(srv *mockChatmailServer) *conversationsFixture {
@@ -52,7 +53,7 @@ func newConversationsFixture(srv *mockChatmailServer) *conversationsFixture {
 		return meet.Conversation{ID: "group:" + id, Kind: "group", Title: title, AutoTitle: title, Room: id,
 			Recipients: []string{"ada", "biba"}, LastActivity: now.Add(-time.Duration(m) * time.Minute), Closed: closed}
 	}
-	return &conversationsFixture{list: []meet.Conversation{
+	return &conversationsFixture{srv: srv, list: []meet.Conversation{
 		g("room-b", "Who reviews the budget?", 5, false),
 		{ID: "direct:key-ada", Kind: "direct", Title: cvXssTitle, AutoTitle: cvXssTitle, AgentKey: "key-ada", Seat: "assistant",
 			Recipients: []string{"Ada"}, LastActivity: now.Add(-10 * time.Minute)},
@@ -70,12 +71,23 @@ func (f *conversationsFixture) wrap(next http.Handler) http.Handler {
 			w.WriteHeader(code)
 			_ = json.NewEncoder(w).Encode(v)
 		}
+		chatRead, chatWrite, denied := true, true, false
+		if f.srv != nil {
+			f.srv.mu.Lock()
+			chatRead, chatWrite = f.srv.rights(r)
+			denied = f.srv.denies(r)
+			f.srv.mu.Unlock()
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/today/conversations") && (denied || !chatRead || r.Method == http.MethodPost && !chatWrite) {
+			encode(403, map[string]any{"ok": false, "error": "Only the owner of this computer sees conversations here."})
+			return
+		}
 		switch r.URL.Path {
 		case "/api/today/conversations":
 			f.mu.Lock()
 			list := append([]meet.Conversation{}, f.list...)
 			f.mu.Unlock()
-			encode(200, map[string]any{"ok": true, "conversations": list})
+			encode(200, map[string]any{"ok": true, "conversations": list, "chat_read": chatRead, "chat_write": chatWrite})
 		case "/api/today/conversations/open":
 			id := r.URL.Query().Get("id")
 			f.mu.Lock()

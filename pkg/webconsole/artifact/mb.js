@@ -414,11 +414,14 @@ function conversationRow(c) {
   if (c.closed) side.append(el("span", "cv-closed", "Closed"));
   side.append(el("time", "cv-at", when(c.last_activity)));
   side.lastChild.dateTime = c.last_activity || "";
-  const rename = el("button", "cv-rename", "Rename");
-  rename.type = "button";
-  rename.setAttribute("aria-label", "Rename " + c.title);
-  rename.addEventListener("click", () => editTitle(row, c));
-  side.append(rename);
+  // Rename needs the write right; the server says so with the list.
+  if (cv.canWrite) {
+    const rename = el("button", "cv-rename", "Rename");
+    rename.type = "button";
+    rename.setAttribute("aria-label", "Rename " + c.title);
+    rename.addEventListener("click", () => editTitle(row, c));
+    side.append(rename);
+  }
   row.append(open, side);
   return row;
 }
@@ -481,8 +484,15 @@ async function loadConversations() {
     const res = await fetch(url("api/today/conversations"), { cache: "no-store", credentials: "same-origin" });
     const d = await res.json().catch(() => ({}));
     if (!res.ok) {
+      // Access ended (A-268): no title stays on the page.
       cv.list = [];
       cv.stamp = "";
+      cv.canWrite = false;
+      cv.editing = false;
+      $("cv-list").replaceChildren();
+      $("cv-read").replaceChildren();
+      $("cv-read").hidden = true;
+      $("cv-list").hidden = false;
       // Whoever may not see conversations here gets the board as before,
       // unless they chose the tab themselves.
       if (res.status === 403 && !cv.chosen) return showTab("posts", false);
@@ -490,7 +500,10 @@ async function loadConversations() {
       return;
     }
     cv.list = Array.isArray(d.conversations) ? d.conversations : [];
-    drawConversations();
+    const canWrite = d.chat_write === true;
+    const changed = canWrite !== cv.canWrite;
+    cv.canWrite = canWrite;
+    drawConversations(changed);
   } catch (_) {
     $("cv-list").replaceChildren(el("p", "empty", "The console did not answer."));
   }
@@ -533,7 +546,7 @@ function init() {
   $("tab-conversations").addEventListener("click", () => showTab("conversations", true));
   addEventListener("hashchange", () => { if (postFilterInHash()) showTab("posts", false); });
   showTab(tab, false);
-  setInterval(() => { if (!$("mb-conversations").hidden && !$("cv-list").hidden) loadConversations(); }, 5000);
+  setInterval(() => { if (!$("mb-conversations").hidden) loadConversations(); }, 5000);
 
   syncControls(readHash());
   addEventListener("hashchange", onHashChange);

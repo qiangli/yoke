@@ -73,6 +73,45 @@ type mockChatmailServer struct {
 	subs         map[string]map[*websocket.Conn]struct{}
 	roomListHits int
 	onPost       func(s *mockChatmailServer, room *mockRoomState, ev mockRoomEvent)
+	// The paired-phone fixture (A-267, A-268): the chat rights the server
+	// reports to a phone, a phone told apart from the owner's computer by
+	// its User-Agent (phoneUA), and a removed pairing (revoked) that
+	// refuses the phone everything and ends its open room streams.
+	phoneRead, phoneWrite bool
+	phoneUA               bool
+	revoked               bool
+	phoneConns            map[*websocket.Conn]struct{}
+	phoneObserves         int
+}
+
+// isPhone: call with m.mu held.
+func (m *mockChatmailServer) isPhone(r *http.Request) bool {
+	return m.phone || m.phoneUA && strings.Contains(r.UserAgent(), "PairedPhone")
+}
+
+// denies: a removed phone gets nothing on the chat routes. Call with m.mu held.
+func (m *mockChatmailServer) denies(r *http.Request) bool {
+	return m.revoked && m.isPhone(r) && (strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/meet/"))
+}
+
+// rights: chat_read and chat_write as the server tells the page. Call with m.mu held.
+func (m *mockChatmailServer) rights(r *http.Request) (bool, bool) {
+	if !m.isPhone(r) {
+		return true, true
+	}
+	return m.phoneRead, m.phoneRead && m.phoneWrite
+}
+
+// revoke removes the phone: its open room streams end now.
+func (m *mockChatmailServer) revoke() {
+	m.mu.Lock()
+	m.revoked = true
+	conns := m.phoneConns
+	m.phoneConns = nil
+	m.mu.Unlock()
+	for c := range conns {
+		_ = c.Close()
+	}
 }
 
 func newMockChatmailServer() *mockChatmailServer {
@@ -136,6 +175,15 @@ func (m *mockChatmailServer) wrap(next http.Handler) http.Handler {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(v)
 		}
+		m.mu.Lock()
+		denied := m.denies(r)
+		m.mu.Unlock()
+		if denied {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "This phone is no longer paired."})
+			return
+		}
 		switch {
 		case r.URL.Path == "/api/team":
 			m.mu.Lock()
@@ -160,9 +208,13 @@ func (m *mockChatmailServer) wrap(next http.Handler) http.Handler {
 				return
 			}
 		m.mu.Lock()
+		phone := m.isPhone(r)
+		chatRead, chatWrite := m.rights(r)
 		resp := map[string]any{
-			"phone":          m.phone,
-			"can_start":      !m.phone,
+			"phone":          phone,
+			"can_start":      !phone,
+			"chat_read":      chatRead,
+			"chat_write":     chatWrite,
 			"can_terminal":   m.canTerminal,
 			"assistant_name": "Ada",
 			"seats":          m.seats,
@@ -274,6 +326,15 @@ func (m *mockChatmailServer) wrap(next http.Handler) http.Handler {
 				return
 			}
 			defer func() { _ = conn.Close() }()
+			m.mu.Lock()
+			if m.isPhone(r) {
+				m.phoneObserves++
+				if m.phoneConns == nil {
+					m.phoneConns = map[*websocket.Conn]struct{}{}
+				}
+				m.phoneConns[conn] = struct{}{}
+			}
+			m.mu.Unlock()
 			if conn.WriteJSON(map[string]any{"kind": "info", "data": st}) != nil {
 				return
 			}

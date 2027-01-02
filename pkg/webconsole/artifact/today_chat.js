@@ -1301,8 +1301,46 @@
   function saveCurrentDraft() {
     drafts.set(activeDraftKey(), input.value);
   }
+  // The server says what this request may do with the owner's
+  // conversations (A-267): chat_read shows the list, groups and the way
+  // back; chat_write also the composer, new group and rename. The owner's
+  // computer and the directly paired phone use the same page.
   function canUseLocalRooms() {
-    return !account && !view.phone && !!view.can_start;
+    return !account && !!view.chat_read;
+  }
+  function canWriteRooms() {
+    return canUseLocalRooms() && !!view.chat_write;
+  }
+  // A-268: access ended while the page is open (the phone or its right was
+  // removed, or the owner signed out). The room stream ends and titles and
+  // messages leave the page; nothing is kept for later.
+  function dropConversations() {
+    closeRoomSocket();
+    roomMode = '';
+    activeRoom = priorRoom = null;
+    roomEvents = [];
+    openRooms = [];
+    wantedConversation = savedRoomID = '';
+    try { sessionStorage.removeItem(roomStorageKey()); } catch {}
+    view = {};
+    agents = [];
+    active = '';
+    members = background = chain = [];
+    setBack(null);
+    renderRecipientsBar();
+    people.replaceChildren();
+    list.replaceChildren();
+    historyBar.hidden = true;
+    historyBar.replaceChildren();
+    rendered = roomTitleSig = '';
+    agent.textContent = 'Assistant';
+    form.hidden = true;
+    newMsgBtn.hidden = true;
+    launch.hidden = true;
+    availability.hidden = true;
+    showBadge(null);
+    closeViewer();
+    closeMenus();
   }
   function teamMembers() {
     const out = [], seenNames = new Set();
@@ -1453,6 +1491,8 @@
       ws.onclose = () => {
         if (gen !== roomWSEpoch || roomMode !== 'room' || activeRoom?.id !== id) return;
         roomWS = null;
+        // The server ends the stream when access ends (A-268): ask again now.
+        load();
         roomReconnect = setTimeout(() => {
           if (gen === roomWSEpoch && roomMode === 'room' && activeRoom?.id === id && !document.hidden && !slot.hidden) {
             connectRoomSocket(id);
@@ -1509,7 +1549,7 @@
 
   function enterCompose(fromExistingRoom = false) {
     const eligibleMembers = teamMembers();
-    if (!canUseLocalRooms() || eligibleMembers.length < 2) return;
+    if (!canWriteRooms() || eligibleMembers.length < 2) return;
     setBack(null);
     saveCurrentDraft();
     closeRoomSocket();
@@ -1757,7 +1797,7 @@
   function drawRoom() {
     if (!canUseLocalRooms()) return;
     drawBack();
-    newMsgBtn.hidden = teamMembers().length < 2;
+    newMsgBtn.hidden = !canWriteRooms() || teamMembers().length < 2;
     newMsgBtn.setAttribute('aria-expanded', String(roomMode === 'compose'));
     terminal.hidden = true;
     phoneHint.hidden = true;
@@ -1801,9 +1841,10 @@
           el('span', {class: 'tc-label'}, el('strong', {id: 'today-chat-title'}, 'Conversation'), ' ',
             el('small', {class: 'tc-state' + (writing.length ? ' tc-writing' : '')}, state)));
       }
-      form.hidden = closed;
+      // Read right alone: the group reads, without a composer.
+      form.hidden = closed || !canWriteRooms();
       send.textContent = 'Send';
-      send.disabled = closed;
+      send.disabled = closed || !canWriteRooms();
       input.placeholder = chatTo.length ? 'Message ' + chatTo.map(teamDisplayName).join(', ') : 'Message';
 
       const roomKey = roomDraftKey(activeRoom.id);
@@ -1887,7 +1928,7 @@
   }
 
   newMsgBtn.onclick = () => {
-    if (!canUseLocalRooms() || agent.disabled) return;
+    if (!canWriteRooms() || agent.disabled) return;
     if (roomMode === 'compose') {
       if (priorRoom?.id) {
         drafts.set(composeDraftKey(), '');
@@ -1903,7 +1944,7 @@
   };
 
   async function postToRoom(roomID, text) {
-    if (send.disabled || agent.disabled) return;
+    if (send.disabled || agent.disabled || !canWriteRooms()) return;
     send.disabled = agent.disabled = true;
     notice.replaceChildren();
     try {
@@ -1939,7 +1980,7 @@
   }
 
   async function createAndSendRoom(text) {
-    if (send.disabled || agent.disabled) return;
+    if (send.disabled || agent.disabled || !canWriteRooms()) return;
     const chatTo = uniqueNames(composeTo.map(canonMemberName));
     const toSet = new Set(chatTo.map(n => n.toLowerCase()));
     const chatCc = uniqueNames(composeCc.map(canonMemberName)).filter(n => !toSet.has(n.toLowerCase()));
@@ -2564,7 +2605,7 @@
       lastHistoryMode = roomMode;
     }
     if (olderHistoryKey && olderHistoryKey !== key()) olderHistoryKey = '';
-    newMsgBtn.hidden = !(canUseLocalRooms() && teamMembers().length >= 2);
+    newMsgBtn.hidden = !(canWriteRooms() && teamMembers().length >= 2);
     newMsgBtn.setAttribute('aria-expanded', String(roomMode === 'compose'));
     renderRecipientsBar();
     terminalButton(a);
@@ -2752,10 +2793,11 @@
       const res = await request({
           op: 'read'
         }),
-        data = await res.json();
+        data = await res.json().catch(() => ({}));
       if (n !== epoch) return;
       if (account) computers(res);
       if (!res.ok) {
+        if (!account && (res.status === 401 || res.status === 403)) dropConversations();
         failure(data, load);
         schedule(false);
         return
@@ -2765,7 +2807,7 @@
       card.classList.remove('tc-locked');
       view = data;
       noteReplies(data.messages);
-      if (!account && data.can_start) {
+      if (!account && (data.can_start || data.chat_write)) {
         // Assignment and starting a session are separate owner actions.
         const team = await fetch('/api/team', {cache: 'no-store'}).catch(() => null);
         ({members = [], chain = [], background = []} = team?.ok ? await team.json() : {});
@@ -3137,7 +3179,7 @@
     const text = input.value;
     if (!text.trim() || send.disabled || agent.disabled) return;
     if (roomMode === 'room' && activeRoom?.id) {
-      if (roomEnded(activeRoom)) return;
+      if (roomEnded(activeRoom) || !canWriteRooms()) return;
       return postToRoom(activeRoom.id, text);
     }
     if (roomMode === 'compose') {

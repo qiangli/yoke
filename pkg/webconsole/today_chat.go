@@ -149,6 +149,10 @@ func (s *server) handleTodayChatGet(w http.ResponseWriter, r *http.Request) {
 		}
 		view["seats"], view["phone"], view["needs_assistant"] = live, true, false
 	}
+	// The page draws conversations, groups and rename from these two, the
+	// one decision (A-267); it never guesses from the device.
+	_, view["chat_read"] = s.chatAccess(r, false)
+	_, view["chat_write"] = s.chatAccess(r, true)
 	_, phoneWatch := s.phoneViewer(r, false)
 	if d, ok := pairedDevice(r); ok && !s.scopeAllows(d.Scope, "/api/today/terminal") {
 		view["terminal_needs_permission"] = true
