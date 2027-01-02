@@ -37,6 +37,8 @@ type stuckFixture struct {
 	getCalls    int
 	postCalls   int
 	abortedGets atomic.Int32
+	// view adds fields to the chat read, e.g. the paired phone's view.
+	view map[string]any
 }
 
 func (f *stuckFixture) wrap(next http.Handler) http.Handler {
@@ -128,11 +130,15 @@ func (f *stuckFixture) wrap(next http.Handler) http.Handler {
 			live := f.seatLive
 			f.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			read := map[string]any{
 				"working":  false,
 				"messages": msgs,
 				"seats":    []any{map[string]any{"id": "assistant", "name": "Ada", "live": live}},
-			})
+			}
+			for k, v := range f.view {
+				read[k] = v
+			}
+			_ = json.NewEncoder(w).Encode(read)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -341,8 +347,20 @@ func TestDOMHiddenTabClosesStreamAndRefreshesOnReturn(t *testing.T) {
 // Bashy cannot be reached instead of staying at "Sending", and retries with the
 // same message id.
 func TestDOMChatHangingRequestAndRepeatedSend(t *testing.T) {
+	// The paired phone uses the same page and the same reads and sends (A-267).
+	views := []struct {
+		name string
+		view map[string]any
+	}{{"computer", nil}, {"phone", map[string]any{"phone": true, "can_start": true, "chat_read": true, "chat_write": true}}}
+	for _, v := range views {
+		t.Run(v.name, func(t *testing.T) { hangingRequestAndRepeatedSend(t, v.view) })
+	}
+}
+
+func hangingRequestAndRepeatedSend(t *testing.T, view map[string]any) {
 	t.Run("hanging_read_recovers_within_10s", func(t *testing.T) {
 		f := &stuckFixture{
+			view:     view,
 			seatLive: true,
 			hangGets: 1, // first GET hangs forever until client aborts
 			messages: []map[string]any{
@@ -373,6 +391,7 @@ func TestDOMChatHangingRequestAndRepeatedSend(t *testing.T) {
 
 	t.Run("hanging_send_reports_unreachable_and_retries_same_id", func(t *testing.T) {
 		f := &stuckFixture{
+			view:     view,
 			seatLive: true,
 			messages: []map[string]any{
 				{"role": "assistant", "text": "Ready", "seat": "assistant", "ts": time.Now().UTC().Format(time.RFC3339)},
