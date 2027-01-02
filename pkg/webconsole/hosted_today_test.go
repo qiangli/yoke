@@ -48,9 +48,7 @@ func TestHostedTodayOffline(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	alloc, stop := chromedp.NewExecAllocator(t.Context(), browserOpts()...)
-	defer stop()
-	browser, closeBrowser := chromedp.NewContext(alloc)
+	browser, closeBrowser := newTestTab(t)
 	defer closeBrowser()
 	ctx, cancel := context.WithTimeout(browser, 20*time.Second)
 	defer cancel()
@@ -124,9 +122,7 @@ func TestHostedTodayEarlyWords(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	alloc, stop := chromedp.NewExecAllocator(t.Context(), browserOpts()...)
-	defer stop()
-	browser, finish := chromedp.NewContext(alloc)
+	browser, finish := newTestTab(t)
 	defer finish()
 	ctx, cancel := context.WithTimeout(browser, 30*time.Second)
 	defer cancel()
@@ -201,9 +197,7 @@ func TestHostedTodayComputer(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	alloc, stop := chromedp.NewExecAllocator(t.Context(), browserOpts()...)
-	defer stop()
-	browser, finish := chromedp.NewContext(alloc)
+	browser, finish := newTestTab(t)
 	defer finish()
 	ctx, cancel := context.WithTimeout(browser, 16*time.Second)
 	defer cancel()
@@ -235,9 +229,7 @@ func TestHostedTodayPolling(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	alloc, stop := chromedp.NewExecAllocator(t.Context(), browserOpts()...)
-	defer stop()
-	browser, finish := chromedp.NewContext(alloc)
+	browser, finish := newTestTab(t)
 	defer finish()
 	ctx, cancel := context.WithTimeout(browser, 13*time.Second)
 	defer cancel()

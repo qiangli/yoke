@@ -79,9 +79,7 @@ func TestTodayTerminalRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	u, _ := url.Parse(srv.URL)
-	alloc, stop := chromedp.NewExecAllocator(t.Context(), browserOpts()...)
-	defer stop()
-	browser, closeBrowser := chromedp.NewContext(alloc)
+	browser, closeBrowser := newTestTab(t)
 	defer closeBrowser()
 	ctx, cancel := context.WithTimeout(browser, 40*time.Second)
 	defer cancel()

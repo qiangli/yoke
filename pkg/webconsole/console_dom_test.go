@@ -25,7 +25,8 @@
 // bytes say. assertNoJSErrors is the check that would have caught all four.
 //
 // Run:  go test ./pkg/webconsole -tags verifydom
-// They need a Chrome on the host, which is why they are behind a tag.
+// They need chrome-headless-shell (browser_shared_dom_test.go fetches the
+// pinned build once), which is why they are behind a tag.
 
 package webconsole
 
@@ -40,7 +41,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	goruntime "runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -77,10 +77,7 @@ func domEnvWrapped(t *testing.T, opts Options, wrap func(http.Handler) http.Hand
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 
-	alloc, acancel := chromedp.NewExecAllocator(context.Background(), browserOpts()...)
-	t.Cleanup(acancel)
-	ctx, cancel := chromedp.NewContext(alloc)
-	t.Cleanup(cancel)
+	ctx, _ := newTestTab(t)
 	ctx, tcancel := context.WithTimeout(ctx, 90*time.Second)
 	t.Cleanup(tcancel)
 
@@ -98,31 +95,6 @@ func domEnvWrapped(t *testing.T, opts Options, wrap func(http.Handler) http.Hand
 		}
 	})
 	return srv.URL, ctx, func() []string { return errs }
-}
-
-// browserOpts builds the browser launch flags.
-//
-// Chrome's own sandbox is left ON everywhere it works. On Linux it does not:
-// Ubuntu 23.10+ (which is what the CI runner is) disables unprivileged user
-// namespaces through AppArmor, so the zygote finds no usable sandbox and
-// Chrome aborts before the first navigation — every test in this file failed
-// that way on the Linux leg while passing on macOS and Windows.
-//
-// --no-sandbox is the documented workaround and is safe HERE for a reason that
-// does not generalise: this browser is disposable, it is launched by the test,
-// and the only thing it ever loads is the loopback console under test. The
-// alternative is not a safer Linux run, it is no Linux run at all.
-func browserOpts() []chromedp.ExecAllocatorOption {
-	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
-	// chromedp's 20-second default is shorter than Chrome can occasionally
-	// take to publish its DevTools endpoint on a busy shared CI runner. Keep
-	// the launch bounded by domEnv's 90-second context, but do not mistake a
-	// slow browser start for a broken page.
-	opts = append(opts, chromedp.WSURLReadTimeout(60*time.Second))
-	if goruntime.GOOS == "linux" {
-		opts = append(opts, chromedp.NoSandbox)
-	}
-	return opts
 }
 
 func assertNoJSErrors(t *testing.T, where string, errs []string) {

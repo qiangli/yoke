@@ -38,9 +38,7 @@ func TestTeamPageInertText(t *testing.T) {
 	u, _ := url.Parse(srv.URL)
 	_ = s
 
-	alloc, acancel := chromedp.NewExecAllocator(context.Background(), browserOpts()...)
-	t.Cleanup(acancel)
-	ctx, cancel := chromedp.NewContext(alloc)
+	ctx, cancel := newTestTab(t)
 	t.Cleanup(cancel)
 	ctx, tcancel := context.WithTimeout(ctx, 45*time.Second)
 	t.Cleanup(tcancel)
@@ -82,9 +80,7 @@ func TestTeamPageEndToEnd(t *testing.T) {
 	t.Cleanup(srv.Close)
 	u, _ := url.Parse(srv.URL)
 
-	alloc, acancel := chromedp.NewExecAllocator(context.Background(), browserOpts()...)
-	t.Cleanup(acancel)
-	ctx, cancel := chromedp.NewContext(alloc)
+	ctx, cancel := newTestTab(t)
 	t.Cleanup(cancel)
 	ctx, tcancel := context.WithTimeout(ctx, 60*time.Second)
 	t.Cleanup(tcancel)
@@ -182,9 +178,7 @@ func TestTeamNamedButtons(t *testing.T) {
 	}
 	srv := httptest.NewServer(h)
 	defer srv.Close()
-	alloc, stop := chromedp.NewExecAllocator(t.Context(), browserOpts()...)
-	defer stop()
-	ctx, cancel := chromedp.NewContext(alloc)
+	ctx, cancel := newTestTab(t)
 	defer cancel()
 	ctx, timeout := context.WithTimeout(ctx, 12*time.Second)
 	defer timeout()
