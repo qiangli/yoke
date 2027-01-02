@@ -411,6 +411,7 @@ var packages = map[string]Package{
 		"preflight before the first mutation and an actionable denial that never wraps lockfile.ErrHeld"),
 	"nudge":     supPkg("the proactive half of the agent-hint subsystem; emitted, never invoked"),
 	"oci":       supPkg("separate module wrapping podman's OCI bindings for external/podman"),
+	"podstore":  libPkg("oci", "chooses the container store of the pinned Podman engine on Linux: a store of its own with file locks unless containers, images or volumes already live in the default one; bashy podman applies it and it has no verb of its own"),
 	"ollm":      supPkg("Ollama API client wrapper, isolating the SDK from the rest of the tree"),
 	"pax":       supPkg("safe portable archive manifest and extraction-preflight kernel; deliberately has no command front door until the POSIX pax surface is complete"),
 	"llmprice":  supPkg("per-model token price table the LLM door uses for cost_usd/unpriced in its audit records"),
