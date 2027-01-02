@@ -60,7 +60,8 @@ func backToMeeting(t *testing.T, width int64) {
 			return br.bottom<=hr.top+1&&br.left>=cr.left-1&&br.right<=cr.right+1&&
 				document.querySelector('#today-chat-back-title').textContent===%q&&
 				document.querySelector('#today-chat-back-title').children.length===0&&
-				document.querySelector('#today-chat-back button').textContent==='Back to the meeting'&&!bar.querySelector('#today-chat-hide')&&
+				document.querySelectorAll('[id="today-chat-back"]').length===1&&document.querySelectorAll('[id="today-chat-back-button"]').length===1&&
+				bar.querySelector('#today-chat-back-button')?.tagName==='BUTTON'&&document.querySelector('#today-chat-back-button').textContent==='Back to the meeting'&&!bar.querySelector('#today-chat-hide')&&
 				document.documentElement.scrollWidth<=window.innerWidth+1;
 		})()`, title), nil, chromedp.WithPollingTimeout(5*time.Second))
 	}
@@ -101,7 +102,7 @@ func backToMeeting(t *testing.T, width int64) {
 	maybeCaptureChatmailShot(t, ctx, fmt.Sprintf("back-chat-reload-%d.png", width))
 	// One tap: the exact group with its own draft; the link is gone there.
 	useChat(t, ctx,
-		clickStill("#today-chat-back button"),
+		clickStill("#today-chat-back-button"),
 		inRoom("room-b", "Group draft"),
 		backGone,
 		// Cai is Cc and has no session: the way back stays with the
@@ -113,7 +114,7 @@ func backToMeeting(t *testing.T, width int64) {
 	)
 	maybeCaptureChatmailShot(t, ctx, fmt.Sprintf("back-no-terminal-%d.png", width))
 	useChat(t, ctx,
-		clickStill("#today-chat-back button"),
+		clickStill("#today-chat-back-button"),
 		inRoom("room-b", "Group draft"),
 		// From the first group the link names the first group.
 		clickStill("#today-chat-agent"),

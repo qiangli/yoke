@@ -306,7 +306,7 @@
   soundBtn.setAttribute('aria-label', 'Sound');
   soundBtn.title = 'Arrival sound for a new question';
   // The way back to the meeting a participant name was tapped in (A-262).
-  const backButton = button('back', 'Back to the meeting');
+  const backButton = button('back-button', 'Back to the meeting');
   const backTitle = el('span', {id: 'today-chat-back-title'});
   const backBar = el('div', {id: 'today-chat-back', role: 'navigation', 'aria-label': 'Way back'}, backButton, backTitle);
   backBar.hidden = true;
