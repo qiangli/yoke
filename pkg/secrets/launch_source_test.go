@@ -36,10 +36,20 @@ func TestAgentStartsUseWorkerEnvironment(t *testing.T) {
 		"weave_impl.go:runWeaveStart:toolArgs[0]": 1,
 	}
 
-	chatLaunches := map[string]string{
-		"chat.go:agentCommandWithNotice:bin": "agentChildEnvFor",
-		"interact.go:Interact:tool":          "WorkerEnv",
+	// A chat launch sets its environment through a shared helper. The launch
+	// site must call every helper named here, and each helper must itself call
+	// WorkerEnv, directly or through the one further helper named in chatChain
+	// (checked after the walk), so the call cannot move out of sight.
+	chatLaunches := map[string][]string{
+		"chat.go:agentCommandWithNotice:bin": {"agentChildEnvFor"},
+		"interact.go:Interact:tool":          {"nativeChildEnv", "agentChildEnvFor"},
 	}
+	chatChain := map[string]string{
+		"nativeChildEnv":     "WorkerEnv",
+		"agentChildEnvFor":   "agentChildNamesEnv",
+		"agentChildNamesEnv": "WorkerEnv",
+	}
+	chatHelpers := map[string]*ast.FuncDecl{}
 	for _, dir := range []string{"craft", "skills", "llmbudget", "capability", "weave", "chat", "meet"} {
 		err := filepath.WalkDir(filepath.Join("..", dir), func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
@@ -60,6 +70,9 @@ func TestAgentStartsUseWorkerEnvironment(t *testing.T) {
 				fn, ok := decl.(*ast.FuncDecl)
 				if !ok || fn.Body == nil {
 					continue
+				}
+				if chatChain[fn.Name.Name] != "" && dir == "chat" && fn.Recv == nil {
+					chatHelpers[fn.Name.Name] = fn
 				}
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
 					call, ok := n.(*ast.CallExpr)
@@ -98,9 +111,11 @@ func TestAgentStartsUseWorkerEnvironment(t *testing.T) {
 						return true
 					}
 					key := filepath.Base(path) + ":" + fn.Name.Name + ":" + executable.String()
-					if shared := chatLaunches[key]; shared != "" {
-						if !callsWorkerEnv(fn, shared) {
-							t.Errorf("%s must set the worker environment through %s", set.Position(call.Pos()), shared)
+					if shared := chatLaunches[key]; len(shared) > 0 {
+						for _, helper := range shared {
+							if !callsWorkerEnv(fn, helper) {
+								t.Errorf("%s must set the worker environment through %s", set.Position(call.Pos()), helper)
+							}
 						}
 					} else if reviewed[key] > 0 {
 						reviewed[key]--
@@ -114,6 +129,13 @@ func TestAgentStartsUseWorkerEnvironment(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+	}
+	for name, next := range chatChain {
+		if fn := chatHelpers[name]; fn == nil {
+			t.Errorf("pkg/chat has no function %s; the chat launches set the worker environment through it", name)
+		} else if !callsWorkerEnv(fn, next) {
+			t.Errorf("pkg/chat %s must call %s: the chat launches reach secrets.WorkerEnv through it", name, next)
 		}
 	}
 }
