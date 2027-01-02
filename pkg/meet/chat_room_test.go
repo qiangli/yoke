@@ -18,6 +18,7 @@ import (
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/fleet/fleettest"
+	"github.com/qiangli/yoke/pkg/room"
 	"github.com/spf13/cobra"
 )
 
@@ -574,9 +575,11 @@ func TestRoomAgentReplyStartsNoOtherAgent(t *testing.T) {
 	}
 }
 
-// A-239: a room agent's turn is one separate local turn built only from the
-// room's transcript: never steered into a live 1:1 session, never carrying
-// the private chat's memory.
+// A-239: a started copy in a group is one separate local turn built only from
+// that room's transcript, never carrying the private 1:1 chat's memory; for
+// the owner, a running session that can take messages receives the group
+// message through 1:1 mail delivery without starting a copy or leaking 1:1
+// memory into the group or copy prompts.
 func TestRoomTurnBuiltFromRoomTranscriptOnly(t *testing.T) {
 	chatRoomEnv(t)
 	seatEverything(t)
@@ -589,17 +592,17 @@ func TestRoomTurnBuiltFromRoomTranscriptOnly(t *testing.T) {
 	if _, err := record(dm, "human", fixtureHuman, "human", "the private codeword is sapphire"); err != nil {
 		t.Fatal(err)
 	}
-	// That member also holds a live session: the room must not steer into it.
-	claimSeat(t, fixtureToA, "interactive", "chat-room-test.sock")
-	pushed := captureSteer(t)
 
-	// Record the prompt each turn was built from.
+	// Record the prompt each copy turn was built from.
 	var mu sync.Mutex
 	var prompts []string
 	old := apiRunner
 	apiRunner = func() chat.Runner { return promptRunner{mu: &mu, prompts: &prompts} }
 	t.Cleanup(func() { apiRunner = old })
 
+	// 1. When neither member is running, both copies are built from the room's
+	// transcript alone without 1:1 memory.
+	setupGroupRealCards(t, nil)
 	srv := serveTest(t)
 	st := createChatRoomForTest(t, srv, "", []string{fixtureToA, fixtureToB}, nil)
 	resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "what do you two see?"})
@@ -608,21 +611,50 @@ func TestRoomTurnBuiltFromRoomTranscriptOnly(t *testing.T) {
 	}
 	awaitAnswers(t, &st)
 
-	if len(*pushed) != 0 {
-		t.Errorf("the room turn was steered into a live 1:1 session: %v", *pushed)
-	}
 	mu.Lock()
-	defer mu.Unlock()
 	if len(prompts) != 2 {
-		t.Fatalf("want one separate local turn per To name, got %d prompts", len(prompts))
+		mu.Unlock()
+		t.Fatalf("want one separate local turn per To name when offline, got %d prompts", len(prompts))
 	}
 	for _, p := range prompts {
 		if strings.Contains(p, "sapphire") {
-			t.Errorf("the private chat's memory reached the room turn:\n%s", p)
+			mu.Unlock()
+			t.Fatalf("the private chat's memory reached the room turn:\n%s", p)
 		}
 		if !strings.Contains(p, "what do you two see?") {
-			t.Errorf("the turn was not built from the room's transcript:\n%s", p)
+			mu.Unlock()
+			t.Fatalf("the turn was not built from the room's transcript:\n%s", p)
 		}
+	}
+	prompts = nil
+	mu.Unlock()
+
+	// 2. When fixtureToA holds a running session, the owner's message reaches
+	// that session via 1:1 delivery (without sapphire), and only fixtureToB runs a copy.
+	cardA := liveCardFor(t, fixtureToA, "chat-room-test.sock")
+	setupGroupRealCards(t, []room.Card{cardA})
+	steers, steerMu := captureGroupSteers(t, nil)
+	pushed := captureSteer(t)
+
+	resp, raw = doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "second room question"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("post 2: %d (%s)", resp.StatusCode, raw)
+	}
+	awaitAnswers(t, &st)
+
+	if len(*pushed) != 0 {
+		t.Errorf("legacy room SteerFrame was called: %v", *pushed)
+	}
+	steerMu.Lock()
+	gotSteers := append([]steerCall(nil), *steers...)
+	steerMu.Unlock()
+	if len(gotSteers) != 1 || strings.Contains(gotSteers[0].Line, "sapphire") {
+		t.Fatalf("running session steers = %+v, want 1 delivery without 1:1 memory", gotSteers)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(prompts) != 1 || strings.Contains(prompts[0], "sapphire") || !strings.Contains(prompts[0], "second room question") {
+		t.Fatalf("copy prompts = %+v, want 1 clean prompt for %s", prompts, fixtureToB)
 	}
 }
 

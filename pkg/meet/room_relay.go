@@ -48,6 +48,10 @@ func roomRelayMember(ref, member string) (*State, string, error) {
 }
 
 func postRoomRelay(ref, member, text string, origin RoomRelayOrigin, client *RoomOAuthClient) (Event, error) {
+	return postRoomRelayFor(ref, member, text, origin, client, false)
+}
+
+func postRoomRelayFor(ref, member, text string, origin RoomRelayOrigin, client *RoomOAuthClient, allowLive bool) (Event, error) {
 	member = strings.ToLower(strings.TrimSpace(member))
 	switch origin.Source {
 	case RoomRelayBell, RoomRelayWeb, RoomRelayVendor, RoomRelayKlatch:
@@ -92,8 +96,11 @@ func postRoomRelay(ref, member, text string, origin RoomRelayOrigin, client *Roo
 		}
 	}
 	accepted := func(err error) (Event, error) {
+		if err == nil && st.chat() && event.Kind == "message" && !st.humanAttendee(event.Speaker) {
+			markAnswered(st, event.Speaker)
+		}
 		if err == nil && (origin.Source == RoomRelayWeb || origin.Source == RoomRelayVendor) {
-			answerPost(st, event)
+			answerPostFor(st, event, allowLive)
 		}
 		return event, err
 	}

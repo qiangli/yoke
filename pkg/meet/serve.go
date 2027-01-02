@@ -767,9 +767,10 @@ func handlePost(w http.ResponseWriter, r *http.Request) {
 	if id, ok := coopauth.IdentityOf(r); ok {
 		author = strings.TrimSpace(id.User)
 		if strings.TrimSpace(body.To) == "" {
-			event, err := PostRoomRelay(st.ID, author, body.Text, RoomRelayOrigin{
+			allowLive := st.chat() && isChatOwnerHTTP(r, Event{Kind: "human", Speaker: author}, "")
+			event, err := postRoomRelayFor(st.ID, author, body.Text, RoomRelayOrigin{
 				Source: RoomRelayWeb, RequestID: r.Header.Get("Idempotency-Key"),
-			})
+			}, nil, allowLive)
 			switch {
 			case errors.Is(err, errGatewayRoom):
 				writeErr(w, http.StatusForbidden, err)
@@ -789,12 +790,30 @@ func handlePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (ev.Kind == "human" || ev.Kind == "message") && st.humanAttendee(ev.Speaker) {
-		answerPost(st, ev)
+		answerPostFor(st, ev, st.chat() && isChatOwnerHTTP(r, ev, body.Author))
 	}
 	if ev.Warning != "" {
 		w.Header().Set("X-Meet-Warning", ev.Warning)
 	}
 	writeJSON(w, http.StatusOK, ev)
+}
+
+func isChatOwnerHTTP(r *http.Request, ev Event, bodyAuthor string) bool {
+	if ev.Kind != "human" {
+		return false
+	}
+	if _, vouched := coopauth.IdentityOf(r); vouched {
+		rel, ok := relationshipOf(r)
+		return ok && rel.Kind == coopauth.RelOwner
+	}
+	if coopauth.ArrivedViaCloud(r) {
+		return false
+	}
+	if strings.TrimSpace(bodyAuthor) != "" && !sameHuman(bodyAuthor, ev.Speaker) {
+		return false
+	}
+	actor := actorOf(r)
+	return actor != "" && sameHuman(actor, ev.Speaker) && isComputerOwner(ev.Speaker)
 }
 
 // handleRecall is "stop that message" for a room.

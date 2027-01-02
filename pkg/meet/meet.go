@@ -1074,7 +1074,7 @@ func newTellCmd() *cobra.Command {
 			// recorded before the process that asked for them is gone.
 			if ev.Kind == "human" {
 				if st, rerr := roomOf(args[0]); rerr == nil && st.chat() {
-					if wait := answerPost(st, ev); wait != nil {
+					if wait := answerPostFor(st, ev, isChatOwnerCLI(ev)); wait != nil {
 						wait()
 					}
 				}
@@ -1096,6 +1096,19 @@ func newTellCmd() *cobra.Command {
 			"(omit to post room history that is addressed to nobody; in a chat room the To line is the room's own and this flag is ignored)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the posted event as JSON")
 	return cmd
+}
+
+func isChatOwnerCLI(ev Event) bool {
+	if ev.Kind != "human" {
+		return false
+	}
+	if _, isAgent := bus.CurrentSpeaker(); isAgent {
+		return false
+	}
+	if p, err := bus.ProveCaller(); err == nil && !p.Person {
+		return false
+	}
+	return isComputerOwner(ev.Speaker)
 }
 
 func newReadCmd() *cobra.Command {

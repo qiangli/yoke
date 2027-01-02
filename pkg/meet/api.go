@@ -688,18 +688,26 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 		}
 	}
 	role, kind := string(RoleHuman), "human"
+	status := ""
 	if client != nil && client.verifiedSeat != "" || client == nil && !st.humanAttendee(who) {
 		role, kind = string(RoleParticipant), "message"
+		if st.chat() {
+			status = "answered"
+		}
 	}
 	ev := Event{
 		Round: st.Round, Speaker: who, Role: role,
-		Kind: kind, To: target, AlsoTo: alsoTo, Text: text, TS: nowFn(),
+		Kind: kind, To: target, AlsoTo: alsoTo, Text: text, Status: status, TS: nowFn(),
 		ToParty: toParty, Warning: warning, OAuthClient: client, Channel: channel,
 	}
 	if client == nil {
 		ev.FromParty = bus.SenderParty(who)
 	}
-	return recordFull(st, ev)
+	recorded, err := recordFull(st, ev)
+	if err == nil && st.chat() && kind == "message" && !st.humanAttendee(who) {
+		markAnswered(st, who)
+	}
+	return recorded, err
 }
 
 func resolveParticipantSeat(st *State, name string) (string, bool) {
@@ -822,16 +830,26 @@ func addressJob(ctx context.Context, ref, agent, text string, j *liveJob) (Event
 // answerAddress runs the reply half of Address. A gateway or page post
 // already has an attributed record and must not append a second question.
 func answerAddress(ctx context.Context, st *State, target, text string, runner func() chat.Runner) (Event, error) {
+	// For the computer's owner in a group chat, an addressed agent with a
+	// running session that can take messages receives the group message there
+	// through 1:1 mail delivery, keeping it unread until it answers (A-271).
+	// Non-owners and unsteerable/offline seats keep the read-only copy path.
+	if st.chat() {
+		if speaker, ok := chatOwnerSpeaker(ctx); ok {
+			if handled, derr := deliverGroupToRunningSession(st, target, speaker, text); handled {
+				if derr != nil {
+					return Event{Round: st.Round, Speaker: target, Role: string(RoleParticipant), Kind: "turn", Status: statusError, TS: nowFn()}, derr
+				}
+				return Event{Kind: "message", Speaker: target, Status: "ok"}, nil
+			}
+		}
+	}
 	// A LIVE SEAT answers as itself. The question above is directed mail in
 	// that seat's inbox — the sprint manager holding this room's lease, a
 	// weave worker, an operator's `inbox --watch`. Running a one-shot under
 	// the same name would answer from a process with none of that seat's
 	// context and leave the real one to answer again (live_seat.go). The mail
 	// stays UNREAD on purpose: markAnswered is for a turn that ran here.
-	//
-	// A chat room is the exception (A-239): its agents answer as separate
-	// local turns built from the room's transcript alone — never steered into
-	// a live 1:1 session, never carrying that session's memory.
 	_, _, groupStrict := turnAuthorityFor(st)
 	if card, live := liveSeat(target); live && !st.chat() && !groupStrict {
 		d := deliverToLiveSeat(card, target, roomSteerText(st, target, text))
@@ -851,7 +869,9 @@ func answerAddress(ctx context.Context, st *State, target, text string, runner f
 		// applies to its own failed turns.
 		return ev, err
 	}
-	markAnswered(st, target)
+	if !st.chat() || ev.Status == statusOK || ev.Status == statusShort {
+		markAnswered(st, target)
+	}
 	return ev, nil
 }
 

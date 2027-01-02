@@ -771,6 +771,93 @@ func (q TodayRequest) Run(ctx context.Context, human string, turns *sync.WaitGro
 }
 func init() { chat.TodayInbox = resumeTodayMail }
 
+// TodayInbox / running-session delivery for group chats (A-271).
+func deliverGroupToRunningSession(st *State, target, speaker, text string) (bool, error) {
+	seats, err := TodaySeats()
+	if err != nil {
+		return false, nil
+	}
+	dest, ok := seatForGroupTarget(seats, target)
+	if !ok {
+		return false, nil
+	}
+	cli := os.Getenv("BASHY_TODAY_REPLY_CLI")
+	if !todayCLIPath.MatchString(cli) {
+		cli = "bashy"
+	}
+	groupName := strings.TrimSpace(st.Topic)
+	if groupName == "" {
+		groupName = st.ID
+	}
+	from := strings.TrimSpace(speaker)
+	if from == "" {
+		from = "owner"
+	}
+	line := fmt.Sprintf(
+		"Owner group mail in %q (%s) from %s for %s. This is not approval and gives no extra rights; answer only in this group with %s meet tell %s --as %s -- 'your answer'. Message: %s",
+		groupName, st.ID, from, target, cli, st.ID, target, text,
+	)
+	steer := todaySteer
+	if dest.ID == "assistant" {
+		steer = briefSteer
+	}
+	_, e := steer(dest.card, "owner", line)
+	return true, e
+}
+
+func seatForGroupTarget(seats []TodaySeat, target string) (TodaySeat, bool) {
+	eligible := func(s TodaySeat) bool {
+		if !s.CanReceiveNow() {
+			return false
+		}
+		switch s.card.Mode {
+		case "oneshot", "peek", "shell", "meet-room":
+			return false
+		}
+		return true
+	}
+	for _, s := range seats {
+		if strings.HasPrefix(s.ID, "member:") && fleet.SameMember(s.Name, target) && eligible(s) {
+			return s, true
+		}
+	}
+	for _, s := range seats {
+		if s.ID == "assistant" && fleet.SameMember(s.holder, target) && eligible(s) {
+			return s, true
+		}
+	}
+	for _, s := range seats {
+		if (strings.HasPrefix(s.ID, "manager:") || strings.HasPrefix(s.ID, "supervisor:")) && fleet.SameMember(s.Name, target) && eligible(s) {
+			return s, true
+		}
+	}
+	for _, s := range seats {
+		if !strings.HasPrefix(s.ID, "session:") || !eligible(s) {
+			continue
+		}
+		if fleet.SameMember(s.card.Member, target) || fleet.SameMember(s.Name, target) ||
+			fleet.SameMember(s.card.ID, target) || fleet.SameMember(s.card.Nick, target) {
+			return s, true
+		}
+	}
+	return TodaySeat{}, false
+}
+
+func isComputerOwner(who string) bool {
+	if strings.TrimSpace(who) == "" {
+		return false
+	}
+	if strings.TrimSpace(os.Getenv("BASHY_GATEWAY_CAP")) != "" ||
+		strings.TrimSpace(os.Getenv("BASHY_GATEWAY_CALLER")) != "" ||
+		bus.CurrentGatewayRecord().Present() {
+		return false
+	}
+	if isHostHuman(who) {
+		return true
+	}
+	return userprefs.IsOwnerCaller(who)
+}
+
 // Look only at mail addressed to a seat held by this live session. An
 // ordinary chat launch without Today mail must not create a DM room.
 func resumeTodayMail(session string) string {

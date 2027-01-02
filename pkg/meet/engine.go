@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -18,6 +19,9 @@ import (
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/capability"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/team"
 )
 
 const turnGuard = "You are a participant in a planning meeting. Read the topic, agenda, and transcript, then contribute one concise, focused turn (a few sentences). Long earlier turns are shown as a head/tail PREVIEW with a `file://` link — read that file for the full text only if the preview is not enough. In a turn: no file edits, no builds, no commits in a turn — return your meeting contribution as text only, except that you may run the room's own commands: hand off with `bashy meet tell ROOM --as SELF --to SEAT \"...\"`, raise an approval with `bashy approve request --kind decision --title \"...\" --option ID:\"...\"`, and start work only through a bridge: `bashy meet adopt ROOM` (preview, then `--action ID --accept ID=CRITERION --confirm`; agreed actions become sprint stories run by weave) or the one-to-one DM \"Start work\" session for that seat (the Start work button on the 1:1 DM, backed by startRelayDMWork). Do not do the work in this turn. When work finishes, report its result back into the room with `bashy meet tell ROOM --as SELF \"...\"`. Addressing a seat as @Name at the start of a line or as \"@Name,\" also hands this reply to that seat."
@@ -117,6 +121,102 @@ func turnPrompt(st *State, question string) string {
 	if len(st.Agenda) > 0 {
 		fmt.Fprintf(&b, "Agenda: %s\n", strings.Join(st.Agenda, " | "))
 	}
+	if q := strings.TrimSpace(question); q != "" {
+		fmt.Fprintf(&b, "Current question: %s\n", q)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// groupCopyPrompt introduces a fresh read-only copy in a group chat as itself
+// (A-272): display name, agent id, role, current sprint or story, and the
+// fresh-session uncertainty line, while keeping read-and-answer-only bounds.
+func groupCopyPrompt(st *State, name, question string) string {
+	agentID := canonAgent(name)
+	displayName := agentID
+	var roles, work []string
+	addRole := func(r string) {
+		r = strings.TrimSpace(r)
+		if r != "" && !slices.Contains(roles, r) {
+			roles = append(roles, r)
+		}
+	}
+	addWork := func(w string) {
+		w = strings.TrimSpace(w)
+		if w != "" && !slices.Contains(work, w) {
+			work = append(work, w)
+		}
+	}
+	cat := fleet.New()
+	if a, ok := cat.Agent(name); ok {
+		agentID = a.Name
+		if n := strings.TrimSpace(a.NickName()); n != "" {
+			displayName = n
+		} else if n := strings.TrimSpace(a.Display); n != "" {
+			displayName = n
+		}
+		if a.Role != nil {
+			addRole(a.Role.Scope)
+		}
+	}
+	if members, _, err := team.TeamMemberList(); err == nil {
+		for _, m := range members {
+			if !fleet.SameMember(m.Name, name) && !fleet.SameMember(m.Name, agentID) {
+				continue
+			}
+			if m.Nick != "" && displayName == agentID {
+				displayName = m.Nick
+			}
+			addRole(m.Role)
+			for _, seat := range m.Seats {
+				addRole(seat)
+			}
+			if m.Sprint > 0 && m.Task != "" {
+				addWork(fmt.Sprintf("sprint %d (%s)", m.Sprint, m.Task))
+			} else if m.Sprint > 0 {
+				addWork(fmt.Sprintf("sprint %d", m.Sprint))
+			}
+			if m.Todo != "" {
+				addWork("story " + m.Todo)
+			} else if m.Task != "" && m.Sprint == 0 {
+				addWork(m.Task)
+			}
+		}
+	}
+	if holder, _ := team.CurrentAssistant(); holder != "" && (fleet.SameMember(holder, name) || fleet.SameMember(holder, agentID)) {
+		addRole("assistant")
+	}
+	if role.SprintSeats != nil {
+		if seats, err := role.SprintSeats(time.Now()); err == nil {
+			for _, s := range seats {
+				if !s.Open || s.Ended {
+					continue
+				}
+				if fleet.SameMember(s.Holder, name) || fleet.SameMember(s.Holder, agentID) {
+					addRole("manager")
+					addWork(fmt.Sprintf("sprint %d (%s)", s.Number, s.Title))
+				}
+				if fleet.SameMember(s.Reviewer, name) || fleet.SameMember(s.Reviewer, agentID) {
+					addRole("supervisor")
+					addWork(fmt.Sprintf("sprint %d (%s)", s.Number, s.Title))
+				}
+			}
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "You are a fresh session of %s; say so if you do not know something.\n", displayName)
+	fmt.Fprintf(&b, "Identity: display_name=%s, agent_id=%s", displayName, agentID)
+	if len(roles) > 0 {
+		fmt.Fprintf(&b, ", role=%s", strings.Join(roles, ", "))
+	} else {
+		b.WriteString(", role=team member")
+	}
+	if len(work) > 0 {
+		fmt.Fprintf(&b, ", current_work=%s", strings.Join(work, "; "))
+	} else {
+		b.WriteString(", current_work=none")
+	}
+	b.WriteString("\nYou are in a read-only group chat. You may read and answer only: no file edits, no builds, no commits, no work agreements without a record.\n")
+	fmt.Fprintf(&b, "Topic: %s\n", st.Topic)
 	if q := strings.TrimSpace(question); q != "" {
 		fmt.Fprintf(&b, "Current question: %s\n", q)
 	}
@@ -385,7 +485,11 @@ func runTurn(ctx context.Context, st *State, name, question string, runner chat.
 	var aerr error
 	var recorded *Event
 	var unknown []string
-	ev, err := invokeAgent(ctx, st, name, "", turnPrompt(st, question), question, runner,
+	instruction := turnPrompt(st, question)
+	if st != nil && st.chat() {
+		instruction = groupCopyPrompt(st, name, question)
+	}
+	ev, err := invokeAgent(ctx, st, name, "", instruction, question, runner,
 		func(e Event) (Event, error) {
 			e, unknown = annotateTurnMentions(st, e)
 			aerr = appendEvent(st.ID, e)
