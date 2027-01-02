@@ -25,11 +25,11 @@
 // Known limits of chrome-headless-shell (checked 2 Jan 2027, build 156): a
 // tab behind another never becomes document.hidden, and history.back()
 // never restores from the back/forward cache (BrowsingInstanceNotSwapped).
-// Five tests depend on one of those and fail here until they get a browser
-// that has them (Chrome for Testing "chrome" with --headless=new would; an
-// installed Chrome.app never): TestDOMChatEightTabsDoNotStall,
-// TestDOMHiddenTabClosesStreamAndRefreshesOnReturn, TestNeedsDiscuss,
-// TestDOMRepairIgnoresUnloadAborts, TestDOMGenieEditSession.
+// The five tests in fullChromeTests depend on one of those. They, and only
+// they, get the second allowed program: the checksum-pinned Chrome for
+// Testing "chrome" of the same build (binmgr.ChromeForTestingTool), started
+// with --headless=new so it opens no window. It has its own shared process.
+// An installed Chrome (Google Chrome.app) is never started.
 
 package webconsole
 
@@ -38,6 +38,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	goruntime "runtime"
 	"strings"
 	"sync"
@@ -61,69 +62,119 @@ func init() {
 			_ = os.Setenv("BASHY_BIN_CACHE", dir)
 		}
 	}
-	afterTests = append(afterTests, closeSharedBrowser)
+	afterTests = append(afterTests, func() { shellBrowser.close(); fullBrowser.close() })
 }
 
-// headlessShellFix is what a failed provisioning tells the reader to do.
-const headlessShellFix = "page tests use only the pinned chrome-headless-shell " + binmgr.ChromeHeadlessShellVersion +
-	" from pkg/binmgr, never an installed Chrome; allow its one-time download from storage.googleapis.com, " +
-	"or set BASHY_BIN_CACHE to a cache that already holds it"
+// fullChromeTests are the only tests that get Chrome for Testing instead of
+// chrome-headless-shell, by top-level test name.
+var fullChromeTests = map[string]bool{
+	"TestDOMChatEightTabsDoNotStall":                   true, // hidden tabs
+	"TestDOMHiddenTabClosesStreamAndRefreshesOnReturn": true, // hidden tabs
+	"TestNeedsDiscuss":                                 true, // hidden tab
+	"TestDOMRepairIgnoresUnloadAborts":                 true, // back/forward cache
+	"TestDOMGenieEditSession":                          true, // back/forward cache
+}
 
-// checkHeadlessShell refuses any browser that is not chrome-headless-shell.
-// It is the guard that keeps Google Chrome.app (or any installed Chrome)
-// from being started by a page test.
-func checkHeadlessShell(path string) error {
+// pageBrowser is one of the two programs a page test may start, with its one
+// shared process for the test program.
+type pageBrowser struct {
+	name string // binmgr tool name, also the program checkPageBrowser allows
+	tool func() binmgr.Tool
+
+	once sync.Once
+	path string
+	env  []string
+	err  error
+
+	mu       sync.Mutex
+	root     context.Context
+	stop     func()
+	sockDir  string
+	launches int
+}
+
+var (
+	shellBrowser = &pageBrowser{name: "chrome-headless-shell", tool: binmgr.ChromeHeadlessShellTool}
+	fullBrowser  = &pageBrowser{name: "chrome-for-testing", tool: binmgr.ChromeForTestingTool}
+)
+
+// browserFor picks the program for a test: Chrome for Testing for the names
+// in fullChromeTests (and their subtests), chrome-headless-shell otherwise.
+func browserFor(t testing.TB) *pageBrowser {
+	if fullChromeTests[strings.SplitN(t.Name(), "/", 2)[0]] {
+		return fullBrowser
+	}
+	return shellBrowser
+}
+
+// pageBrowserFix is what a failed provisioning tells the reader to do.
+func pageBrowserFix(name string) string {
+	return "page tests use only the pinned " + name + " " + binmgr.ChromeHeadlessShellVersion +
+		" from pkg/binmgr, never an installed Chrome; allow its one-time download from storage.googleapis.com, " +
+		"or set BASHY_BIN_CACHE to a cache that already holds it"
+}
+
+// chromeForTestingPath matches the managed Chrome for Testing entrypoints
+// inside binmgr's cache (<cache>/chrome-for-testing/<version>/...).
+var chromeForTestingPath = regexp.MustCompile(`/chrome-for-testing/` + regexp.QuoteMeta(binmgr.ChromeForTestingVersion) +
+	`/(chrome-mac-(arm64|x64)/Google Chrome for Testing\.app/Contents/MacOS/Google Chrome for Testing|chrome-(linux64|linux-arm64)/chrome|chrome-win64/chrome\.exe)$`)
+
+// checkPageBrowser refuses every browser but the two allowed programs: the
+// managed chrome-headless-shell and the managed Chrome for Testing, and each
+// only where it was asked for (want is the tool name). It is the guard that
+// keeps Google Chrome.app (or any installed Chrome) from being started by a
+// page test.
+func checkPageBrowser(path, want string) error {
 	if path == "" {
-		return fmt.Errorf("no browser path; %s", headlessShellFix)
+		return fmt.Errorf("no browser path; %s", pageBrowserFix(want))
 	}
 	// Either separator, so a Windows path is judged the same on every host.
-	base := strings.ToLower(path[strings.LastIndexAny(path, `/\`)+1:])
-	base = strings.TrimSuffix(base, ".exe")
-	if strings.Contains(path, ".app/") || base != "chrome-headless-shell" {
-		return fmt.Errorf("page test would start %q; %s", path, headlessShellFix)
+	norm := strings.ReplaceAll(path, `\`, "/")
+	base := strings.TrimSuffix(strings.ToLower(norm[strings.LastIndex(norm, "/")+1:]), ".exe")
+	var ok bool
+	switch want {
+	case "chrome-headless-shell":
+		ok = base == "chrome-headless-shell" && !strings.Contains(norm, ".app/")
+	case "chrome-for-testing":
+		ok = chromeForTestingPath.MatchString(norm)
+	}
+	if !ok {
+		return fmt.Errorf("page test would start %q as %s; %s", path, want, pageBrowserFix(want))
 	}
 	return nil
 }
 
-// resolveHeadlessShell returns the managed browser through binmgr's cache and,
+// resolvePageBrowser returns the managed browser through binmgr's cache and,
 // when absent, its checksum-verified download. There is no fallback.
-func resolveHeadlessShell(ctx context.Context, cached func(binmgr.Tool) (string, bool), ensure func(context.Context, binmgr.Tool) (string, error)) (string, error) {
-	tool := binmgr.ChromeHeadlessShellTool()
+func resolvePageBrowser(ctx context.Context, tool binmgr.Tool, cached func(binmgr.Tool) (string, bool), ensure func(context.Context, binmgr.Tool) (string, error)) (string, error) {
 	path, ok := cached(tool)
 	if !ok {
 		var err error
 		if path, err = ensure(ctx, tool); err != nil {
-			return "", fmt.Errorf("provision chrome-headless-shell: %v; %s", err, headlessShellFix)
+			return "", fmt.Errorf("provision %s: %v; %s", tool.Name, err, pageBrowserFix(tool.Name))
 		}
 	}
-	if err := checkHeadlessShell(path); err != nil {
+	if err := checkPageBrowser(path, tool.Name); err != nil {
 		return "", err
 	}
 	return path, nil
 }
 
-var headlessShell struct {
-	once sync.Once
-	path string
-	env  []string
-	err  error
-}
-
-// headlessShellPath resolves the browser once per test program.
-func headlessShellPath() (string, []string, error) {
-	headlessShell.once.Do(func() {
+// resolve finds the browser once per test program.
+func (b *pageBrowser) resolve() (string, []string, error) {
+	b.once.Do(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		path, err := resolveHeadlessShell(ctx, binmgr.Cached, binmgr.Ensure)
+		path, err := resolvePageBrowser(ctx, b.tool(), binmgr.Cached, binmgr.Ensure)
 		if err != nil {
-			headlessShell.err = err
+			b.err = err
 			return
 		}
 		var env []string
 		if goruntime.GOOS == "linux" {
 			lib, err := binmgr.PrepareChromeRuntime(ctx, path)
 			if err != nil {
-				headlessShell.err = fmt.Errorf("chrome-headless-shell runtime libraries: %v; %s", err, headlessShellFix)
+				b.err = fmt.Errorf("%s runtime libraries: %v; %s", b.name, err, pageBrowserFix(b.name))
 				return
 			}
 			if lib != "" {
@@ -134,9 +185,9 @@ func headlessShellPath() (string, []string, error) {
 				env = append(env, "LD_LIBRARY_PATH="+value)
 			}
 		}
-		headlessShell.path, headlessShell.env = path, env
+		b.path, b.env = path, env
 	})
-	return headlessShell.path, headlessShell.env, headlessShell.err
+	return b.path, b.env, b.err
 }
 
 // browserOpts builds the launch flags for a page-test browser.
@@ -153,7 +204,12 @@ func headlessShellPath() (string, []string, error) {
 // alternative is not a safer Linux run, it is no Linux run at all.
 func browserOpts(t testing.TB) []chromedp.ExecAllocatorOption {
 	t.Helper()
-	path, env, err := headlessShellPath()
+	return browserFor(t).opts(t)
+}
+
+func (b *pageBrowser) opts(t testing.TB) []chromedp.ExecAllocatorOption {
+	t.Helper()
+	path, env, err := b.resolve()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,28 +231,35 @@ func browserOpts(t testing.TB) []chromedp.ExecAllocatorOption {
 	if goruntime.GOOS == "linux" {
 		opts = append(opts, chromedp.NoSandbox)
 	}
+	if b == fullBrowser {
+		// The full browser has a window mode; --headless=new is the
+		// windowless one (the bare --headless from chromedp's defaults is
+		// not, from Chrome 132 on). No keychain and no password store, so it
+		// never asks the owner for a password.
+		opts = append(opts,
+			chromedp.Flag("headless", "new"),
+			chromedp.Flag("use-mock-keychain", true),
+			chromedp.Flag("password-store", "basic"))
+	}
 	return opts
 }
 
-var sharedBrowser struct {
-	mu       sync.Mutex
-	root     context.Context
-	stop     func()
-	sockDir  string
-	launches int
-}
-
-// sharedRoot returns the first tab of the program's browser, starting the
-// browser on first use and again if it died.
+// sharedRoot returns the first tab of the test's browser program, starting
+// it on first use and again if it died.
 func sharedRoot(t testing.TB) context.Context {
 	t.Helper()
-	sharedBrowser.mu.Lock()
-	defer sharedBrowser.mu.Unlock()
-	if sharedBrowser.root != nil && sharedBrowser.root.Err() == nil {
-		return sharedBrowser.root
+	return browserFor(t).sharedRoot(t)
+}
+
+func (b *pageBrowser) sharedRoot(t testing.TB) context.Context {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.root != nil && b.root.Err() == nil {
+		return b.root
 	}
-	stopSharedBrowserLocked()
-	opts := browserOpts(t)
+	b.stopLocked()
+	opts := b.opts(t)
 	// The browser outlives the test that starts it, so its profile and
 	// temporary files must not sit in that test's TempDir or a TMPDIR it set.
 	// On Linux the directory is under /tmp as well: Chrome's Unix socket
@@ -209,7 +272,7 @@ func sharedRoot(t testing.TB) context.Context {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sharedBrowser.sockDir = dir
+	b.sockDir = dir
 	opts = append(opts, chromedp.UserDataDir(filepath.Join(dir, "profile")))
 	if goruntime.GOOS == "linux" {
 		opts = append(opts, chromedp.Env("TMPDIR="+dir))
@@ -223,35 +286,35 @@ func sharedRoot(t testing.TB) context.Context {
 	if err := chromedp.Run(root); err != nil {
 		stopRoot()
 		stopAlloc()
-		t.Fatalf("start the shared chrome-headless-shell: %v", err)
+		t.Fatalf("start the shared %s: %v", b.name, err)
 	}
-	sharedBrowser.root = root
-	sharedBrowser.stop = func() { stopRoot(); stopAlloc() }
-	sharedBrowser.launches++
+	b.root = root
+	b.stop = func() { stopRoot(); stopAlloc() }
+	b.launches++
 	return root
 }
 
-func stopSharedBrowserLocked() {
-	if sharedBrowser.stop != nil {
-		sharedBrowser.stop()
+func (b *pageBrowser) stopLocked() {
+	if b.stop != nil {
+		b.stop()
 	}
-	if sharedBrowser.sockDir != "" {
-		_ = os.RemoveAll(sharedBrowser.sockDir)
+	if b.sockDir != "" {
+		_ = os.RemoveAll(b.sockDir)
 	}
-	sharedBrowser.root, sharedBrowser.stop, sharedBrowser.sockDir = nil, nil, ""
+	b.root, b.stop, b.sockDir = nil, nil, ""
 }
 
-func closeSharedBrowser() {
-	sharedBrowser.mu.Lock()
-	defer sharedBrowser.mu.Unlock()
-	stopSharedBrowserLocked()
+func (b *pageBrowser) close() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stopLocked()
 }
 
-// newTestTab opens a tab in a fresh browser context of the shared browser. The
-// context has its own cookies and storage; tabs the test opens from it (with
-// chromedp.NewContext(tab) or window.open) stay in it. The returned cancel
-// closes the tab and disposes the context; it is also registered with
-// t.Cleanup, so callers may ignore it.
+// newTestTab opens a tab in a fresh browser context of the test's shared
+// browser. The context has its own cookies and storage; tabs the test opens
+// from it (with chromedp.NewContext(tab) or window.open) stay in it. The
+// returned cancel closes the tab and disposes the context; it is also
+// registered with t.Cleanup, so callers may ignore it.
 func newTestTab(t testing.TB) (context.Context, context.CancelFunc) {
 	t.Helper()
 	tab, cancel := chromedp.NewContext(sharedRoot(t), chromedp.WithNewBrowserContext())
