@@ -81,7 +81,7 @@ func postRoomRelay(ref, member, text string, origin RoomRelayOrigin, client *Roo
 			// A chat room's post carries its FIXED To line (A-236/A-237), so a
 			// relayed page post is answered by the room's addressees exactly
 			// like a direct one.
-			event.To, event.AlsoTo = st.chatAddressLine()
+			event.To, event.AlsoTo = st.chatAddressFor(event.Text)
 		} else {
 			if containsFold(st.ChatCc, event.Speaker) {
 				return Event{}, chatCcRefusal(st, event.Speaker)

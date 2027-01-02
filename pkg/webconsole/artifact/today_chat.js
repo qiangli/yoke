@@ -56,7 +56,11 @@
   #today-chat-card .tc-tabs:has(#today-chat-terminal[hidden]) button {background:transparent;padding:0;cursor:default}
   .tc-idle {padding:16px;gap:12px;align-items:flex-start}
   .tc-idle p {margin:0}
-  #today-chat-card.tc-watching > :not(#today-chat-head,#today-chat-to,.tc-pop,.tc-viewer){display:none}
+  #today-chat-card.tc-watching > :not(#today-chat-back,#today-chat-head,#today-chat-to,.tc-pop,.tc-viewer){display:none}
+  #today-chat-back{display:flex;align-items:center;gap:8px;flex:none;min-width:0;padding:6px 12px;border-bottom:1px solid var(--border);font-size:13px}
+  #today-chat-back[hidden]{display:none}
+  #today-chat-card #today-chat-back button{flex:none;border:1px solid var(--border);border-radius:8px;padding:4px 10px;font-size:13px;font-weight:600}
+  #today-chat-back span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted-foreground)}
   .tc-viewer {display:flex;flex-direction:column;min-height:0;flex:1;overflow:hidden;border-radius:0 0 13px 13px}
   .tc-screen {flex:1;overflow:auto;min-height:0;background:#1b1b1f;padding:6px}
   .tc-screen > .xterm {width:max-content;height:fit-content}
@@ -137,6 +141,8 @@
   @media (hover:hover){.tc-time:hover::after{display:block}}
   #today-chat-form {display:flex;gap:8px;align-items:end;border:1px solid var(--border);margin:12px 16px 16px;padding:9px;border-radius:12px}
   #today-chat-form:focus-within{border-color:var(--primary)}
+  #today-chat-mention{margin:10px 16px -4px;font-size:.85rem;color:var(--muted-foreground);overflow-wrap:anywhere}
+  #today-chat-mention:has(+ #today-chat-form[hidden]){display:none}
   #today-chat-input {flex:1;resize:none;padding:4px;min-width:0;outline:none}
   #today-chat-card #today-chat-send{background:var(--primary);color:var(--on-accent,white);font-weight:600;padding:7px 15px}
   #today-chat-launch,#today-chat-notice:not(:empty){padding:8px 16px 0;font-size:14px}
@@ -192,8 +198,10 @@
   .tc-room-heading{display:block;padding:8px 10px 4px;border-top:1px solid var(--border);margin-top:4px;color:var(--muted-foreground);font-size:12px;font-weight:600}
   #today-chat-card .tc-room-row{display:flex;gap:10px;align-items:center;text-align:left;width:100%;padding:10px}
   #today-chat-card .tc-room-row[aria-current=true]{background:var(--muted)}
+  #today-chat-card .tc-new .tc-label,#today-chat-card .tc-new .tc-room-title{font-weight:700}
   .tc-room-row[aria-current=true]::after{content:'✓';margin-left:auto}
   .tc-room-title{font-size:14px;font-weight:600}
+  #today-chat-team-hint{padding:4px 16px 0;color:var(--muted-foreground);font-size:13px}
   `));
   const account = slot.dataset.hosted;
   // The hub sets data-terminal="off" when the browser terminal is off.
@@ -208,6 +216,9 @@
   const tabs = el('div', {class:'tc-tabs', role:'group', 'aria-label':'View'}, chat, terminal);
   const phoneHint = el('small', {}, 'Allow Terminal for this phone in Phone access on your computer.');
   phoneHint.hidden = true;
+  const teamHint = el('small', {id: 'today-chat-team-hint', role: 'status'},
+    'Allow Team in Phone access on your computer to choose people for a new group.');
+  teamHint.hidden = true;
   const viewer = el('section', {class:'tc-viewer', 'aria-label':'Agent terminal'},
     el('div', {class:'tc-controls'}, el('span', {role:'status'}), button('keyboard', 'Take the keyboard')),
     el('p', {class:'tc-partial'}, 'Showing recent output. Parts of the picture may be missing.'),
@@ -288,6 +299,9 @@
   const form = el('form', {
     id: 'today-chat-form'
   }, input, send);
+  // One quiet line above the composer when an @name reaches no one (A-274).
+  const mentionNote = el('p', {id: 'today-chat-mention', role: 'status'});
+  mentionNote.hidden = true;
   const replying = button('cancel-reply', '');
   replying.hidden = true;
   replying.onclick = () => {
@@ -301,11 +315,17 @@
   const soundBtn = button('sound', '');
   soundBtn.setAttribute('aria-label', 'Sound');
   soundBtn.title = 'Arrival sound for a new question';
+  // The way back to the meeting a participant name was tapped in (A-262).
+  const backButton = button('back-button', 'Back to the meeting');
+  const backTitle = el('span', {id: 'today-chat-back-title'});
+  const backBar = el('div', {id: 'today-chat-back', role: 'navigation', 'aria-label': 'Way back'}, backButton, backTitle);
+  backBar.hidden = true;
+  const head = el('div', {
+    id: 'today-chat-head'
+  }, tabs, soundBtn);
   const card = el('div', {
     id: 'today-chat-card'
-  }, el('div', {
-    id: 'today-chat-head'
-  }, tabs, soundBtn), to, recipients, people, historyBar, list, phoneHint, availability, notice, launch, alertHost, form, viewer, idle, off);
+  }, backBar, head, to, recipients, people, historyBar, list, phoneHint, teamHint, availability, notice, launch, alertHost, mentionNote, form, viewer, idle, off);
   slot.replaceChildren(card);
   // A question that newly starts waiting on the person shows above the
   // input (A-183/A-184). The light Needs read says what is newest; the
@@ -591,7 +611,7 @@
       const close = button('hide', '×');
       close.title = 'Close chat';
       close.setAttribute('aria-label', close.title);
-      card.firstChild.append(close);
+      head.append(close);
       function open() {
         slot.hidden = false;
         show.hidden = true;
@@ -708,7 +728,7 @@
       class: 'tc-divider'
     });
     layout.append(edge, bar);
-    card.firstChild.append(closeChat);
+    head.append(closeChat);
     let width = 0,
       min = 0,
       max = 0;
@@ -744,7 +764,7 @@
         chatIcon.setAttribute('aria-label', 'Show chat');
       }
       // The way back is in the top bar of the pane that is still open.
-      (closed === 'page' ? card.firstChild : edge).append(reopen);
+      (closed === 'page' ? head : edge).append(reopen);
       reopen.textContent = closed === 'page' ? 'Show ' + (app || 'brief') : 'Show chat';
       delete reopen.dataset.unread;
       reopen.removeAttribute('aria-label');
@@ -991,50 +1011,28 @@
       closeMenus()
     }
   });
-  // appendSafeText renders untrusted assistant output strictly as plain text
-  // plus safe http/https markdown links that show their destination address.
-  // No HTML is parsed, no images or external resources are loaded, and
-  // javascript: or other schemes remain inert text.
-  const linkRe = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
-
+  // Chat text is drawn as plain text; http, https and bashy:// addresses become
+  // links through the one shared function (chat_link.js, window.bashyLinkText),
+  // the same for Chat, groups and Messages on every device. Where that script
+  // is not loaded, the text stays plain. No HTML is parsed, nothing is loaded.
   function appendSafeText(parent, text) {
     const src = String(text == null ? '' : text);
-    let last = 0;
-    let m;
-    linkRe.lastIndex = 0;
-    while ((m = linkRe.exec(src)) !== null) {
-      if (m.index > last) {
-        parent.append(document.createTextNode(src.slice(last, m.index)));
-      }
-      const a = document.createElement('a');
-      a.href = m[2];
-      a.textContent = m[1] + ' (' + m[2] + ')';
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      parent.append(a);
-      last = linkRe.lastIndex;
-    }
-    if (last < src.length) {
-      parent.append(document.createTextNode(src.slice(last)));
-    }
+    if (window.bashyLinkText) return window.bashyLinkText(parent, src);
+    parent.append(document.createTextNode(src));
   }
 
   // Agents answer in Markdown. markdown-it draws it with HTML switched off, so a
-  // tag in an answer is shown and never runs; no image is loaded and only
-  // http(s) links work. Where the library is not there, the text is shown plain.
-  const markdown = window.markdownit?.({html: false, linkify: false, breaks: true}).disable('image');
-  if (markdown) markdown.validateLink = url => /^https?:\/\//i.test(url);
+  // tag in an answer is shown and never runs; no image is loaded. Its links and
+  // the addresses in its text then go through the same shared function.
+  // Where the library is not there, the text is shown plain.
+  const markdown = window.bashyLinkDrawn && window.markdownit?.({html: false, linkify: false, breaks: true}).disable('image');
+  if (markdown) markdown.validateLink = url => !!window.bashyLinkTarget(url);
 
   function appendAnswer(parent, text) {
     if (!markdown) return appendSafeText(parent, text);
     const drawn = el('template');
     drawn.innerHTML = markdown.render(String(text)).trim();
-    for (const a of drawn.content.querySelectorAll('a')) {
-      const url = a.getAttribute('href');
-      if (a.textContent !== url) a.append(' (' + url + ')');
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-    }
+    window.bashyLinkDrawn(drawn.content);
     parent.classList.add('tc-answer');
     parent.append(drawn.content);
   }
@@ -1155,6 +1153,25 @@
     }
   }
   const seen = new Map();
+  // Unread conversations as the server keeps them (8c3ab167de1b): the same on
+  // every device of the owner; opening one clears it there. For every
+  // conversation in the last successful list the server's mark decides; the
+  // page's own reply count only for chats outside it.
+  let unreadOnServer = new Set(), knownOnServer = new Set();
+  // The one ID of a direct chat: the one the server's list names it by.
+  const directID = a => {
+    if (!a) return '';
+    const ids = [a.agent_key, a.session_key].filter(Boolean).map(k => 'direct:' + k);
+    return ids.find(id => knownOnServer.has(id)) || ids[0] || '';
+  };
+  const onServer = a => knownOnServer.has(directID(a));
+  const directUnread = a => onServer(a) ? unreadOnServer.has(directID(a)) : replies(a) > seen.get(a.id);
+  function markConversationRead(id) {
+    if (!id || !unreadOnServer.has(id) || !canUseLocalRooms()) return;
+    unreadOnServer.delete(id);
+    fetch('/api/today/conversations/read', {method: 'POST', credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id})}).catch(() => {});
+  }
   const replies = a => historyFor(a).filter(m => m.role !== 'owner').length;
   const failures = new Map();
   const key = () => JSON.stringify([machine, active]);
@@ -1172,6 +1189,138 @@
   let recipientsSig = '', roomTitleSig = '';
   let roomWS = null, roomReconnect = null, roomWSEpoch = 0;
   let savedRoomID = '';
+  // A conversation chosen in Messages (A-265): today/?conversation=ID. The
+  // ID alone grants nothing; the owner's list is checked again at open.
+  let wantedConversation = '';
+  try {
+    const params = new URLSearchParams(location.search);
+    if (!account) wantedConversation = params.get('conversation') || '';
+    if (params.has('conversation')) {
+      params.delete('conversation');
+      const rest = params.toString();
+      history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+    }
+  } catch {}
+  async function openConversation(id, signal) {
+    const res = await fetch('/api/today/conversations/open?id=' + encodeURIComponent(id), {cache: 'no-store', credentials: 'same-origin',
+      signal: chatSignal(READ_TIMEOUT_MS, signal)}).catch(() => null);
+    const body = res?.ok ? await res.json().catch(() => null) : null;
+    const c = body?.conversation;
+    if (!c) return status('This conversation is not available.'), false;
+    if (c.kind === 'group') {
+      // The durable room ID, never a reusable room number.
+      const room = await fetchRoom(c.room, signal);
+      if (!room) return status('This conversation is not available.'), false;
+      setBack(null);
+      openRoom({...room, title: c.title}, {restore: true});
+      return true;
+    }
+    const a = agents.find(x => x.agent_key === c.agent_key || x.session_key === c.agent_key);
+    if (!a || c.closed) return status('This conversation is closed. Read it in Messages.'), false;
+    setBack(null);
+    markConversationRead(c.id);
+    choose(a, false);
+    return true;
+  }
+  // The way back is per tab, like the open room: {id, title} of the
+  // meeting a participant name was tapped in. It survives a reload and
+  // goes when the owner chooses an agent or a conversation by hand.
+  const backStorageKey = () => 'today.back.' + account;
+  let backTo = null;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(backStorageKey()) || 'null');
+    if (saved && typeof saved.id === 'string' && saved.id) backTo = {id: saved.id, title: String(saved.title || '')};
+  } catch {}
+  function shortTitle(text, max = 60) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    return t.length > max ? t.slice(0, max - 1).trimEnd() + '…' : t;
+  }
+  // A meeting is ended when closed or abandoned (A-266): read-only, marked
+  // closed, no composer. Its own status stays as it is.
+  const roomEnded = room => room?.status === 'closed' || room?.status === 'abandoned';
+  // The owner's renamed titles, by durable room ID, from the one record
+  // behind Messages (A-263); nothing is kept in the page. A room without a
+  // local title keeps its automatic one (meetingTitle).
+  // A read that fails, ends by time or stops halfway keeps the last good
+  // titles and marks; only a true 401/403 clears them.
+  let lastTitles = new Map();
+  async function ownerRoomTitles(signal) {
+    if (!canUseLocalRooms()) return new Map();
+    const res = await fetch('/api/today/conversations', {cache: 'no-store', credentials: 'same-origin',
+      signal: chatSignal(READ_TIMEOUT_MS, signal)}).catch(() => null);
+    if (res?.status === 401 || res?.status === 403) {
+      lastTitles = new Map();
+      unreadOnServer = new Set(), knownOnServer = new Set();
+      return lastTitles;
+    }
+    const body = res?.ok ? await res.json().catch(() => null) : null;
+    const list = Array.isArray(body?.conversations) ? body.conversations : null;
+    if (list) {
+      const titles = new Map(), unread = new Set(), known = new Set();
+      for (const c of list) {
+        if (c?.kind === 'group' && c.room && c.renamed && c.title) titles.set(c.room, String(c.title));
+        if (c?.id) known.add(String(c.id));
+        if (c?.unread && c.id) unread.add(String(c.id));
+      }
+      lastTitles = titles;
+      unreadOnServer = unread, knownOnServer = known;
+    }
+    readShown();
+    return lastTitles;
+  }
+  // What is open now, on a page the owner can see, is read now: the open
+  // group, or the direct chat shown, also the one shown when the page loads.
+  function readShown() {
+    if (document.hidden || slot.hidden) return;
+    if (roomMode === 'room' && activeRoom?.id) markConversationRead('group:' + activeRoom.id);
+    else if (!roomMode && !ended && current()) markConversationRead(directID(current()));
+  }
+  document.addEventListener('visibilitychange', readShown);
+  const titledRoom = (room, titles) => room && {...room, title: titles.get(room.id) || ''};
+  function meetingTitle(room, events = []) {
+    if (!room) return 'Conversation';
+    if (room.title) return shortTitle(room.title);
+    const first = events.find(ev => ev && ev.text && (ev.kind === 'human' || ev.role === 'owner' ||
+      (ev.kind === 'message' && room.human && ev.speaker === room.human)));
+    return shortTitle(first?.text) || recipientSummary(room.chat_to, room.chat_cc) || shortTitle(room.topic) || 'Conversation';
+  }
+  function setBack(next) {
+    backTo = next && next.id ? {id: next.id, title: next.title || ''} : null;
+    try {
+      if (backTo) sessionStorage.setItem(backStorageKey(), JSON.stringify(backTo));
+      else sessionStorage.removeItem(backStorageKey());
+    } catch {}
+    drawBack();
+  }
+  function drawBack() {
+    const show = !!backTo && canUseLocalRooms() && !roomMode;
+    backBar.hidden = !show;
+    // A title renamed since the tap wins over the one kept for the tab.
+    const renamed = show ? openRooms.find(r => r.id === backTo.id)?.title : '';
+    backTitle.textContent = show ? (renamed && shortTitle(renamed)) || backTo.title || 'Conversation' : '';
+    backTitle.title = backTitle.textContent;
+  }
+  async function fetchRoom(id, signal) {
+    const known = openRooms.find(r => r.id === id);
+    if (known) return known;
+    const res = await fetch('/meet/api/rooms/' + encodeURIComponent(id), {cache: 'no-store', credentials: 'same-origin',
+      signal: chatSignal(READ_TIMEOUT_MS, signal)}).catch(() => null);
+    if (!res?.ok) return null;
+    const body = await res.json().catch(() => null);
+    const room = body?.state || (body?.id ? body : null);
+    return room?.id === id ? titledRoom(room, await ownerRoomTitles(signal)) : null;
+  }
+  backButton.onclick = async () => {
+    const target = backTo;
+    if (!target || agent.disabled) return;
+    const room = await fetchRoom(target.id);
+    if (backTo !== target) return;
+    if (!room) {
+      setBack(null);
+      return status('This meeting is no longer available.');
+    }
+    openRoom(room, {focus: true});
+  };
   try {
     if (!account && !wanted) savedRoomID = sessionStorage.getItem(roomStorageKey()) || '';
   } catch {}
@@ -1188,8 +1337,59 @@
   function saveCurrentDraft() {
     drafts.set(activeDraftKey(), input.value);
   }
+  // The server says what this request may do with the owner's
+  // conversations (A-267): chat_read shows the list, groups and the way
+  // back; chat_write also the composer, new group and rename. The owner's
+  // computer and the directly paired phone use the same page.
+  let teamDenied = false;
   function canUseLocalRooms() {
-    return !account && !view.phone && !!view.can_start;
+    return !account && !!view.chat_read;
+  }
+  function canWriteRooms() {
+    return canUseLocalRooms() && !!view.chat_write;
+  }
+  function canWriteDirect() {
+    // A paired phone with only the chat read right reads direct chat too,
+    // without a composer (A-267). Other callers keep direct messaging.
+    return !(!account && !!view.phone && !!view.chat_read && !view.chat_write);
+  }
+  // A-268: access ended while the page is open (the phone or its right was
+  // removed, or the owner signed out). The room stream ends and titles and
+  // messages leave the page; nothing is kept for later.
+  function dropConversations() {
+    closeRoomSocket();
+    roomMode = '';
+    activeRoom = priorRoom = null;
+    roomEvents = [];
+    openRooms = [];
+    lastTitles = new Map();
+    wantedConversation = savedRoomID = '';
+    try { sessionStorage.removeItem(roomStorageKey()); } catch {}
+    view = {};
+    agents = [];
+    active = '';
+    ended = null;
+    teamDenied = false;
+    members = background = chain = [];
+    setBack(null);
+    renderRecipientsBar();
+    people.replaceChildren();
+    list.replaceChildren();
+    historyBar.hidden = true;
+    historyBar.replaceChildren();
+    rendered = roomTitleSig = '';
+    agent.textContent = 'Assistant';
+    input.value = '';
+    replying.onclick();
+    form.hidden = true;
+    newMsgBtn.hidden = true;
+    phoneHint.hidden = true;
+    teamHint.hidden = true;
+    launch.hidden = true;
+    availability.hidden = true;
+    showBadge(null);
+    closeViewer();
+    closeMenus();
   }
   function teamMembers() {
     const out = [], seenNames = new Set();
@@ -1244,7 +1444,7 @@
     return (room.chat_cc || []).some(n => String(n).toLowerCase() === low);
   }
   function roomWriters(room, events) {
-    if (!room || room.status === 'closed') return [];
+    if (!room || roomEnded(room)) return [];
     const idx = events.findLastIndex(e => e?.kind === 'human');
     if (idx < 0) return [];
     const at = postedAt(events[idx]);
@@ -1340,6 +1540,8 @@
       ws.onclose = () => {
         if (gen !== roomWSEpoch || roomMode !== 'room' || activeRoom?.id !== id) return;
         roomWS = null;
+        // The server ends the stream when access ends (A-268): ask again now.
+        load();
         roomReconnect = setTimeout(() => {
           if (gen === roomWSEpoch && roomMode === 'room' && activeRoom?.id === id && !document.hidden && !slot.hidden) {
             connectRoomSocket(id);
@@ -1396,7 +1598,8 @@
 
   function enterCompose(fromExistingRoom = false) {
     const eligibleMembers = teamMembers();
-    if (!canUseLocalRooms() || eligibleMembers.length < 2) return;
+    if (!canWriteRooms() || eligibleMembers.length < 2) return;
+    setBack(null);
     saveCurrentDraft();
     closeRoomSocket();
     closeViewer();
@@ -1478,6 +1681,8 @@
     roomRecipientsOpen = false;
     roomMode = 'room';
     activeRoom = {...room};
+    markConversationRead('group:' + room.id);
+    setBack(null);
     roomEvents = [];
     rendered = '';
     list.replaceChildren();
@@ -1504,7 +1709,11 @@
       'data-member': name,
       'aria-label': 'Open ' + nick + "'s chat with Terminal"
     }, nick);
-    open.onclick = () => openWaitingTerminal(findAgentByMember(name));
+    open.onclick = () => {
+      const a = findAgentByMember(name);
+      if (a && roomMode === 'room' && activeRoom?.id) setBack({id: activeRoom.id, title: meetingTitle(activeRoom, roomEvents)});
+      openWaitingTerminal(a);
+    };
     return open;
   }
 
@@ -1635,12 +1844,50 @@
     }
   }
 
+  // @name in a group (A-274), as the computer reads it: an @ that does not
+  // follow a letter, digit or address character (so no e-mail address), a
+  // To member by agent id or the name people see, in any case. A name that
+  // is no one, or more than one, stays text and the page says so once,
+  // before sending, with who the message goes to. It never blocks sending.
+  const mentionRe = /(?:^|[^\p{L}\p{N}_.@+\-/])@([\p{L}\p{N}][\p{L}\p{N}_.\-]*)/gu;
+  function joinNames(names) {
+    return names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+  }
+  function mentionLine(text, toList) {
+    const to = uniqueNames(toList || []);
+    if (!to.length) return '';
+    const low = x => String(x || '').trim().toLowerCase();
+    const called = [], none = [], many = [], seen = new Set();
+    for (const m of String(text || '').matchAll(mentionRe)) {
+      const name = m[1].replace(/[.\-]+$/, '');
+      if (!name || seen.has(low(name))) continue;
+      seen.add(low(name));
+      const hits = to.filter(p => low(p) === low(name) || low(teamDisplayName(p)) === low(name));
+      if (hits.length === 1) { if (!called.includes(hits[0])) called.push(hits[0]); }
+      else (hits.length ? many : none).push('@' + name);
+    }
+    if (!none.length && !many.length) return '';
+    const parts = [];
+    if (none.length) parts.push('No one here is called ' + none.join(' or ') + '.');
+    if (many.length) parts.push('More than one here is called ' + many.join(' or ') + '.');
+    parts.push('It goes to ' + joinNames((called.length ? called : to).map(teamDisplayName)) + '.');
+    return parts.join(' ');
+  }
+  function drawMentionNote() {
+    const to = roomMode === 'room' && activeRoom ? activeRoom.chat_to : isGroupCompose() ? composeTo : null;
+    const line = to ? mentionLine(input.value, to) : '';
+    if (mentionNote.textContent !== line) mentionNote.textContent = line;
+    mentionNote.hidden = !line;
+  }
   function drawRoom() {
+    drawMentionNote();
     if (!canUseLocalRooms()) return;
-    newMsgBtn.hidden = teamMembers().length < 2;
+    drawBack();
+    newMsgBtn.hidden = !canWriteRooms() || teamMembers().length < 2;
     newMsgBtn.setAttribute('aria-expanded', String(roomMode === 'compose'));
     terminal.hidden = true;
     phoneHint.hidden = true;
+    teamHint.hidden = !(view.phone && canWriteRooms() && teamDenied);
     launch.hidden = true;
     availability.hidden = true;
     showBadge(null);
@@ -1671,7 +1918,7 @@
 
     if (roomMode === 'room' && activeRoom) {
       const chatTo = uniqueNames(activeRoom.chat_to || []);
-      const closed = activeRoom.status === 'closed';
+      const closed = roomEnded(activeRoom);
       const writing = roomWriters(activeRoom, roomEvents).map(teamDisplayName);
       const state = closed ? 'closed' : writing.length ? writing.join(', ') + (writing.length > 1 ? ' are writing…' : ' is writing…') : 'open';
       const titleSig = 'room:' + state;
@@ -1681,9 +1928,10 @@
           el('span', {class: 'tc-label'}, el('strong', {id: 'today-chat-title'}, 'Conversation'), ' ',
             el('small', {class: 'tc-state' + (writing.length ? ' tc-writing' : '')}, state)));
       }
-      form.hidden = closed;
+      // Read right alone: the group reads, without a composer.
+      form.hidden = closed || !canWriteRooms();
       send.textContent = 'Send';
-      send.disabled = closed;
+      send.disabled = closed || !canWriteRooms();
       input.placeholder = chatTo.length ? 'Message ' + chatTo.map(teamDisplayName).join(', ') : 'Message';
 
       const roomKey = roomDraftKey(activeRoom.id);
@@ -1767,7 +2015,7 @@
   }
 
   newMsgBtn.onclick = () => {
-    if (!canUseLocalRooms() || agent.disabled) return;
+    if (!canWriteRooms() || agent.disabled) return;
     if (roomMode === 'compose') {
       if (priorRoom?.id) {
         drafts.set(composeDraftKey(), '');
@@ -1783,7 +2031,7 @@
   };
 
   async function postToRoom(roomID, text) {
-    if (send.disabled || agent.disabled) return;
+    if (send.disabled || agent.disabled || !canWriteRooms()) return;
     send.disabled = agent.disabled = true;
     notice.replaceChildren();
     try {
@@ -1804,11 +2052,15 @@
       }
       if (input.value === text) input.value = '';
       drafts.write(input.value);
+      drawMentionNote();
       if (body && (body.text || body.kind)) {
         body._fromPost = true;
         appendRoomEvent(body);
       }
       drawRoom();
+      // @name calls only the named participant; an unknown @name is text and
+      // the To line answers. Only a message that reached nobody says so.
+      if (body && body.kind === 'human' && !body.to && !(body.also_to || []).length) status('Nobody was called.');
     } catch {
       const retry = button('retry', 'Try again');
       // No message id: the server cannot tell a repeat, so only the owner resends.
@@ -1820,7 +2072,7 @@
   }
 
   async function createAndSendRoom(text) {
-    if (send.disabled || agent.disabled) return;
+    if (send.disabled || agent.disabled || !canWriteRooms()) return;
     const chatTo = uniqueNames(composeTo.map(canonMemberName));
     const toSet = new Set(chatTo.map(n => n.toLowerCase()));
     const chatCc = uniqueNames(composeCc.map(canonMemberName)).filter(n => !toSet.has(n.toLowerCase()));
@@ -1901,7 +2153,7 @@
     more.setAttribute('aria-label', 'Views');
     menu = el('nav', {id:'today-chat-menu', class:'tc-pop', 'aria-label':'Views'});
     more.setAttribute('aria-controls', menu.id);
-    card.firstChild.append(more);
+    head.append(more);
     people.after(menu);
     closeMenus();
     more.onclick = () => {
@@ -2175,7 +2427,8 @@
     agents = Array.from(map.values()).sort((a, b) => rank(a) - rank(b));
     for (const a of agents) {
       const count = replies(a);
-      if (!seen.has(a.id) || a.id === active) seen.set(a.id, count);
+      // A chat the server knows starts counting from here if it leaves the list.
+      if (!seen.has(a.id) || a.id === active || onServer(a)) seen.set(a.id, count);
     }
     // Keep the open list fixed under the pointer. Chat can still refresh.
     if (people.hidden) renderAgents();
@@ -2216,7 +2469,7 @@
       }
     } else if (!active) choose(agents.find(a => a.seats.includes(pending?.seat)) || drafts.agent() || agents[0], false);
     else if (current()) {
-      if (current().busy || current().stopped) {
+      if (current().busy || current().stopped || !canWriteDirect()) {
         launch.hidden = true;
         send.disabled = true;
         start = null;
@@ -2285,7 +2538,7 @@
     }
     seen.set(a.id, replies(a));
     for (const row of people.querySelectorAll('[data-agent]'))
-      if (row.dataset.agent === active) row.querySelector('.tc-unread')?.remove();
+      if (row.dataset.agent === active) row.classList.remove('tc-new'), row.querySelector('.tc-unread')?.remove();
     for (const row of people.querySelectorAll('button')) row.setAttribute('aria-current', String(row.dataset.agent ===
       active));
     rendered = '';
@@ -2295,15 +2548,16 @@
     if (leavingRoom || focus || !input.value) input.value = drafts.get(key()) ?? (a.seats.includes(pending?.seat) ? pending
       .text : '');
     send.disabled = false;
-    if (a.busy || a.stopped) {
+    if (a.busy || a.stopped || !canWriteDirect()) {
       send.disabled = true;
       start = null
     } else if (!a.seat) prepareStart(a).catch(() => {
       if (active === a.id) unavailable('Could not load sprints.')
     });
     draw();
+    drawBack();
     if (!ended && !a.stopped && failures.has(key())) showFailed();
-    if (focus) (a.busy || a.stopped ? agent : input).focus({
+    if (focus) (a.busy || a.stopped || !canWriteDirect() ? agent : input).focus({
       preventScroll: true
     });
   }
@@ -2453,6 +2707,7 @@
 
   function draw() {
     if (roomMode === 'room' || isFreshCompose()) return drawRoom();
+    drawMentionNote();
     roomTitleSig = '';
     const a = current();
     if (!a) return;
@@ -2461,14 +2716,16 @@
       lastHistoryMode = roomMode;
     }
     if (olderHistoryKey && olderHistoryKey !== key()) olderHistoryKey = '';
-    newMsgBtn.hidden = !(canUseLocalRooms() && teamMembers().length >= 2);
+    newMsgBtn.hidden = !(canWriteRooms() && teamMembers().length >= 2);
     newMsgBtn.setAttribute('aria-expanded', String(roomMode === 'compose'));
+    teamHint.hidden = !(view.phone && canWriteRooms() && teamDenied);
     renderRecipientsBar();
     terminalButton(a);
-    form.hidden = !!a.one_shot || !!a.busy || !!ended || !!a.stopped;
-    if (ended || a.stopped) {
+    const directReadOnly = !canWriteDirect();
+    form.hidden = directReadOnly || !!a.one_shot || !!a.busy || !!ended || !!a.stopped;
+    if (directReadOnly || ended || a.stopped) {
       send.disabled = true;
-      notice.replaceChildren();
+      if (ended || a.stopped) notice.replaceChildren();
     } else if (roomMode === 'compose' && !composeTo.length) {
       send.disabled = true;
     } else if (roomMode === 'compose' && composeTo.length === 1 && !a.busy && !a.stopped && !ended) {
@@ -2513,7 +2770,7 @@
     const canWatch = overdue && !terminal.hidden && !terminal.disabled && !!a.session_key;
     const recent = preview && preview.key === (a.session_key || a.window) ? preview.lines : '';
     // The day is part of it: "Today" turns into "Yesterday" at midnight.
-    const hash = JSON.stringify([new Date().toDateString(), view.assistant_turn, a.session_key, recent, showingOlder, olderCount, messages, working(a), !!ended, a.stopped, overdue, late && minutes, canWatch]);
+    const hash = JSON.stringify([new Date().toDateString(), view.assistant_turn, a.session_key, recent, showingOlder, olderCount, messages, working(a), !!ended, a.stopped, directReadOnly, overdue, late && minutes, canWatch]);
     if (rendered === hash) return;
     const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
     rendered = hash;
@@ -2529,7 +2786,7 @@
       });
       (own ? appendSafeText : appendAnswer)(box, m.text || '');
       if (m.recipient) box.append(el('div', {class:'tc-who'}, 'To ' + m.recipient));
-      if (m.update_id && !ended && !a.stopped && a.seats.includes(m.seat)) {
+      if (m.update_id && !directReadOnly && !ended && !a.stopped && a.seats.includes(m.seat)) {
         const reply = el('button', {type:'button', class:'tc-msg-retry'}, 'Reply to ' + (m.speaker || a.nick));
         reply.onclick = () => {
           replying.dataset.update = m.update_id;
@@ -2539,7 +2796,7 @@
         };
         box.append(reply);
       }
-      if (m.status === 'error' && last && !ended && !a.stopped) {
+      if (m.status === 'error' && last && !directReadOnly && !ended && !a.stopped) {
         const text = last,
           retry = el('button', {
             type: 'button',
@@ -2590,7 +2847,7 @@
     else if (working(a)) list.append(el('div', {
       class: 'tc-empty'
     }, a.nick + ' is working…'));
-    else if (!messages.length && !ended && !a.stopped) list.append(el('div', {
+    else if (!messages.length && !directReadOnly && !ended && !a.stopped) list.append(el('div', {
       class: 'tc-empty'
     }, olderCount > 0 ? 'No messages in the last 24 hours.' : 'Write to ' + a.nick + ' below.'));
     if (!account && !view.phone && !ended && !a.stopped && a.seat === 'assistant' && a.session_key && view.assistant_turn) {
@@ -2640,9 +2897,11 @@
   }
   const schedule = (working, retry) => {
     clearTimeout(timer);
-    // Retry quickly after a failed read; the usual cadence is unchanged.
+    // Retry quickly after a failed read; the usual cadence is unchanged. On a
+    // paired phone the existing poll is at most 4s so removal clears within
+    // 5s while visible (A-268).
     timer = setTimeout(() => document.hidden || slot.hidden ? schedule(false) : load(),
-      retry ? 2000 : working ? (account ? 4000 : 1500) : (agents.some(a => a.running) ? 4000 : 15000))
+      retry ? 2000 : working ? (account ? 4000 : 1500) : (view.phone || agents.some(a => a.running) ? 4000 : 15000))
   };
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && !slot.hidden && !send.disabled) load();
@@ -2661,6 +2920,7 @@
       if (n !== epoch) return;
       if (account) computers(res);
       if (!res.ok) {
+        if (!account && (res.status === 401 || res.status === 403)) dropConversations();
         failure(data, load);
         schedule(false);
         return
@@ -2670,13 +2930,17 @@
       card.classList.remove('tc-locked');
       view = data;
       noteReplies(data.messages);
-      const wantTeam = !account && data.can_start, wantRooms = canUseLocalRooms();
-      if (!wantTeam) members = background = chain = [];
+      const wantTeam = !account && !!(data.can_start || data.chat_write), wantRooms = canUseLocalRooms();
+      if (!wantTeam) {
+        teamDenied = false;
+        members = background = chain = [];
+      }
       if (!wantRooms) openRooms = [];
       // Draw the saved conversation now; team and rooms follow side by side,
       // so slow side reads never hold back the answer. The first draw waits
       // for a team list, which says who can be chosen (at most one time limit).
-      const restoring = wantRooms && savedRoomID && !wanted && !roomMode;
+      // A conversation chosen in Messages or a saved room is drawn once found.
+      const restoring = wantRooms && !wanted && ((savedRoomID && !roomMode) || !!wantedConversation);
       if (!restoring && (!wantTeam || teamKnown)) {
         roster();
         openDiscuss();
@@ -2687,11 +2951,15 @@
           signal: chatSignal(READ_TIMEOUT_MS, ctl.signal)})
         .then(r => r.ok ? r.json().then(body => ({body}), () => null) : {denied: r.status === 401 || r.status === 403})
         .catch(() => null);
-      const [team, rooms] = await Promise.all([wantTeam ? side('/api/team') : null, wantRooms ? side('/meet/api/rooms') : null]);
+      const [team, rooms, titles] = await Promise.all([wantTeam ? side('/api/team') : null,
+        wantRooms ? side('/meet/api/rooms') : null, wantRooms ? ownerRoomTitles(ctl.signal) : null]);
       if (n !== epoch) return;
       if (wantTeam && (team?.denied || team?.body)) teamKnown = true;
-      if (wantTeam && team?.denied) members = background = chain = [];
-      else if (wantTeam && team?.body) {
+      if (wantTeam && team?.denied) {
+        teamDenied = !!data.phone;
+        members = background = chain = [];
+      } else if (wantTeam && team?.body) {
+        teamDenied = false;
         // Assignment and starting a session are separate owner actions.
         ({members = [], chain = [], background = []} = team.body || {});
         members ||= [];
@@ -2700,8 +2968,20 @@
       }
       if (wantRooms && rooms?.denied) openRooms = [];
       else if (wantRooms && Array.isArray(rooms?.body))
-        openRooms = rooms.body.filter(r => r && r.id && r.status !== 'closed' && Array.isArray(r.chat_to) && r.chat_to.length > 0);
+        openRooms = rooms.body.filter(r => r && r.id && !roomEnded(r) && Array.isArray(r.chat_to) && r.chat_to.length > 0)
+          .map(r => titledRoom(r, titles));
       if (wantRooms) {
+        if (wantedConversation && !wanted) {
+          const id = wantedConversation;
+          wantedConversation = savedRoomID = '';
+          roster();
+          if (await openConversation(id, ctl.signal)) {
+            if (n !== epoch) return;
+            schedule(data.working || agents.some(working));
+            return;
+          }
+          if (n !== epoch) return;
+        }
         if (savedRoomID && !wanted && !roomMode) {
           const targetID = savedRoomID;
           savedRoomID = '';
@@ -2711,12 +2991,13 @@
             if (oneRes?.ok) {
               const oneData = await oneRes.json().catch(() => null);
               found = oneData?.state || (oneData?.id ? oneData : null);
+              if (found?.id === targetID) found = titledRoom(found, await ownerRoomTitles(ctl.signal));
             } else if (oneRes?.status === 404) {
               try { sessionStorage.removeItem(roomStorageKey()); } catch {}
             }
           }
           if (n !== epoch) return;
-          if (found?.id && found.status !== 'closed') {
+          if (found?.id && !roomEnded(found)) {
             openRoom(found, {restore: true});
             roster();
             schedule(data.working || agents.some(working));
@@ -2726,6 +3007,9 @@
       }
       roster();
       openDiscuss();
+      // The chat the settled page shows counts as opened (not one passed on
+      // the way to a wanted conversation).
+      readShown();
       if (data.needs_assistant && account && current()?.seat === 'assistant') status(
         'Choose an assistant on your computer.');
       else if (!roomMode && pending?.auto && !send.disabled && current()?.seats.includes(pending.seat))
@@ -2755,8 +3039,10 @@
     for (const a of agents) {
       const row = choiceRow(...label(a, true));
       row.dataset.agent = a.id;
-      if (replies(a) > seen.get(a.id))
+      if (directUnread(a)) {
+        row.classList.add('tc-new');
         row.append(el('strong', {class:'tc-unread'}, 'Unread'));
+      }
       row.setAttribute('aria-current', String(!roomMode && a.id === active));
       row.onclick = () => {
         const latest = agents.find(item => item.id === a.id);
@@ -2765,6 +3051,8 @@
           agent.focus();
           return status('This session has changed. Choose an agent again.');
         }
+        setBack(null);
+        markConversationRead(directID(latest));
         choose(latest);
       };
       people.append(row);
@@ -2777,11 +3065,15 @@
     if (canUseLocalRooms() && openRooms.length) {
       people.append(el('small', {class: 'tc-room-heading'}, 'Conversations'));
       for (const r of openRooms) {
-        const summary = recipientSummary(r.chat_to, r.chat_cc) || r.topic || 'Conversation';
+        const summary = (r.title && shortTitle(r.title)) || recipientSummary(r.chat_to, r.chat_cc) || r.topic || 'Conversation';
         const row = el('button', {type: 'button', class: 'tc-room-row', 'data-room': r.id},
           el('span', {class: 'tc-dot live', title: 'open', 'aria-label': 'open'}),
           el('span', {class: 'tc-label'}, el('span', {class: 'tc-room-title'}, summary)));
         row.setAttribute('aria-current', String(roomMode === 'room' && activeRoom?.id === r.id));
+        if (unreadOnServer.has('group:' + r.id)) {
+          row.classList.add('tc-new');
+          row.append(el('strong', {class: 'tc-unread'}, 'Unread'));
+        }
         row.onclick = () => openRoom(r, {focus: true});
         people.append(row);
       }
@@ -2955,7 +3247,7 @@
   }
   async function deliver(text, seat, id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join(
     '-'), draft = text) {
-    if (send.disabled || !seat || current()?.stopped || ended) return;
+    if (send.disabled || !seat || current()?.stopped || ended || !canWriteDirect()) return;
     if (loadAbort) { loadAbort.abort(); loadAbort = null; }
     send.disabled = agent.disabled = computer.disabled = true;
     epoch++;
@@ -3034,6 +3326,7 @@
   }
   input.oninput = () => {
     drafts.write(input.value);
+    drawMentionNote();
     if (pending && input.value !== pending.text) remember(null)
   };
   input.onkeydown = e => {
@@ -3042,15 +3335,18 @@
       form.requestSubmit()
     }
   };
+  // No file or media goes into a conversation: a link or a path is sent as text.
+  window.bashyRefuseFiles?.(input, text => status(text));
   form.onsubmit = e => {
     e.preventDefault();
     const text = input.value;
     if (!text.trim() || send.disabled || agent.disabled) return;
     if (roomMode === 'room' && activeRoom?.id) {
-      if (activeRoom.status === 'closed') return;
+      if (roomEnded(activeRoom) || !canWriteRooms()) return;
       return postToRoom(activeRoom.id, text);
     }
     if (roomMode === 'compose') {
+      if (!canWriteRooms()) return;
       if (!composeTo.length) {
         status('Choose at least one team member in To.');
         return;
@@ -3084,6 +3380,7 @@
       }
       draw();
     }
+    if (!canWriteDirect()) return;
     const a = current();
     if (a?.one_shot || a?.stopped || ended) return;
     if (!a) {

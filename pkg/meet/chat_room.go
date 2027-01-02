@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -320,4 +321,66 @@ func ChatRoom(ref string) bool {
 		return true
 	}
 	return st.DMRole != "" || stateRequiresGroupReadOnly(st)
+}
+
+// mentionRe finds @name in a person's message: an @ that does not follow a
+// letter, digit or address character, so an e-mail address (ada@example.com)
+// is never an @name.
+var mentionRe = regexp.MustCompile(`(?:^|[^\p{L}\p{N}_.@+\-/])@([\p{L}\p{N}][\p{L}\p{N}_.\-]*)`)
+
+// mentionNick is the name people see for a seat (Sasha), from the fleet's
+// labels; a variable so a test can name its fixtures.
+var mentionNick = func() func(string) string {
+	labels := fleet.Labels()
+	return func(seat string) string { return labels(seat).Nick }
+}
+
+// chatMentions answers the seats a person's message names with @name, in
+// order and once each, and the names that are no one who answers in this
+// group, or more than one. A name is the agent id or the name people see,
+// in any case. Only the To line can be called: the owner dropped Cc, so a
+// Cc reader named with @ stays text (A-274).
+func chatMentions(st *State, text string) (seats, unknown []string) {
+	found := mentionRe.FindAllStringSubmatch(text, -1)
+	if len(found) == 0 {
+		return nil, nil
+	}
+	nick := mentionNick()
+	seen := map[string]bool{}
+	for _, m := range found {
+		name := strings.TrimRight(m[1], ".-")
+		if name == "" {
+			continue
+		}
+		var matches []string
+		for _, p := range st.ChatTo {
+			if fleet.SameMember(p, canonAgent(name)) || strings.EqualFold(p, name) || strings.EqualFold(strings.TrimSpace(nick(p)), name) {
+				if !containsFold(matches, p) {
+					matches = append(matches, p)
+				}
+			}
+		}
+		if len(matches) != 1 {
+			if key := "?" + strings.ToLower(name); !seen[key] {
+				seen[key] = true
+				unknown = append(unknown, name)
+			}
+			continue
+		}
+		if key := seatIdentityKey(matches[0]); !seen[key] {
+			seen[key] = true
+			seats = append(seats, matches[0])
+		}
+	}
+	return seats, unknown
+}
+
+// chatAddressFor is the addressee line of one person's message: the To
+// members it names with @name when it names any, otherwise the room's fixed
+// To line. An unknown @name stays text.
+func (s *State) chatAddressFor(text string) (string, []string) {
+	if seats, _ := chatMentions(s, text); len(seats) > 0 {
+		return seats[0], append([]string(nil), seats[1:]...)
+	}
+	return s.chatAddressLine()
 }

@@ -25,6 +25,14 @@ const el = (tag, cls, text) => {
 };
 
 const MAX_BODY = 1024;
+
+// Message text: plain text, with web and bashy:// addresses drawn as links by
+// the one shared function (chat_link.js), the same as in Chat.
+function linked(node, text) {
+  if (window.bashyLinkText) window.bashyLinkText(node, text);
+  else node.textContent = text == null ? "" : String(text);
+  return node;
+}
 const state = { posts: [], high: 0, reader: "", seen: 0, matched: 0, facets: "", members: [], membersStamp: "[]", teamDenied: false };
 
 // ---- filters live in the hash, so a filtered board is a link -----------------
@@ -94,7 +102,7 @@ function postEl(p) {
   if (chat) head.append(chat);
   card.append(head);
 
-  card.append(el("p", "body", p.body));
+  card.append(linked(el("p", "body"), p.body));
 
   const receipt = el("div", "receipt");
   receipt.hidden = true;
@@ -362,9 +370,229 @@ async function send(e) {
   }
 }
 
+// ---- conversations -----------------------------------------------------------
+//
+// The owner's conversations, drawn from the same record as
+// `bashy meet conversations --json`. Every title and name is set as text,
+// never as HTML. Selecting a row continues that exact chat in Today; an
+// ended direct chat is read here, without a composer.
+
+const cv = { list: [], stamp: "", chosen: false, editing: false, phone: false };
+let cvTimer = null, cvEpoch = 0;
+
+function scheduleConversations() {
+  clearTimeout(cvTimer);
+  // On a paired phone poll at most every 4s so removal clears within 5s (A-268);
+  // desktop keeps its 5s interval.
+  cvTimer = setTimeout(() => {
+    if ($("mb-conversations").hidden || document.hidden) return scheduleConversations();
+    loadConversations();
+  }, cv.phone ? 4000 : 5000);
+}
+
+function postFilterInHash() {
+  const f = readHash();
+  return !!(f.from || f.to || f.topic || f.q || f.unread);
+}
+
+function showTab(name, remember) {
+  const posts = name === "posts";
+  $("tab-posts").setAttribute("aria-selected", String(posts));
+  $("tab-conversations").setAttribute("aria-selected", String(!posts));
+  $("tab-posts").tabIndex = posts ? 0 : -1;
+  $("tab-conversations").tabIndex = posts ? -1 : 0;
+  $("mb-posts").hidden = !posts;
+  $("mb-conversations").hidden = posts;
+  $("mb-foot").hidden = !posts;
+  if (remember) {
+    cv.chosen = true;
+    try { sessionStorage.setItem("mb.tab", name); } catch (_) {}
+  }
+  if (!posts) loadConversations();
+}
+
+function recipientsText(c) {
+  let who = (c.recipients || []).join(", ");
+  if ((c.cc || []).length) who += (who ? " · " : "") + "Cc " + c.cc.join(", ");
+  return who;
+}
+
+// Opening a conversation ends its bold on every device of the owner: the
+// mark is kept on the computer, not in this browser.
+function markRead(c) {
+  if (!c.unread) return;
+  c.unread = false;
+  fetch(url("api/today/conversations/read"), {
+    method: "POST", credentials: "same-origin", keepalive: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: c.id }),
+  }).catch(() => {});
+}
+
+function continueConversation(c) {
+  location.href = url("today/?conversation=" + encodeURIComponent(c.id)).href;
+}
+
+function conversationRow(c) {
+  const row = el("article", "cv-row" + (c.unread ? " unread" : ""));
+  row.dataset.conversation = c.id;
+  const open = el("button", "cv-open");
+  open.type = "button";
+  open.append(el("span", "cv-title", c.title), el("span", "cv-who", recipientsText(c)));
+  open.title = c.title;
+  if (c.unread) open.append(el("span", "cv-unread", "Unread"));
+  open.addEventListener("click", () => {
+    markRead(c);
+    return c.closed && c.kind === "direct" ? readClosed(c) : continueConversation(c);
+  });
+  const side = el("span", "cv-side");
+  if (c.closed) side.append(el("span", "cv-closed", "Closed"));
+  side.append(el("time", "cv-at", when(c.last_activity)));
+  side.lastChild.dateTime = c.last_activity || "";
+  // Rename needs the write right; the server says so with the list.
+  if (cv.canWrite) {
+    const rename = el("button", "cv-rename", "Rename");
+    rename.type = "button";
+    rename.setAttribute("aria-label", "Rename " + c.title);
+    rename.addEventListener("click", () => editTitle(row, c));
+    side.append(rename);
+  }
+  row.append(open, side);
+  return row;
+}
+
+// Rename changes only the owner's local title: no message, order or ID
+// changes and nothing is sent. An empty title brings back the automatic one.
+function editTitle(row, c) {
+  if (row.querySelector(".cv-edit")) return;
+  const form = el("form", "cv-edit");
+  const input = el("input");
+  input.value = c.title;
+  input.maxLength = 80;
+  input.setAttribute("aria-label", "Title");
+  const save = el("button", "btn primary", "Save");
+  save.type = "submit";
+  const cancel = el("button", "btn", "Cancel");
+  cancel.type = "button";
+  const note = el("span", "cv-who");
+  form.append(input, save, cancel, note);
+  const close = () => { form.remove(); cv.editing = false; drawConversations(true); };
+  cancel.addEventListener("click", close);
+  input.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    save.disabled = true;
+    const res = await fetch(url("api/today/conversations/title"), {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: c.id, title: input.value }),
+    }).catch(() => null);
+    const d = res ? await res.json().catch(() => ({})) : {};
+    save.disabled = false;
+    if (!res || !res.ok) {
+      note.textContent = d.error || "The title was not saved.";
+      return;
+    }
+    cv.list = cv.list.map((x) => (x.id === c.id ? d.conversation : x));
+    close();
+  });
+  cv.editing = true;
+  row.append(form);
+  input.focus();
+  input.select();
+}
+
+function drawConversations(force) {
+  const list = $("cv-list");
+  const stamp = JSON.stringify(cv.list);
+  if (cv.editing || (!force && stamp === cv.stamp && list.childElementCount)) return;
+  cv.stamp = stamp;
+  if (!cv.list.length) {
+    list.replaceChildren(el("p", "empty", "No conversations on this computer yet."));
+    return;
+  }
+  list.replaceChildren(...cv.list.map(conversationRow));
+}
+
+async function loadConversations() {
+  const n = ++cvEpoch;
+  clearTimeout(cvTimer);
+  try {
+    const res = await fetch(url("api/today/conversations"), { cache: "no-store", credentials: "same-origin" });
+    const d = await res.json().catch(() => ({}));
+    if (n !== cvEpoch) return;
+    if (!res.ok) {
+      // Access ended (A-268): no title stays on the page.
+      cv.list = [];
+      cv.stamp = "";
+      cv.canWrite = false;
+      cv.editing = false;
+      $("cv-list").replaceChildren();
+      $("cv-read").replaceChildren();
+      $("cv-read").hidden = true;
+      $("cv-list").hidden = false;
+      // Whoever may not see conversations here gets the board as before,
+      // unless they chose the tab themselves.
+      if (res.status === 403 && !cv.chosen) return showTab("posts", false);
+      $("cv-list").replaceChildren(el("p", "empty", d.error || "Conversations are not available here."));
+      return;
+    }
+    cv.phone = d.phone === true;
+    cv.list = Array.isArray(d.conversations) ? d.conversations : [];
+    const canWrite = d.chat_write === true;
+    const changed = canWrite !== cv.canWrite;
+    cv.canWrite = canWrite;
+    drawConversations(changed);
+  } catch (_) {
+    if (n !== cvEpoch) return;
+    $("cv-list").replaceChildren(el("p", "empty", "The console did not answer."));
+  } finally {
+    if (n === cvEpoch) scheduleConversations();
+  }
+}
+
+async function readClosed(c) {
+  const box = $("cv-read");
+  const res = await fetch(url("api/today/conversations/open?id=" + encodeURIComponent(c.id)), { cache: "no-store", credentials: "same-origin" }).catch(() => null);
+  const d = res ? await res.json().catch(() => ({})) : {};
+  if (!res || !res.ok) {
+    $("cv-list").prepend(el("p", "empty", d.error || "This conversation is not available."));
+    return;
+  }
+  const conv = d.conversation || c;
+  const back = el("button", "btn", "All conversations");
+  back.type = "button";
+  back.addEventListener("click", () => { box.hidden = true; $("cv-list").hidden = false; loadConversations(); });
+  const head = el("header");
+  head.append(back, el("h2", "", conv.title), el("span", "cv-closed", "Closed"));
+  const msgs = (d.messages || []).map((m) => {
+    const b = el("div", "cv-msg" + (m.role === "owner" ? " own" : ""));
+    b.append(el("div", "who", (m.speaker || "") + " · " + when(m.ts)), linked(el("p", "text"), m.text));
+    return b;
+  });
+  box.replaceChildren(head, el("div", "cv-who", recipientsText(conv)), ...msgs);
+  $("cv-list").hidden = true;
+  box.hidden = false;
+}
+
 // ---- wiring ------------------------------------------------------------------
 
 function init() {
+  let tab = "conversations";
+  try { tab = sessionStorage.getItem("mb.tab") || tab; } catch (_) {}
+  // A filtered board link opens Posts; a reload keeps the tab chosen.
+  let reload = false;
+  try { reload = performance.getEntriesByType("navigation")[0]?.type === "reload"; } catch (_) {}
+  if (postFilterInHash() && !reload) tab = "posts";
+  $("tab-posts").addEventListener("click", () => showTab("posts", true));
+  $("tab-conversations").addEventListener("click", () => showTab("conversations", true));
+  addEventListener("hashchange", () => { if (postFilterInHash()) showTab("posts", false); });
+  showTab(tab, false);
+  if (tab === "posts") scheduleConversations();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && cv.phone && !$("mb-conversations").hidden) loadConversations();
+  });
+
   syncControls(readHash());
   addEventListener("hashchange", onHashChange);
 
@@ -378,6 +606,7 @@ function init() {
   });
 
   $("c-body").addEventListener("input", countBody);
+  window.bashyRefuseFiles?.($("c-body"), (text) => { $("c-result").textContent = text; });
   $("c-body").addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") $("mb-composer").requestSubmit();
   });

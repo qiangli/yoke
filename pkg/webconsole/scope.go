@@ -163,6 +163,9 @@ func (s *server) scopeAllows(scope []string, path string) bool {
 		return set["today"]
 	case "/api/today/chat/messages":
 		return hasTodayReadScope(set)
+	case "/api/today/conversations", "/api/today/conversations/open", "/api/today/conversations/title", "/api/today/conversations/read":
+		// The handler asks chatAccess (read, or read and write) on each call.
+		return set[scopeTodayChatRead]
 	case "/api/today/chat/projects":
 		return set["today"] && set["team"]
 	case "/api/today/chat/session":

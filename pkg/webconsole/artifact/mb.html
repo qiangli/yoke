@@ -23,6 +23,17 @@
 </header>
 
 <main id="mb-page">
+  <nav id="mb-tabs" role="tablist" aria-label="Messages">
+    <button id="tab-conversations" class="mb-tab" role="tab" type="button" aria-controls="mb-conversations">Conversations</button>
+    <button id="tab-posts" class="mb-tab" role="tab" type="button" aria-controls="mb-posts">Posts</button>
+  </nav>
+
+  <section id="mb-conversations" role="tabpanel" aria-labelledby="tab-conversations">
+    <div id="cv-list" aria-live="polite"></div>
+    <section id="cv-read" aria-label="Closed conversation" hidden></section>
+  </section>
+
+  <div id="mb-posts" role="tabpanel" aria-labelledby="tab-posts">
   <section id="mb-filters">
     <label>From <select id="f-from"><option value="">anyone</option></select></label>
     <label>To <select id="f-to"><option value="">anyone</option></select></label>
@@ -50,6 +61,7 @@
       <button id="c-send" class="btn primary" type="submit">Post</button>
     </div>
   </form>
+  </div>
 
   <footer id="mb-foot"></footer>
 </main>

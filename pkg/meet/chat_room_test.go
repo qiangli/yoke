@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1080,5 +1081,61 @@ func TestChatRoomNamesConversations(t *testing.T) {
 		if got := ChatRoom(ref); got != want {
 			t.Errorf("ChatRoom(%q) = %v, want %v", ref, got, want)
 		}
+	}
+}
+
+// A-274 (8c3ab167de1b part 2): in a group, @name in a person's message calls
+// exactly the named To members for this message, by agent id or by the name
+// people see, in any case; the others read and stay silent, and the next
+// message without @name goes to the To line as before. An unknown or Cc
+// @name (the owner dropped Cc) and an e-mail address are plain text: the To
+// line answers. An agent's own @name starts nobody
+// (TestRoomAgentReplyStartsNoOtherAgent).
+func TestRoomMentionCallsOne(t *testing.T) {
+	chatRoomEnv(t)
+	seatEverything(t)
+	withFakeAgent(t, "mention answer")
+	old := mentionNick
+	t.Cleanup(func() { mentionNick = old })
+	mentionNick = func() func(string) string {
+		return func(seat string) string { return map[string]string{fixtureToA: "Sasha", fixtureToB: "Reed"}[seat] }
+	}
+	srv := serveTest(t)
+	st := createChatRoomForTest(t, srv, "", []string{fixtureToA, fixtureToB}, []string{fixtureCc})
+	post := func(text string) Event {
+		t.Helper()
+		resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": text})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("post %q: %d (%s)", text, resp.StatusCode, raw)
+		}
+		var ev Event
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			t.Fatal(err)
+		}
+		awaitAnswers(t, &st)
+		return ev
+	}
+	turns := func() string {
+		n := func(seat string) string { return strconv.Itoa(len(turnsBy(t, st.ID, seat))) }
+		return n(fixtureToA) + "," + n(fixtureToB) + "," + n(fixtureCc)
+	}
+	line := func(ev Event) string { return strings.Join(append([]string{ev.To}, ev.AlsoTo...), ",") }
+	everyone := fixtureToA + "," + fixtureToB
+
+	for i, c := range []struct{ text, line, turns string }{
+		{"@" + strings.ToUpper(fixtureToB) + " only you, please.", fixtureToB, "0,1,0"},
+		{"And you, @sasha?", fixtureToA, "1,1,0"},
+		{"Back to everyone.", everyone, "2,2,0"},
+		{"@nobody-here and mail " + fixtureToA + "@example.com", everyone, "3,3,0"},
+		{"@" + fixtureCc + " what about you", everyone, "4,4,0"},
+		{"@Reed and @SASHA and @reed", fixtureToB + "," + fixtureToA, "5,5,0"},
+	} {
+		if ev := post(c.text); line(ev) != c.line || turns() != c.turns {
+			t.Fatalf("%d %q: line %q turns %s, want %q and %s", i, c.text, line(ev), turns(), c.line, c.turns)
+		}
+	}
+	seats, unknown := chatMentions(&st, "hi @"+fixtureToA+", @ghost. x@"+fixtureToB+" (@Reed) @"+fixtureCc)
+	if strings.Join(seats, ",") != fixtureToA+","+fixtureToB || strings.Join(unknown, ",") != "ghost,"+fixtureCc {
+		t.Fatalf("chatMentions = %v %v", seats, unknown)
 	}
 }

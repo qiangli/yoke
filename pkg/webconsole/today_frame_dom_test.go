@@ -294,7 +294,7 @@ func TestTodayBridgeList(t *testing.T) {
 	wrap := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			isOwnChatLoad := r.URL.Path == "/api/today/chat/messages" && r.Method == http.MethodGet
-			isOwnChatScript := r.URL.Path == "/today_chat.js"
+			isOwnChatScript := r.URL.Path == "/today_chat.js" || r.URL.Path == "/chat_link.js" // the page's own scripts
 			if !isOwnChatLoad && !isOwnChatScript &&
 				(strings.Contains(r.URL.Path, "chat") || strings.Contains(r.URL.Path, "approve") || strings.Contains(r.URL.Path, "evil")) {
 				badHits.Add(1)

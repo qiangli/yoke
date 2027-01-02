@@ -638,7 +638,7 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 		// A Cc agent only reads and its answers are not taken (A-236, A-242).
 		target = ""
 		if st.humanAttendee(who) {
-			target, alsoTo = st.chatAddressLine()
+			target, alsoTo = st.chatAddressFor(text)
 		} else {
 			who = canonAgent(who)
 			if seat, ok := resolveParticipantSeat(st, who); ok {

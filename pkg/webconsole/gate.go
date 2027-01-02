@@ -338,7 +338,7 @@ func (s *server) deviceAdmits(w http.ResponseWriter, r *http.Request, deviceID s
 		return device{}, false
 	}
 	read := r.Method == http.MethodGet || r.Method == http.MethodHead
-	todayAllowedPost := r.Method == http.MethodPost && (r.URL.Path == "/api/today/chat/messages" || r.URL.Path == "/api/today/chat/session")
+	todayAllowedPost := r.Method == http.MethodPost && (r.URL.Path == "/api/today/chat/messages" || r.URL.Path == "/api/today/chat/session" || r.URL.Path == "/api/today/conversations/title" || r.URL.Path == "/api/today/conversations/read")
 	if !read && (scopeSegment(r.URL.Path) == "today" || r.URL.Path == "/today.js" || r.URL.Path == "/today_chat.js" || r.URL.Path == "/pulse.js") && !todayAllowedPost {
 		http.Error(w, "This action is available only on the computer.", http.StatusForbidden)
 		return device{}, false

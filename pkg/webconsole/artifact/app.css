@@ -571,6 +571,45 @@ body.no-needs.no-stats #top-strip { display: none !important; }
 #c-send[disabled] { opacity: .5; cursor: not-allowed; }
 
 #mb-who { font-size: .75rem; color: var(--muted-foreground); }
+
+/* Messages: Conversations first, the board's Posts beside it. One row per
+ * conversation like an email thread: title, time at right, recipients below. */
+#mb-tabs { display: flex; gap: .25rem; padding: .75rem 0 0; border-bottom: 1px solid var(--border); }
+.mb-tab {
+  font: inherit; font-size: .85rem; font-weight: 600; color: var(--muted-foreground); background: none;
+  border: 0; border-bottom: 2px solid transparent; padding: .45rem .8rem; cursor: pointer; min-height: 44px;
+}
+.mb-tab[aria-selected="true"] { color: var(--foreground); border-bottom-color: var(--primary); }
+#mb-posts, #mb-conversations { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#mb-posts[hidden], #mb-conversations[hidden], #cv-read[hidden], #cv-list[hidden] { display: none; }
+#cv-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding-top: .5rem; }
+#cv-list .empty { color: var(--muted-foreground); padding: 2rem 0; text-align: center; }
+.cv-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: .75rem; align-items: baseline;
+  padding: .6rem .5rem; border-bottom: 1px solid var(--border); color: var(--foreground);
+}
+.cv-row:hover { background: var(--muted); }
+.cv-open {
+  grid-column: 1; min-width: 0; font: inherit; text-align: left; color: inherit; background: none; border: 0;
+  padding: 0; cursor: pointer; display: flex; flex-direction: column; gap: .15rem;
+}
+.cv-title { font-weight: 400; font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-who { font-size: .78rem; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-side { grid-column: 2; display: flex; align-items: center; gap: .4rem; font-size: .75rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.cv-row.unread .cv-title { font-weight: 700; }
+.cv-unread { font-size: .7rem; font-weight: 700; color: var(--accent, currentColor); }
+@media (max-width: 560px) { .cv-side { flex-direction: column; align-items: flex-end; gap: .2rem; } .cv-row { align-items: start; } }
+.cv-closed { border: 1px solid var(--border); border-radius: .3rem; padding: 0 .35rem; font-size: .68rem; }
+.cv-rename { font: inherit; font-size: .72rem; color: var(--muted-foreground); background: none; border: 1px solid var(--border); border-radius: .35rem; padding: .1rem .4rem; cursor: pointer; }
+.cv-edit { grid-column: 1 / -1; display: flex; gap: .4rem; margin-top: .35rem; }
+.cv-edit input { flex: 1; min-width: 0; font: inherit; font-size: .85rem; color: var(--foreground); background: var(--background); border: 1px solid var(--border); border-radius: .45rem; padding: .3rem .5rem; }
+#cv-read { flex: 1; min-height: 0; overflow-y: auto; padding: .75rem 0; display: flex; flex-direction: column; gap: .5rem; }
+#cv-read header { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+#cv-read h2 { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
+.cv-msg { background: var(--card); border: 1px solid var(--border); border-radius: .5rem; padding: .45rem .65rem; max-width: 90%; }
+.cv-msg.own { align-self: flex-end; background: var(--muted); }
+.cv-msg .who { font-size: .72rem; color: var(--muted-foreground); }
+.cv-msg .text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; margin: .15rem 0 0; }
 #mb-foot { flex: none; padding-top: .5rem; font-size: .72rem; color: var(--muted-foreground); }
 
 /* ---- the steward board (board.html) ----
