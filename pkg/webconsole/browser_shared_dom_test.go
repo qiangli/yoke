@@ -98,6 +98,7 @@ type pageBrowser struct {
 	err  error
 
 	mu       sync.Mutex
+	out      *tailBuffer // the running process's own output, last part
 	root     context.Context
 	stop     func()
 	sockDir  string
@@ -270,7 +271,7 @@ func (b *pageBrowser) sharedRoot(t testing.TB) context.Context {
 		return b.root
 	}
 	if b.launches > 0 {
-		t.Logf("the shared %s stopped (%v); starting it again", b.name, b.root.Err())
+		t.Logf("the shared %s stopped (%v); starting it again. Its last output:\n%s", b.name, b.root.Err(), b.lastOutput())
 	}
 	b.stopLocked()
 	opts := b.opts(t)
@@ -291,6 +292,8 @@ func (b *pageBrowser) sharedRoot(t testing.TB) context.Context {
 	if goruntime.GOOS == "linux" {
 		opts = append(opts, chromedp.Env("TMPDIR="+dir))
 	}
+	b.out = &tailBuffer{max: 4096}
+	opts = append(opts, chromedp.CombinedOutput(b.out))
 	alloc, stopAlloc := chromedp.NewExecAllocator(context.Background(), opts...)
 	root, stopRoot := chromedp.NewContext(alloc)
 	// The first Run must be on root itself: chromedp ties the browser process
@@ -330,6 +333,14 @@ func (b *pageBrowser) stopLocked() {
 		_ = os.RemoveAll(b.sockDir)
 	}
 	b.root, b.stop, b.sockDir = nil, nil, ""
+}
+
+// lastOutput is the end of the running (or last) process's own output.
+func (b *pageBrowser) lastOutput() string {
+	if b.out == nil {
+		return ""
+	}
+	return b.out.String()
 }
 
 func (b *pageBrowser) close() {
@@ -394,7 +405,11 @@ func (b *pageBrowser) newTab(t testing.TB) (context.Context, context.CancelFunc)
 	var once sync.Once
 	return tab, func() {
 		once.Do(func() {
-			closeTab()
+			// chromedp.Cancel waits until the tab is closed; the plain
+			// cancel func closes it later, racing the dispose below.
+			if err := chromedp.Cancel(tab); err != nil {
+				closeTab()
+			}
 			dispose()
 		})
 	}
