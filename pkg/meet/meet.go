@@ -79,7 +79,7 @@ func NewMeetCmd() *cobra.Command {
 		newPollCmd(), newAskCmd(), newInviteCmd(), newKickCmd(),
 		newConvergeCmd(), newCloseCmd(), newAbandonCmd(), newAmendCmd(), newApplyCmd(), newAdoptCmd(), newOutcomeCmd(),
 		newShowCmd(), newContributionsCmd(), newListCmd(), newResumeCmd(), newReferenceCmd(),
-		newObserveCmd(), newServeCmd(), newSayCmd(), newRouteCmd(), newBriefCmd(), newShapeCmd(),
+		newObserveCmd(), newServeCmd(), newSayCmd(), newRouteCmd(), newBriefCmd(), newShapeCmd(), newConversationsCmd(),
 	)
 	return cmd
 }
