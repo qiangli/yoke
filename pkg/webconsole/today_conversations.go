@@ -99,3 +99,31 @@ func (s *server) handleConversationTitle(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversation": c})
 }
+
+// POST /api/today/conversations/read {"id"} records that the owner opened the
+// conversation: it is no longer bold on any of the owner's devices. Reading
+// is enough; nothing is sent and no message changes.
+func (s *server) handleConversationRead(w http.ResponseWriter, r *http.Request) {
+	owner, ok := s.conversationOwner(w, r, false)
+	if !ok {
+		return
+	}
+	var body struct {
+		ID string `json:"id"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Send an id."})
+		return
+	}
+	c, err := meet.MarkConversationRead(owner, strings.TrimSpace(body.ID))
+	if errors.Is(err, meet.ErrNoConversation) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "This conversation is not available."})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "The conversation could not be marked read."})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversation": c})
+}

@@ -35,6 +35,11 @@ type Conversation struct {
 	Cc           []string  `json:"cc,omitempty"`
 	LastActivity time.Time `json:"last_activity"`
 	Closed       bool      `json:"closed"`
+	// Unread: something new from another speaker since the owner last
+	// opened it on any device (kept here, not in a browser).
+	Unread bool `json:"unread"`
+	// lastOwn: the latest line is the owner's own.
+	lastOwn bool
 	// Exactly one of these says where the conversation continues.
 	Room     string `json:"room,omitempty"`      // group: the meeting's durable id
 	AgentKey string `json:"agent_key,omitempty"` // direct: the agent's key in Today
@@ -98,6 +103,10 @@ func Conversations(owner string) ([]Conversation, error) {
 	if err != nil {
 		return nil, err
 	}
+	marks, err := readConversationMarks(owner)
+	if err != nil {
+		return nil, err
+	}
 	out := []Conversation{}
 	for _, st := range sessions {
 		switch {
@@ -115,6 +124,7 @@ func Conversations(owner string) ([]Conversation, error) {
 		if t := titles[out[i].ID]; t != "" {
 			out[i].Title, out[i].Renamed = t, true
 		}
+		out[i].Unread = !out[i].lastOwn && out[i].LastActivity.After(marks[out[i].ID])
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if !out[i].LastActivity.Equal(out[j].LastActivity) {
@@ -151,12 +161,14 @@ func groupConversation(st *State) Conversation {
 		ID: "group:" + st.ID, Kind: "group", Recipients: to, Cc: cc,
 		LastActivity: st.Created, Room: st.ID,
 		Closed: st.Status == "closed" || st.Status == "abandoned",
+		lastOwn: true, // the owner started it; nothing new yet
 	}
 	events, _ := readRoomTranscript(st.ID)
 	first := ""
 	for _, e := range events {
-		if e.TS.After(c.LastActivity) {
+		if !e.TS.Before(c.LastActivity) {
 			c.LastActivity = e.TS
+			c.lastOwn = e.Kind == "human"
 		}
 		if first == "" && e.Kind == "human" && strings.TrimSpace(e.Text) != "" {
 			first = e.Text
@@ -200,10 +212,13 @@ func directConversations(st *State) ([]Conversation, error) {
 		if seat != "" {
 			c.Seat = seat
 		}
-		if e.TS.After(c.LastActivity) {
-			c.LastActivity = e.TS
-		}
 		owner := e.Role == "user" || e.Role == "owner"
+		if !e.TS.Before(c.LastActivity) {
+			c.LastActivity = e.TS
+			if e.Role != "system" {
+				c.lastOwn = owner
+			}
+		}
 		if owner && firstQ[key] == "" && strings.TrimSpace(e.Text) != "" {
 			firstQ[key] = e.Text
 		}
@@ -370,6 +385,95 @@ func RenameConversation(owner, id, title string) (Conversation, error) {
 	return c, nil
 }
 
+// --- read marks ----------------------------------------------------------------
+
+// The owner's read marks: one 0600 file beside the titles, keyed by owner and
+// conversation ID, holding the last activity the owner has seen. Every device
+// of the owner reads and moves the same mark.
+func conversationMarksPath() (string, error) {
+	base, err := baseDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "conversation-read.json"), nil
+}
+
+func readAllConversationMarks() (map[string]map[string]time.Time, error) {
+	path, err := conversationMarksPath()
+	if err != nil {
+		return nil, err
+	}
+	all := map[string]map[string]time.Time{}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return all, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(b, &all); err != nil || all == nil {
+		return nil, fmt.Errorf("meet: conversation read marks %s cannot be read; it was left as it is: repair it or remove it (only the bold marks are lost)", path)
+	}
+	return all, nil
+}
+
+func readConversationMarks(owner string) (map[string]time.Time, error) {
+	all, err := readAllConversationMarks()
+	if err != nil {
+		return nil, err
+	}
+	if m := all[roleDMHuman(owner)]; m != nil {
+		return m, nil
+	}
+	return map[string]time.Time{}, nil
+}
+
+// MarkConversationRead records that the owner has seen one of their own
+// conversations up to its last activity now. It sends nothing and changes no
+// message; a mark never moves back.
+func MarkConversationRead(owner, id string) (Conversation, error) {
+	c, err := OwnerConversation(owner, id)
+	if err != nil {
+		return Conversation{}, err
+	}
+	path, err := conversationMarksPath()
+	if err != nil {
+		return Conversation{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return Conversation{}, err
+	}
+	l, err := lockfile.AcquireWithin(path+".lock", 5*time.Second, lockfile.Holder{Intent: "mark a conversation read"})
+	if err != nil {
+		return Conversation{}, err
+	}
+	defer func() { _ = l.Release() }()
+	all, err := readAllConversationMarks()
+	if err != nil {
+		return Conversation{}, err
+	}
+	who := roleDMHuman(owner)
+	if all[who] == nil {
+		all[who] = map[string]time.Time{}
+	}
+	if c.LastActivity.After(all[who][id]) {
+		all[who][id] = c.LastActivity
+	}
+	c.Unread = false
+	b, err := json.MarshalIndent(all, "", "  ")
+	if err != nil {
+		return Conversation{}, err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return Conversation{}, err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return Conversation{}, err
+	}
+	return c, nil
+}
+
 // --- command -----------------------------------------------------------------
 
 func conversationOwner() (string, error) {
@@ -383,20 +487,34 @@ func conversationOwner() (string, error) {
 func newConversationsCmd() *cobra.Command {
 	var jsonOut bool
 	cmd := &cobra.Command{
-		Use:   "conversations [rename ID TITLE...]",
+		Use:   "conversations [rename ID TITLE... | read ID]",
 		Short: "list the owner's group and direct conversations, newest first",
 		Long: "List the local group chats and the owner's own direct chats in one\n" +
 			"list, newest first: ID, title, recipients, last activity, closed.\n" +
 			"Messages in bashy app draws the same record. Only the owner at their\n" +
 			"own terminal may list; agents get nothing.\n\n" +
 			"`conversations rename ID TITLE` sets the owner's local title; an empty\n" +
-			"TITLE restores the automatic one. Nothing is sent or rewritten.",
+			"TITLE restores the automatic one. Nothing is sent or rewritten.\n\n" +
+			"A conversation with something new since the owner last opened it on\n" +
+			"any device is marked unread (bold in Messages); `conversations read ID`\n" +
+			"clears it, as opening it does.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			owner, err := conversationOwner()
 			if err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if len(args) == 2 && args[0] == "read" {
+				c, err := MarkConversationRead(owner, args[1])
+				if err != nil {
+					return err
+				}
+				if jsonOut {
+					return json.NewEncoder(out).Encode(c)
+				}
+				_, err = fmt.Fprintf(out, "%s\tread\n", c.ID)
+				return err
+			}
 			if len(args) > 0 {
 				if args[0] != "rename" || len(args) < 2 {
 					return fmt.Errorf("meet conversations: use `bashy meet conversations rename ID TITLE`")
@@ -422,6 +540,9 @@ func newConversationsCmd() *cobra.Command {
 				state := "open"
 				if c.Closed {
 					state = "closed"
+				}
+				if c.Unread {
+					state += ",unread"
 				}
 				who := strings.Join(c.Recipients, ", ")
 				if len(c.Cc) > 0 {

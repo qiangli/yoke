@@ -406,18 +406,34 @@ function recipientsText(c) {
   return who;
 }
 
+// Opening a conversation ends its bold on every device of the owner: the
+// mark is kept on the computer, not in this browser.
+function markRead(c) {
+  if (!c.unread) return;
+  c.unread = false;
+  fetch(url("api/today/conversations/read"), {
+    method: "POST", credentials: "same-origin", keepalive: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: c.id }),
+  }).catch(() => {});
+}
+
 function continueConversation(c) {
   location.href = url("today/?conversation=" + encodeURIComponent(c.id)).href;
 }
 
 function conversationRow(c) {
-  const row = el("article", "cv-row");
+  const row = el("article", "cv-row" + (c.unread ? " unread" : ""));
   row.dataset.conversation = c.id;
   const open = el("button", "cv-open");
   open.type = "button";
   open.append(el("span", "cv-title", c.title), el("span", "cv-who", recipientsText(c)));
   open.title = c.title;
-  open.addEventListener("click", () => (c.closed && c.kind === "direct" ? readClosed(c) : continueConversation(c)));
+  if (c.unread) open.append(el("span", "cv-unread", "Unread"));
+  open.addEventListener("click", () => {
+    markRead(c);
+    return c.closed && c.kind === "direct" ? readClosed(c) : continueConversation(c);
+  });
   const side = el("span", "cv-side");
   if (c.closed) side.append(el("span", "cv-closed", "Closed"));
   side.append(el("time", "cv-at", when(c.last_activity)));

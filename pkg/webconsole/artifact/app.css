@@ -593,9 +593,11 @@ body.no-needs.no-stats #top-strip { display: none !important; }
   grid-column: 1; min-width: 0; font: inherit; text-align: left; color: inherit; background: none; border: 0;
   padding: 0; cursor: pointer; display: flex; flex-direction: column; gap: .15rem;
 }
-.cv-title { font-weight: 600; font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-title { font-weight: 400; font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cv-who { font-size: .78rem; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cv-side { grid-column: 2; display: flex; align-items: center; gap: .4rem; font-size: .75rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.cv-row.unread .cv-title { font-weight: 700; }
+.cv-unread { font-size: .7rem; font-weight: 700; color: var(--accent, currentColor); }
 @media (max-width: 560px) { .cv-side { flex-direction: column; align-items: flex-end; gap: .2rem; } .cv-row { align-items: start; } }
 .cv-closed { border: 1px solid var(--border); border-radius: .3rem; padding: 0 .35rem; font-size: .68rem; }
 .cv-rename { font: inherit; font-size: .72rem; color: var(--muted-foreground); background: none; border: 1px solid var(--border); border-radius: .35rem; padding: .1rem .4rem; cursor: pointer; }

@@ -196,6 +196,7 @@
   .tc-room-heading{display:block;padding:8px 10px 4px;border-top:1px solid var(--border);margin-top:4px;color:var(--muted-foreground);font-size:12px;font-weight:600}
   #today-chat-card .tc-room-row{display:flex;gap:10px;align-items:center;text-align:left;width:100%;padding:10px}
   #today-chat-card .tc-room-row[aria-current=true]{background:var(--muted)}
+  #today-chat-card .tc-new .tc-label,#today-chat-card .tc-new .tc-room-title{font-weight:700}
   .tc-room-row[aria-current=true]::after{content:'✓';margin-left:auto}
   .tc-room-title{font-size:14px;font-weight:600}
   `));
@@ -1143,6 +1144,17 @@
     }
   }
   const seen = new Map();
+  // Unread conversations as the server keeps them (8c3ab167de1b): the same on
+  // every device of the owner; opening one clears it there.
+  let unreadOnServer = new Set();
+  const directID = a => a && (a.agent_key || a.session_key) ? 'direct:' + (a.agent_key || a.session_key) : '';
+  const serverUnread = a => !!directID(a) && (unreadOnServer.has('direct:' + a.agent_key) || unreadOnServer.has('direct:' + a.session_key));
+  function markConversationRead(id) {
+    if (!id || !unreadOnServer.has(id) || !canUseLocalRooms()) return;
+    unreadOnServer.delete(id);
+    fetch('/api/today/conversations/read', {method: 'POST', credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id})}).catch(() => {});
+  }
   const replies = a => historyFor(a).filter(m => m.role !== 'owner').length;
   const failures = new Map();
   const key = () => JSON.stringify([machine, active]);
@@ -1188,6 +1200,7 @@
     const a = agents.find(x => x.agent_key === c.agent_key || x.session_key === c.agent_key);
     if (!a || c.closed) return status('This conversation is closed. Read it in Messages.'), false;
     setBack(null);
+    markConversationRead(c.id);
     choose(a, false);
     return true;
   }
@@ -1215,8 +1228,14 @@
     if (!canUseLocalRooms()) return titles;
     const res = await fetch('/api/today/conversations', {cache: 'no-store', credentials: 'same-origin'}).catch(() => null);
     const body = res?.ok ? await res.json().catch(() => null) : null;
-    for (const c of Array.isArray(body?.conversations) ? body.conversations : [])
+    const unread = new Set();
+    for (const c of Array.isArray(body?.conversations) ? body.conversations : []) {
       if (c?.kind === 'group' && c.room && c.renamed && c.title) titles.set(c.room, String(c.title));
+      if (c?.unread && c.id) unread.add(String(c.id));
+    }
+    if (body) unreadOnServer = unread;
+    // What is open now is read now.
+    if (roomMode === 'room' && activeRoom?.id) markConversationRead('group:' + activeRoom.id);
     return titles;
   }
   const titledRoom = (room, titles) => room && {...room, title: titles.get(room.id) || ''};
@@ -1610,6 +1629,7 @@
     roomRecipientsOpen = false;
     roomMode = 'room';
     activeRoom = {...room};
+    markConversationRead('group:' + room.id);
     setBack(null);
     roomEvents = [];
     rendered = '';
@@ -2406,7 +2426,7 @@
     }
     seen.set(a.id, replies(a));
     for (const row of people.querySelectorAll('[data-agent]'))
-      if (row.dataset.agent === active) row.querySelector('.tc-unread')?.remove();
+      if (row.dataset.agent === active) row.classList.remove('tc-new'), row.querySelector('.tc-unread')?.remove();
     for (const row of people.querySelectorAll('button')) row.setAttribute('aria-current', String(row.dataset.agent ===
       active));
     rendered = '';
@@ -2798,7 +2818,7 @@
         if (roomsRes?.ok) {
           const listData = await roomsRes.json().catch(() => null);
           const rooms = Array.isArray(listData) ? listData.filter(r => r && r.id && !roomEnded(r) && Array.isArray(r.chat_to) && r.chat_to.length > 0) : [];
-          const titles = rooms.length ? await ownerRoomTitles() : new Map();
+          const titles = await ownerRoomTitles();
           openRooms = rooms.map(r => titledRoom(r, titles));
         }
         if (n !== epoch) return;
@@ -2868,8 +2888,10 @@
     for (const a of agents) {
       const row = choiceRow(...label(a, true));
       row.dataset.agent = a.id;
-      if (replies(a) > seen.get(a.id))
+      if (replies(a) > seen.get(a.id) || serverUnread(a)) {
+        row.classList.add('tc-new');
         row.append(el('strong', {class:'tc-unread'}, 'Unread'));
+      }
       row.setAttribute('aria-current', String(!roomMode && a.id === active));
       row.onclick = () => {
         const latest = agents.find(item => item.id === a.id);
@@ -2879,6 +2901,7 @@
           return status('This session has changed. Choose an agent again.');
         }
         setBack(null);
+        markConversationRead(directID(latest));
         choose(latest);
       };
       people.append(row);
@@ -2896,6 +2919,10 @@
           el('span', {class: 'tc-dot live', title: 'open', 'aria-label': 'open'}),
           el('span', {class: 'tc-label'}, el('span', {class: 'tc-room-title'}, summary)));
         row.setAttribute('aria-current', String(roomMode === 'room' && activeRoom?.id === r.id));
+        if (unreadOnServer.has('group:' + r.id)) {
+          row.classList.add('tc-new');
+          row.append(el('strong', {class: 'tc-unread'}, 'Unread'));
+        }
         row.onclick = () => openRoom(r, {focus: true});
         people.append(row);
       }

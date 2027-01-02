@@ -259,3 +259,61 @@ func TestConversationTitlesBrokenRecord(t *testing.T) {
 		}
 	}
 }
+
+// 8c3ab167de1b part 1: something new from another speaker since the owner
+// last opened a conversation makes it unread; opening it (on any device:
+// the mark is kept here) ends that; the owner's own last line is not new; a
+// mark never moves back and another person's ID marks nothing.
+func TestConversationUnread(t *testing.T) {
+	conversationFixture(t)
+	unread := func() string {
+		t.Helper()
+		list, err := Conversations("owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, c := range list {
+			if c.Unread {
+				out = append(out, c.ID)
+			}
+		}
+		return strings.Join(out, ",")
+	}
+	// g-old and g-names end with the owner's own line or have none.
+	if got := unread(); got != "group:g-release,direct:key-ada,group:g-budget,direct:key-dora" {
+		t.Fatalf("unread = %q", got)
+	}
+	for _, id := range []string{"group:g-release", "direct:key-ada"} {
+		if c, err := MarkConversationRead("owner", id); err != nil || c.Unread {
+			t.Fatalf("mark %s: %+v %v", id, c, err)
+		}
+	}
+	if got := unread(); got != "group:g-budget,direct:key-dora" {
+		t.Fatalf("after opening = %q", got)
+	}
+	// A new answer makes it bold again; the owner's own line does not.
+	if err := appendEvent("g-release", Event{Speaker: "biba", Kind: "turn", Text: "Agreed.", TS: time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendEvent("g-budget", Event{Speaker: "owner", Kind: "human", Text: "Thanks", TS: time.Date(2027, 1, 1, 10, 1, 0, 0, time.UTC)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := unread(); got != "group:g-release,direct:key-dora" {
+		t.Fatalf("after new lines = %q", got)
+	}
+	// Another person's conversation or an unknown ID marks nothing.
+	if _, err := MarkConversationRead("owner", "group:g-other"); !errors.Is(err, ErrNoConversation) {
+		t.Fatalf("foreign mark = %v", err)
+	}
+	if _, err := MarkConversationRead("mallory", "group:g-release"); !errors.Is(err, ErrNoConversation) {
+		t.Fatalf("mallory marks the owner's group: %v", err)
+	}
+	if got := unread(); got != "group:g-release,direct:key-dora" {
+		t.Fatalf("a foreign mark changed the owner's: %q", got)
+	}
+	path, _ := conversationMarksPath()
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("marks file: %v %v", fi, err)
+	}
+}

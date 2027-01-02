@@ -30,6 +30,7 @@ type conversationsFixture struct {
 	list    []meet.Conversation
 	renames []string
 	opens   []string
+	reads   []string
 	srv     *mockChatmailServer
 }
 
@@ -78,7 +79,7 @@ func (f *conversationsFixture) wrap(next http.Handler) http.Handler {
 			denied = f.srv.denies(r)
 			f.srv.mu.Unlock()
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/today/conversations") && (denied || !chatRead || r.Method == http.MethodPost && !chatWrite) {
+		if strings.HasPrefix(r.URL.Path, "/api/today/conversations") && (denied || !chatRead || r.Method == http.MethodPost && r.URL.Path != "/api/today/conversations/read" && !chatWrite) {
 			encode(403, map[string]any{"ok": false, "error": "Only the owner of this computer sees conversations here."})
 			return
 		}
@@ -112,6 +113,21 @@ func (f *conversationsFixture) wrap(next http.Handler) http.Handler {
 				}
 			}
 			encode(200, body)
+		case "/api/today/conversations/read":
+			var body struct{ ID string }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.reads = append(f.reads, body.ID)
+			for i := range f.list {
+				if f.list[i].ID == body.ID {
+					f.list[i].Unread = false
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "conversation": f.list[i]})
+					return
+				}
+			}
+			encode(404, map[string]any{"ok": false, "error": "This conversation is not available."})
 		case "/api/today/conversations/title":
 			var body struct{ ID, Title string }
 			_ = json.NewDecoder(r.Body).Decode(&body)

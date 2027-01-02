@@ -573,6 +573,7 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 	mux.HandleFunc("GET /api/today/conversations", s.handleConversations)
 	mux.HandleFunc("GET /api/today/conversations/open", s.handleConversationOpen)
 	mux.HandleFunc("POST /api/today/conversations/title", s.handleConversationTitle)
+	mux.HandleFunc("POST /api/today/conversations/read", s.handleConversationRead)
 
 	// Today uses the same authenticated member list even if the Team
 	// page is disabled. Today may be registered after this mux is built.
