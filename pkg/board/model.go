@@ -26,12 +26,24 @@ type Options struct {
 	// HideBashy leaves out bashy's own sprints and stories, the ones of its
 	// source under $BASHY_HOME/src: a page for a person who only uses bashy.
 	HideBashy bool
+	// Facet is whose view to collect (facet.go): "" and owner the whole
+	// board, visitor the public sprints and stories alone, which is "Show
+	// private" off. AlsoVisitor collects the whole board and keeps the
+	// visitor's beside it in Board.Visitor, from the same reading.
+	Facet       Facet
+	AlsoVisitor bool
+	// Marks are the public/private marks; nil reads the host's record.
+	Marks *weave.SprintVisibility
 }
 
 type Board struct {
 	PageCounts *team.StatusCounts `json:"-"`
 	// BashyHidden: HideBashy left at least one sprint out.
-	BashyHidden   bool `json:"-"`
+	BashyHidden bool `json:"-"`
+	// Facet: "visitor" when private items are left out of this record.
+	// Visitor is that record beside a whole one (Options.AlsoVisitor).
+	Facet         Facet  `json:"facet,omitempty"`
+	Visitor       *Board `json:"-"`
 	dashboard     dashboardInputs
 	ready         []weave.ReadySprint
 	Gauges        []Gauge     `json:"gauges,omitempty"`
@@ -417,22 +429,66 @@ func Collect(ctx context.Context, opts Options, sources []Source, panels *Regist
 			b.Warnings = append(b.Warnings, fmt.Sprintf("%s: slow source, took %.1fs", s.Name(), d.Seconds()))
 		}
 	}
+	facet := ParseFacet(string(opts.Facet))
+	if facet != FacetOwner || opts.AlsoVisitor {
+		marks := opts.Marks
+		if marks == nil {
+			// An unreadable record is an empty one: nothing is public.
+			marks, _ = weave.LoadSprintVisibility()
+		}
+		if facet != FacetOwner {
+			applyFacet(b, facet, marks)
+			panels = publicPanels()
+		} else {
+			pub := b.rawCopy()
+			applyFacet(pub, FacetVisitor, marks)
+			if err := pub.derive(opts, publicPanels()); err != nil {
+				return nil, err
+			}
+			b.Visitor = pub
+		}
+	}
+	if err := b.derive(opts, panels); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// rawCopy copies a board whose sources have loaded and from which nothing
+// has been derived yet.
+func (b *Board) rawCopy() *Board {
+	c := *b
+	c.Todos = append([]Todo(nil), b.Todos...)
+	c.Sprints = append([]Sprint(nil), b.Sprints...)
+	c.Runs = append([]Run(nil), b.Runs...)
+	c.Agents = append([]Agent(nil), b.Agents...)
+	c.ready = append([]weave.ReadySprint(nil), b.ready...)
+	c.Warnings = append([]string(nil), b.Warnings...)
+	return &c
+}
+
+// derive computes everything a board shows from what its sources loaded.
+func (b *Board) derive(opts Options, panels *Registry) error {
 	b.finalize(opts.Now)
 	if panels == nil {
 		panels = DefaultPanels()
 	}
 	b.Panels = panels.Build(b)
 	if !opts.Gauges {
-		return b, nil
+		return nil
 	}
 	var err error
-	b.Panels = append(b.Panels, readyPanel().Build(b))
+	// "Sprints awaiting your test" quotes a card's acceptance and its
+	// delivery: the owner's panel, not part of the visitor's view.
+	if b.Facet != FacetVisitor {
+		b.Panels = append(b.Panels, readyPanel().Build(b))
+	}
 	b.Gauges, err = evaluateGauges(b, gaugeTable)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	b.Panels = append(b.Panels, gaugesPanel().Build(b))
-	return b, nil
+	return nil
 }
 
 func (b *Board) finalize(now time.Time) {

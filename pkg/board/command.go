@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/qiangli/yoke/pkg/weave"
 	"github.com/spf13/cobra"
 )
 
@@ -13,7 +14,7 @@ import (
 // the Sprint web panel and role dashboards. Passing nil uses the machine-global
 // P1 sources; tests and P2 can inject a conductor-specific source set.
 func NewCommand(sources []Source) *cobra.Command {
-	var jsonOut, htmlOut bool
+	var jsonOut, htmlOut, publicOnly bool
 	var outPath string
 	var expands []string
 	cmd := &cobra.Command{Use: "board", Short: "Show the machine-global steward board across todo, sprint, and weave", Args: cobra.NoArgs, SilenceUsage: true, SilenceErrors: true, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -38,6 +39,12 @@ func NewCommand(sources []Source) *cobra.Command {
 		// Steward scope is always the machine-global union, including completed
 		// records. Panels never silently hide a subset of the underlying stores.
 		opts := Options{All: true, Gauges: cmd.Name() == "dashboard" || expand["gauges"] || expand["ready"], Expand: expand}
+		if publicOnly {
+			opts.Facet = FacetVisitor
+			// Read ONCE: the filter and the owner's word list below use the
+			// same marks. An unreadable record is an empty one.
+			opts.Marks, _ = weave.LoadSprintVisibility()
+		}
 		if sources == nil {
 			sources = DefaultSources()
 		}
@@ -55,12 +62,24 @@ func NewCommand(sources []Source) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if publicOnly {
+			// The same words leave the text and the page as leave the JSON.
+			scrub := NewScrubber(opts.Marks)
+			if jsonOut {
+				if payload, err = scrub.JSON(payload); err != nil {
+					return err
+				}
+			} else {
+				payload = []byte(scrub.Text(string(payload)))
+			}
+		}
 		if outPath != "" {
 			return os.WriteFile(outPath, payload, 0o644)
 		}
 		_, err = cmd.OutOrStdout().Write(payload)
 		return err
 	}}
+	cmd.Flags().BoolVar(&publicOnly, "public-only", false, "the visitor facet: leave out private sprints and stories, as \"Show private\" off does on the Sprint page (a view, not an access right; see sprint visibility)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the bashy-board-v1 JSON envelope")
 	cmd.Flags().BoolVar(&htmlOut, "html", false, "emit a self-contained responsive HTML dashboard")
 	cmd.Flags().StringVar(&outPath, "out", "", "write rendered output to a file")

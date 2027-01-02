@@ -60,7 +60,7 @@ func consoleWidePath(p string) bool {
 	switch p {
 	case "/", "/api/apps", "/api/session", "/api/login", "/api/logout",
 		"/healthz", "/meta", "/login", "/favicon.ico",
-		"/app.css", "/backgrounds.css", "/app.js", "/board.js", "/dashboard.js", "/agents.js", "/stats.js", "/page_links.js", "/sprint.js", "/mb.js", "/chat_link.js", "/inbox.js", "/term.js", "/accounts.js", "/shape.js",
+		"/app.css", "/backgrounds.css", "/app.js", "/board.js", "/dashboard.js", "/agents.js", "/stats.js", "/page_links.js", "/facet.js", "/sprint.js", "/mb.js", "/chat_link.js", "/inbox.js", "/term.js", "/accounts.js", "/shape.js",
 		"/vendor/xterm.css", "/vendor/xterm.js", "/vendor/xterm-addon-fit.js", "/vendor/markdown-it.js":
 		return true
 	}

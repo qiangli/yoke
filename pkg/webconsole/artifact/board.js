@@ -11,6 +11,8 @@
 // like a working conductor. Its one write is the human's answer to a "needs
 // you" request (renderNeeds), which the server accepts only from a signed-in
 // owner and which touches no sprint, lease or run.
+// "Show private": facet.js, the page's first script, asks the SERVER for the
+// visitor facet with every request while the switch is off.
 const url = (p) => new URL(p, document.baseURI);
 
 try {
@@ -2021,6 +2023,7 @@ function init() {
   state.runbook = params.get("runbook") || "";
   restoreFilter(params);
   writeHash();
+  window.bashyFacet.bind($("f-private"));
   $("f-all").checked = state.all;
   $("f-all").addEventListener("change", () => {
     state.all = $("f-all").checked;

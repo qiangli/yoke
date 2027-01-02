@@ -535,17 +535,17 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		mux.Handle("POST /api/sprint/needs/reports/clear", protect.Handler(http.HandlerFunc(s.handleNeedClearReports)))
 		// The planning panel's record: open sprints and backlog groups beside
 		// the waiting requests. Signed-in owner only (panel_needs.go).
-		mux.HandleFunc("GET /api/sprint/agenda", s.handleBoardAgenda)
-		mux.HandleFunc("GET /api/sprint/needs", s.handleBoardNeeds)
+		mux.HandleFunc("GET /api/sprint/agenda", privateOnly(s.handleBoardAgenda))
+		mux.HandleFunc("GET /api/sprint/needs", privateOnly(s.handleBoardNeeds))
 		// Runbooks: the kb pages of type runbook that this board's sprints
 		// can cite — read-only, one list and one body (panel_runbooks.go).
-		mux.HandleFunc("GET /api/sprint/runbooks", s.handleRunbooks)
-		mux.HandleFunc("GET /api/sprint/runbook/{slug}", s.handleRunbook)
+		mux.HandleFunc("GET /api/sprint/runbooks", privateOnly(s.handleRunbooks))
+		mux.HandleFunc("GET /api/sprint/runbook/{slug}", privateOnly(s.handleRunbook))
 		// The leaderboard: `bashy leaderboard`'s Compute, projected verbatim —
 		// read-only like its siblings (panel_leaderboard.go).
-		mux.HandleFunc("GET /api/sprint/leaderboard", s.handleLeaderboard)
-		mux.HandleFunc("GET /api/sprint/leaderboard/duty", s.handleDutyLeaderboard)
-		mux.HandleFunc("GET /api/sprint/leaderboard/duty/agent", s.handleDutyAgentEvents)
+		mux.HandleFunc("GET /api/sprint/leaderboard", privateOnly(s.handleLeaderboard))
+		mux.HandleFunc("GET /api/sprint/leaderboard/duty", privateOnly(s.handleDutyLeaderboard))
+		mux.HandleFunc("GET /api/sprint/leaderboard/duty/agent", privateOnly(s.handleDutyAgentEvents))
 	}
 
 	if on["accounts"] {
@@ -633,7 +633,7 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 	// otelhttp costs nothing without an exporter: the global provider is a no-op,
 	// so this is span-shaped bookkeeping that never leaves the process.
 	h := otelhttp.NewHandler(
-		stripInboundPrincipal(coopauth.StripSpoofedTrustHeaders(s.consoleGate(rememberLauncherBase(mux)))),
+		stripInboundPrincipal(coopauth.StripSpoofedTrustHeaders(s.consoleGate(facetGate(rememberLauncherBase(mux))))),
 		otelServiceName,
 	)
 	s.root = h

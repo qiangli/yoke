@@ -654,6 +654,10 @@ body.no-needs.no-stats #top-strip { display: none !important; }
   font-size: .78rem; color: var(--muted-foreground);
 }
 #bd-controls .chk { display: inline-flex; align-items: center; gap: .3rem; }
+/* "Show private" off: the boxes of records with no visitor view. Layout only:
+   the server sends those records to no visitor view (404), so the boxes are
+   empty; nothing is kept from the eye by this rule. */
+[data-facet=visitor] :is(#bd-needs-box, bashy-stats, #bd-plan, #bd-needs, #bd-runbooks, #bd-sec-runbooks, #bd-sec-leaderboard, #bd-leaderboard, #bd-warnings) { display: none !important; }
 
 #bd-lanes {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));

@@ -18,6 +18,11 @@
   const numberEl = document.getElementById('team-confirm-number');
   const numberInput = document.getElementById('team-confirm-input');
 
+  // "Show private": the Sprint page's switch, remembered in this browser.
+  // Off, the server leaves private sprints and members' work out of the record.
+  // (facet.js adds facet=visitor to every request of this page.)
+  window.bashyFacet.bind(document.getElementById('team-private-box'));
+
   let pendingAction = null;
   let openRole = '';
   let lastAddable = [];
@@ -727,7 +732,7 @@
       }
       const data = await res.json();
       signInEl.hidden = true;
-      addBtn.hidden = !!data.read_only;
+      addBtn.hidden = !!data.read_only || data.facet === 'visitor'; // the visitor's view manages nothing
       if (data.read_only) {
         setStatus('This phone can only view your team. Make a new code with Team checked to add, start, stop or remove members.');
       } else if (data.can_manage) {

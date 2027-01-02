@@ -107,7 +107,88 @@ func collectBoard(ctx context.Context) (*board.Board, error) {
 // boardOptions: a person's page leaves out bashy's own sprints and stories
 // unless the setting shows them.
 func boardOptions() board.Options {
-	return board.Options{All: true, Gauges: true, HideBashy: !weave.BashySprintsShown()}
+	return board.Options{All: true, Gauges: true, HideBashy: !weave.BashySprintsShown(), AlsoVisitor: true}
+}
+
+// requestedFacet is the facet a request asks to see: the page sends
+// facet=visitor with every read while "Show private" is off. No word is the
+// owner's whole view; "member" and every unknown word answer like visitor
+// (board.ParseFacet). It NARROWS a view and grants or refuses nothing: the
+// console gate has already decided who may read, and this never changes who
+// the caller is.
+func requestedFacet(r *http.Request) board.Facet {
+	return board.ParseFacet(r.URL.Query().Get("facet"))
+}
+
+// publicOnly reports a request for a narrowed (visitor) view.
+func publicOnly(r *http.Request) bool { return requestedFacet(r) != board.FacetOwner }
+
+// facetAware are the records that have a visitor view: the ones that run
+// through board's applyFacet, and the Team record's publicTeam.
+func facetAware(path string) bool {
+	switch path {
+	case "/api/sprint", "/api/sprint/stream", "/api/team":
+		return true
+	}
+	return strings.HasPrefix(path, "/api/sprint/panel/") || strings.HasPrefix(path, "/api/sprint/story/")
+}
+
+// facetGate answers every other record asked for with a narrowed facet as if
+// it did not exist, whatever the method: a record without a filter of its own
+// is never served beside a filtered page. New records are closed by default.
+func facetGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.RawQuery, "facet=") && publicOnly(r) && strings.HasPrefix(r.URL.Path, "/api/") && !facetAware(r.URL.Path) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// publicBoard is the board with private items left out (board.Options.
+// AlsoVisitor). A board collected without that view shows nothing at all.
+func publicBoard(b *board.Board) *board.Board {
+	if b.Visitor != nil {
+		return b.Visitor
+	}
+	return &board.Board{Facet: board.FacetVisitor, SchemaVersion: b.SchemaVersion, Role: b.Role, Scope: b.Scope,
+		Title: b.Title, GeneratedAt: b.GeneratedAt}
+}
+
+// publicScrubber leaves computer names, home paths and account names out of
+// a public answer.
+func publicScrubber() *board.Scrubber {
+	marks, _ := weave.LoadSprintVisibility()
+	return board.NewScrubber(marks)
+}
+
+// writePublicJSON is writeJSON for an answer given with private items hidden.
+func writePublicJSON(w http.ResponseWriter, code int, v any) {
+	raw, err := json.Marshal(v)
+	if err == nil {
+		raw, err = publicScrubber().JSON(raw)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not prepare the public view"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_, _ = w.Write(raw)
+}
+
+// privateOnly guards a record that has no public view yet (the leaderboards,
+// the runbooks, the agenda): with private items hidden it answers as if the
+// record did not exist, rather than showing figures that count private work.
+func privateOnly(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if publicOnly(r) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+			return
+		}
+		h(w, r)
+	}
 }
 
 func collectBoardFrom(ctx context.Context, sources []board.Source) (*board.Board, error) {
@@ -258,6 +339,9 @@ type boardView struct {
 	TodoTotal   int `json:"todo_total"`
 	// BashyHidden: bashy's own sprints are here and the setting hides them.
 	BashyHidden bool `json:"bashy_hidden"`
+	// Facet: whose view this answer is. "visitor": "Show private" is off;
+	// private sprints and stories are not in it and not in any figure of it.
+	Facet board.Facet `json:"facet"`
 }
 
 // terminalRun and doneSprint name the records that are HISTORY rather than live
@@ -311,6 +395,11 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		return boardView{}, err
 	}
 
+	public := publicOnly(r)
+	if public {
+		b = publicBoard(b)
+	}
+
 	q := r.URL.Query()
 	all := q.Get("all") == "1"
 	rows := boardPanelRows
@@ -319,7 +408,12 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 	}
 
 	now := time.Now()
-	needs := needsForBoard(now)
+	// Requests to the person are free text from agents about any work: none
+	// of them is in the public view.
+	var needs []needView
+	if !public {
+		needs = needsForBoard(now)
+	}
 	if coopauth.ArrivedViaCloud(r) {
 		for i := range needs {
 			needs[i].StewardRelay = needs[i].StewardQuestion
@@ -340,7 +434,15 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		All:         all,
 		SprintTotal: len(b.Sprints), RunTotal: len(b.Runs), TodoTotal: len(b.Todos),
 		BashyHidden: b.BashyHidden,
-		NeedsYou:    append(needs, s.visibleWaits(r, now, asking)...),
+		Facet:       requestedFacet(r),
+	}
+	if public {
+		v.PageCounts = nil
+	}
+	if !public {
+		v.NeedsYou = append(needs, s.visibleWaits(r, now, asking)...)
+	} else {
+		v.NeedsYou = []needView{}
 	}
 	if who, _ := s.needAnswerer(r); who != "" {
 		v.CanAnswer = true
@@ -351,7 +453,9 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 	if len(v.NeedsYou) > 0 {
 		v.Outposts = map[string]needSource{v.NeedsYou[0].Outpost: {Mount: coopauth.BaseHref(r), CanAnswer: v.CanAnswer, Phone: v.Phone}}
 	}
-	if raw, err := s.boards.agendaRecord(time.Now().UTC()); err != nil {
+	if public {
+		// The one box counts requests about private work too.
+	} else if raw, err := s.boards.agendaRecord(time.Now().UTC()); err != nil {
 		v.Warnings = append(append([]string(nil), v.Warnings...), "needs summary: "+err.Error())
 	} else {
 		var rec struct {
@@ -413,6 +517,13 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		v.Panels = append(v.Panels, pv)
 	}
 
+	if public {
+		var clean boardView
+		if err := publicScrubber().ScrubInto(v, &clean); err != nil {
+			return boardView{}, err
+		}
+		return clean, nil
+	}
 	return v, nil
 }
 
@@ -448,6 +559,10 @@ func (s *server) handleBoardPanel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	write := writeJSON
+	if publicOnly(r) {
+		b, write = publicBoard(b), writePublicJSON
+	}
 	id := r.PathValue("id")
 	q := r.URL.Query()
 	offset, _ := strconv.Atoi(q.Get("offset"))
@@ -466,7 +581,7 @@ func (s *server) handleBoardPanel(w http.ResponseWriter, r *http.Request) {
 		if len(p.Badges) == total {
 			badges = p.Badges[offset:end]
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		write(w, http.StatusOK, map[string]any{
 			"schema_version": boardSchemaVersion, "badges": badges,
 			"id": p.ID, "title": p.Title, "collapsed": p.Collapsed,
 			"columns": p.Columns, "rows": p.Rows[offset:end],
@@ -505,6 +620,12 @@ func (s *server) handleBoardStory(w http.ResponseWriter, r *http.Request) {
 			"error": "the board has not been collected yet"})
 		return
 	}
+	public := publicOnly(r)
+	if public {
+		// A private story is not on this board: the answer below is the one a
+		// story that does not exist gets.
+		b = publicBoard(b)
+	}
 	// Match on the id the page rendered, which is the short form; a prefix
 	// match keeps the link working whichever length a caller pasted.
 	var found *board.Todo
@@ -525,6 +646,10 @@ func (s *server) handleBoardStory(w http.ResponseWriter, r *http.Request) {
 		// same defect class this sprint is about.
 		writeJSON(w, http.StatusBadGateway, map[string]string{
 			"error": "could not read story " + id + ": " + err.Error()})
+		return
+	}
+	if public {
+		writePublicJSON(w, http.StatusOK, board.PublicStory(st))
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
