@@ -778,6 +778,17 @@ func extractTreeZip(archivePath, destDir string) error {
 		if err != nil {
 			return err
 		}
+		if zf.Mode()&os.ModeSymlink != 0 {
+			// A zip stores a symlink as a small entry whose content is the
+			// link target. Writing it as a file would break bundles that rely
+			// on links, such as a macOS .app framework (Versions/Current).
+			err = writeTreeSymlink(destDir, target, rc)
+			rc.Close()
+			if err != nil {
+				return fmt.Errorf("binmgr: %s: %w", zf.Name, err)
+			}
+			continue
+		}
 		err = writeTreeFile(target, rc, zf.Mode())
 		rc.Close()
 		if err != nil {
@@ -800,6 +811,28 @@ func writeTreeFile(target string, r io.Reader, mode os.FileMode) error {
 		return err
 	}
 	return out.Close()
+}
+
+// writeTreeSymlink creates the symlink at target whose link text is read from
+// r. The link must be relative and must resolve inside destDir.
+func writeTreeSymlink(destDir, target string, r io.Reader) error {
+	raw, err := io.ReadAll(io.LimitReader(r, 4097))
+	if err != nil {
+		return err
+	}
+	link := string(raw)
+	if link == "" || len(raw) > 4096 || filepath.IsAbs(link) || strings.HasPrefix(link, "/") || strings.HasPrefix(link, `\`) {
+		return fmt.Errorf("unsafe symlink target %q", link)
+	}
+	resolved := filepath.Join(filepath.Dir(target), link)
+	if clean := filepath.Clean(destDir); resolved != clean && !strings.HasPrefix(resolved, clean+string(os.PathSeparator)) {
+		return fmt.Errorf("symlink target %q leaves the tree", link)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	_ = os.Remove(target)
+	return os.Symlink(link, target)
 }
 
 // safeJoinTree guards against path traversal (zip-slip) in archive entries.
