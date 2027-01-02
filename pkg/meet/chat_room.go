@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -256,8 +257,8 @@ func chatTurnTargets(st *State, ev Event) []string {
 			continue
 		}
 		seat, ok := resolveParticipantSeat(st, name)
-		if !ok || !containsFold(st.ChatTo, seat) {
-			continue // a Cc name only reads; it is never asked
+		if !ok || !containsFold(st.ChatTo, seat) && !mentionedSeat(st, ev, seat) {
+			continue // a Cc name only reads unless the person named it (A-274)
 		}
 		key := seatIdentityKey(seat)
 		if seen[key] {
@@ -320,4 +321,66 @@ func ChatRoom(ref string) bool {
 		return true
 	}
 	return st.DMRole != "" || stateRequiresGroupReadOnly(st)
+}
+
+// mentionRe finds @name in a person's message: an @ that does not follow a
+// letter, digit or address character, so an e-mail address (ada@example.com)
+// is never an @name.
+var mentionRe = regexp.MustCompile(`(?:^|[^\p{L}\p{N}_.@+\-/])@([\p{L}\p{N}][\p{L}\p{N}_.\-]*)`)
+
+// chatMentions answers the seats a person's message names with @name, in
+// order and once each, and the names that are no one in this group or more
+// than one. Only participants (To or Cc) can be named (A-274).
+func chatMentions(st *State, text string) (seats, unknown []string) {
+	seen := map[string]bool{}
+	for _, m := range mentionRe.FindAllStringSubmatch(text, -1) {
+		name := strings.TrimRight(m[1], ".-")
+		if name == "" {
+			continue
+		}
+		matches := map[string]bool{}
+		for _, p := range st.Participants {
+			if fleet.SameMember(p, canonAgent(name)) {
+				matches[seatIdentityKey(p)] = true
+			}
+		}
+		seat, ok := resolveParticipantSeat(st, name)
+		if !ok || len(matches) > 1 {
+			if !seen["?"+strings.ToLower(name)] {
+				seen["?"+strings.ToLower(name)] = true
+				unknown = append(unknown, name)
+			}
+			continue
+		}
+		if key := seatIdentityKey(seat); !seen[key] {
+			seen[key] = true
+			seats = append(seats, seat)
+		}
+	}
+	return seats, unknown
+}
+
+// chatAddressFor is the addressee line of one person's message: the seats it
+// names with @name when it names any participant — one in Cc included — and
+// otherwise the room's fixed To line. An unknown @name stays text.
+func (s *State) chatAddressFor(text string) (string, []string) {
+	if seats, _ := chatMentions(s, text); len(seats) > 0 {
+		return seats[0], append([]string(nil), seats[1:]...)
+	}
+	return s.chatAddressLine()
+}
+
+// mentionedSeat reports whether a person's message named this seat with
+// @name; only then may a Cc reader answer it, for this one message.
+func mentionedSeat(st *State, ev Event, seat string) bool {
+	if ev.Kind != "human" {
+		return false
+	}
+	seats, _ := chatMentions(st, ev.Text)
+	for _, s := range seats {
+		if seatIdentityKey(s) == seatIdentityKey(seat) {
+			return true
+		}
+	}
+	return false
 }

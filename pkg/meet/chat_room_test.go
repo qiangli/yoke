@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -475,10 +476,11 @@ func TestRoomDistinctToAnswerOncePerHumanMessage(t *testing.T) {
 		t.Errorf("the Cc name was asked: %d turns", n)
 	}
 
-	// Neither a typed target (`to`), `all`, nor an @ in the text can turn a
-	// Cc name into an addressee: the To line is the room's, fixed.
+	// Neither a typed target (`to`) nor `all` can turn a Cc name into an
+	// addressee: the To line is the room's, fixed. (@name in the text calls
+	// that one participant for one message: A-274, TestRoomMentionCallsOne.)
 	for _, body := range []map[string]string{
-		{"text": "@" + fixtureCc + " what about you", "to": fixtureCc},
+		{"text": fixtureCc + ", what about you", "to": fixtureCc},
 		{"text": "everyone?", "to": "all"},
 	} {
 		resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", body)
@@ -491,9 +493,6 @@ func TestRoomDistinctToAnswerOncePerHumanMessage(t *testing.T) {
 		}
 		if ccEv.To != fixtureToA || strings.Join(ccEv.AlsoTo, ",") != fixtureToB {
 			t.Errorf("post %+v redirected the addressee line: to %q also %v", body, ccEv.To, ccEv.AlsoTo)
-		}
-		if body["to"] == fixtureCc && !strings.Contains(ccEv.Text, "@"+fixtureCc) {
-			t.Errorf("the @ must stay text, not become an addressee: %q", ccEv.Text)
 		}
 	}
 	awaitAnswers(t, &st)
@@ -1080,5 +1079,61 @@ func TestChatRoomNamesConversations(t *testing.T) {
 		if got := ChatRoom(ref); got != want {
 			t.Errorf("ChatRoom(%q) = %v, want %v", ref, got, want)
 		}
+	}
+}
+
+// A-274 (8c3ab167de1b part 2): in a group, @name in a person's message calls
+// that one participant for this message, also one in Cc; the others read and
+// stay silent, and the next message without @name goes to the To line as
+// before. An unknown @name and an e-mail address are plain text: the To line
+// answers. An agent's own @name starts nobody (TestRoomAgentReplyStartsNoOtherAgent).
+func TestRoomMentionCallsOne(t *testing.T) {
+	chatRoomEnv(t)
+	seatEverything(t)
+	withFakeAgent(t, "mention answer")
+	srv := serveTest(t)
+	st := createChatRoomForTest(t, srv, "", []string{fixtureToA, fixtureToB}, []string{fixtureCc})
+	post := func(text string) Event {
+		t.Helper()
+		resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": text})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("post %q: %d (%s)", text, resp.StatusCode, raw)
+		}
+		var ev Event
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			t.Fatal(err)
+		}
+		awaitAnswers(t, &st)
+		return ev
+	}
+	turns := func() string {
+		n := func(seat string) string { return strconv.Itoa(len(turnsBy(t, st.ID, seat))) }
+		return n(fixtureToA) + "," + n(fixtureToB) + "," + n(fixtureCc)
+	}
+	line := func(ev Event) string { return strings.Join(append([]string{ev.To}, ev.AlsoTo...), ",") }
+
+	if ev := post("@" + fixtureToB + " only you, please."); line(ev) != fixtureToB || turns() != "0,1,0" {
+		t.Fatalf("@To: line %q turns %s, want %s and 0,1,0", line(ev), turns(), fixtureToB)
+	}
+	if ev := post("And you, @" + fixtureCc + "?"); line(ev) != fixtureCc || turns() != "0,1,1" {
+		t.Fatalf("@Cc: line %q turns %s, want %s and 0,1,1", line(ev), turns(), fixtureCc)
+	}
+	if ev := post("Back to everyone."); line(ev) != fixtureToA+","+fixtureToB || turns() != "1,2,1" {
+		t.Fatalf("no @name: line %q turns %s, want the To line and 1,2,1", line(ev), turns())
+	}
+	if ev := post("@nobody-here and mail " + fixtureToA + "@example.com"); line(ev) != fixtureToA+","+fixtureToB || turns() != "2,3,1" {
+		t.Fatalf("unknown @name and e-mail: line %q turns %s, want the To line and 2,3,1", line(ev), turns())
+	}
+	if ev := post("@" + fixtureCc + " and @" + fixtureToA + " and @" + fixtureCc); line(ev) != fixtureCc+","+fixtureToA || turns() != "3,3,2" {
+		t.Fatalf("two names: line %q turns %s, want both once and 3,3,2", line(ev), turns())
+	}
+	// Outside its called message a Cc reader's answer is still not taken.
+	resp, raw := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"author": fixtureCc, "text": "unasked"})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("cc post = %d (%s), want 409", resp.StatusCode, raw)
+	}
+	seats, unknown := chatMentions(&st, "hi @"+fixtureToA+", @ghost. x@"+fixtureToB+" (@"+fixtureCc+")")
+	if strings.Join(seats, ",") != fixtureToA+","+fixtureCc || strings.Join(unknown, ",") != "ghost" {
+		t.Fatalf("chatMentions = %v %v", seats, unknown)
 	}
 }

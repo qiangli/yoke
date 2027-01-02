@@ -1968,6 +1968,9 @@
         appendRoomEvent(body);
       }
       drawRoom();
+      // @name calls only the named participant; an unknown @name is text and
+      // the To line answers. Only a message that reached nobody says so.
+      if (body && body.kind === 'human' && !body.to && !(body.also_to || []).length) status('Nobody was called.');
     } catch {
       const retry = button('retry', 'Try again');
       retry.onclick = () => postToRoom(roomID, text);
