@@ -2056,6 +2056,9 @@
           "", u, false);
         return;
       }
+      // The browser's notice that a ResizeObserver callback changed layout
+      // in the same frame is no fault of the page: nothing failed.
+      if (ev && /^ResizeObserver loop /.test(String(ev.message || ""))) return;
       const msg = String((ev && ev.message) || "Script error") +
         (ev && ev.filename ? " @ " + ev.filename + ":" + (ev.lineno || 0) : "");
       const stack = (ev && ev.error && ev.error.stack) || "";
