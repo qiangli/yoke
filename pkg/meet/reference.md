@@ -44,6 +44,7 @@ bashy meet poll          <id> --question TEXT   # fixed-choice ballot; every sea
 bashy meet ask           <id> --question TEXT   # open question; silence = "no comment"
 
 bashy meet list                                 # every meeting; ROOM/NAME are handles
+bashy meet conversations [--json] [rename ID TITLE] # owner only: your groups and direct chats, newest first; TITLE is your local title
 bashy meet observe       [<room>|<name>|<id>]   # attach and WATCH it happen, live (read-only)
 
 bashy meet show          <id>                   # roster, per-participant coverage, artifacts
