@@ -45,6 +45,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/qiangli/yoke/pkg/binmgr"
 )
@@ -74,6 +76,15 @@ var fullChromeTests = map[string]bool{
 	"TestDOMRepairIgnoresUnloadAborts":                 true, // back/forward cache
 	"TestDOMGenieEditSession":                          true, // back/forward cache
 }
+
+// shellOnlySkip is the -test.skip pattern for a run that must not start
+// Chrome for Testing (a run with chrome-headless-shell only, such as on a
+// machine where the full browser may not be started): the five tests in
+// fullChromeTests and the guard test that starts Chrome for Testing.
+//
+//	go test -tags verifydom ./pkg/webconsole -skip '<shellOnlySkip>'
+const shellOnlySkip = `^(TestDOMChatEightTabsDoNotStall|TestDOMHiddenTabClosesStreamAndRefreshesOnReturn|TestNeedsDiscuss|` +
+	`TestDOMRepairIgnoresUnloadAborts|TestDOMGenieEditSession|TestDOMBrowserHelperStartsChromeForTesting)$`
 
 // pageBrowser is one of the two programs a page test may start, with its one
 // shared process for the test program.
@@ -317,7 +328,57 @@ func (b *pageBrowser) close() {
 // registered with t.Cleanup, so callers may ignore it.
 func newTestTab(t testing.TB) (context.Context, context.CancelFunc) {
 	t.Helper()
-	tab, cancel := chromedp.NewContext(sharedRoot(t), chromedp.WithNewBrowserContext())
+	tab, cancel := browserFor(t).newTab(t)
 	t.Cleanup(cancel)
 	return tab, cancel
+}
+
+// newTab opens a tab in a fresh browser context of this program's shared
+// process. The returned cancel closes the tab and disposes the context; it
+// may be called more than once.
+//
+// Chrome for Testing with --headless=new keeps windows: a browser context
+// has none until a tab is opened in a new window, and Target.createTarget
+// without newWindow then fails with "Failed to open new tab - no browser is
+// open" (chromedp's own WithNewBrowserContext never sets it). So for the
+// full browser the helper creates the context and its first tab itself, in
+// a new (invisible) window. Tabs the test opens later from this tab land in
+// the same context and window, where they can be behind one another, which
+// is what the five need. chrome-headless-shell has no windows and keeps
+// chromedp's way.
+func (b *pageBrowser) newTab(t testing.TB) (context.Context, context.CancelFunc) {
+	t.Helper()
+	root := b.sharedRoot(t)
+	if b != fullBrowser {
+		return chromedp.NewContext(root, chromedp.WithNewBrowserContext())
+	}
+	browser := chromedp.FromContext(root).Browser
+	ctx, cancel := context.WithTimeout(root, 30*time.Second)
+	defer cancel()
+	exec := cdp.WithExecutor(ctx, browser)
+	id, err := target.CreateBrowserContext().WithDisposeOnDetach(true).Do(exec)
+	if err != nil {
+		t.Fatalf("new browser context in the shared %s: %v", b.name, err)
+	}
+	dispose := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = target.DisposeBrowserContext(id).Do(cdp.WithExecutor(ctx, browser))
+	}
+	pageID, err := target.CreateTarget("about:blank").WithBrowserContextID(id).WithNewWindow(true).Do(exec)
+	if err != nil {
+		dispose()
+		t.Fatalf("first tab of a new browser context in the shared %s: %v", b.name, err)
+	}
+	tab, closeTab := chromedp.NewContext(root, chromedp.WithTargetID(pageID))
+	// WithTargetID leaves the context's BrowserContextID empty; set it so
+	// chromedp.NewContext(tab) opens further tabs in this context.
+	chromedp.FromContext(tab).BrowserContextID = id
+	var once sync.Once
+	return tab, func() {
+		once.Do(func() {
+			closeTab()
+			dispose()
+		})
+	}
 }

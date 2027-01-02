@@ -123,6 +123,29 @@ func TestDOMBrowserFullChromeOnlyForFive(t *testing.T) {
 	}
 }
 
+// A run that must not start Chrome for Testing skips with shellOnlySkip: it
+// names every test that starts it (the five and the guard below) and nothing
+// that runs on chrome-headless-shell.
+func TestDOMBrowserShellOnlySkip(t *testing.T) {
+	re := regexp.MustCompile(shellOnlySkip)
+	for name := range fullChromeTests {
+		if !re.MatchString(name) {
+			t.Errorf("shellOnlySkip does not skip %s", name)
+		}
+	}
+	for _, name := range []string{"TestDOMBrowserHelperStartsChromeForTesting"} {
+		if !re.MatchString(name) {
+			t.Errorf("shellOnlySkip does not skip %s", name)
+		}
+	}
+	for _, name := range []string{"TestDOMBrowserHelperStartsHeadlessShell", "TestDOMBrowserHelperRefusesInstalledChrome",
+		"TestDOMBrowserFullChromeOnlyForFive", "TestDOMBrowserShellOnlySkip", "TestNeedsDiscussX"} {
+		if re.MatchString(name) {
+			t.Errorf("shellOnlySkip skips %s, which needs no Chrome for Testing", name)
+		}
+	}
+}
+
 // browserProcess reports the command name and arguments of the process behind
 // a started tab.
 func browserProcess(t *testing.T, tab context.Context) (comm, args string) {
@@ -175,7 +198,7 @@ func TestDOMBrowserHelperStartsChromeForTesting(t *testing.T) {
 	if err := checkPageBrowser(path, "chrome-for-testing"); err != nil {
 		t.Fatal(err)
 	}
-	tab, cancel := chromedp.NewContext(fullBrowser.sharedRoot(t), chromedp.WithNewBrowserContext())
+	tab, cancel := fullBrowser.newTab(t)
 	defer cancel()
 	if err := chromedp.Run(tab); err != nil {
 		t.Fatal(err)
