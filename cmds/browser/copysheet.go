@@ -37,11 +37,12 @@ import (
 )
 
 type copyField struct {
-	Section string `json:"section,omitempty"`
-	Label   string `json:"label"`
-	Value   string `json:"value"`
-	Secret  string `json:"secret,omitempty"` // a sheet-store name, shown by reference
-	Note    string `json:"note,omitempty"`
+	Section  string `json:"section,omitempty"`
+	Label    string `json:"label"`
+	Value    string `json:"value"`
+	Secret   string `json:"secret,omitempty"` // a sheet-store name, shown by reference
+	Note     string `json:"note,omitempty"`
+	Required bool   `json:"required,omitempty"`
 }
 
 type copySection struct {
@@ -192,37 +193,75 @@ func renderCopySheet(s *copySheet, withheld []withheldField, live bool) string {
 		b.WriteString(`<meta http-equiv="refresh" content="3">`)
 	}
 	b.WriteString(`<style>
-:root{--bg:#F6F5FA;--card:#FFFFFF;--ink:#1E1B2E;--mute:#4A4760;--acc:#6D4AFF;--ok:#2E7D32;--warn:#B3261E}
-@media (prefers-color-scheme:dark){:root{--bg:#15131F;--card:#1E1B2E;--ink:#F2F0FA;--mute:#BDB8D6;--acc:#9C85FF;--ok:#7BC67E;--warn:#F2B8B5}}
+:root{--bg:#F6F5FA;--card:#FFFFFF;--ink:#1E1B2E;--mute:#4A4760;--acc:#6D4AFF;--ok:#2E7D32;--warn:#B3261E;--warn-bg:#FDECEA;--last-bg:#F3F0FF}
+@media (prefers-color-scheme:dark){:root{--bg:#15131F;--card:#1E1B2E;--ink:#F2F0FA;--mute:#BDB8D6;--acc:#9C85FF;--ok:#7BC67E;--warn:#F2B8B5;--warn-bg:#3B1918;--last-bg:#292440}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:860px;margin:0 auto;padding:20px 16px 48px}h1{font-size:21px;margin:0 0 4px}.intro{color:var(--mute);margin:0 0 8px;white-space:pre-wrap}
-.progress{color:var(--mute);font-size:13px;margin:0 0 12px}h2{font-size:16px;margin:24px 0 6px;color:var(--acc)}
-.f{background:var(--card);border-radius:10px;padding:10px 14px;margin:8px 0;box-shadow:0 1px 3px #0002}
-.h{display:flex;justify-content:space-between;align-items:center;gap:12px}.h b{overflow-wrap:anywhere}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 system-ui,sans-serif;margin:6px 0 0}.note{color:var(--mute);font-size:13px;margin-top:4px}
-.held{color:var(--warn);font-size:14px;margin-top:6px}.btns{display:flex;gap:6px}.entry{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px}.entry[hidden]{display:none}.sv{flex:1 1 220px;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid var(--mute);background:var(--bg);color:var(--ink);font:inherit}.rm{color:var(--mute);font-size:13px}button.ghost{background:transparent;color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
-button{flex:none;border:0;border-radius:6px;background:var(--acc);color:#fff;padding:6px 14px;font:inherit;cursor:pointer}button.ok{background:var(--ok)}
-.done .copy:not(.ok){background:transparent;color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
+.bar{background:var(--card);border-radius:10px;padding:10px 14px;margin:0 0 14px;box-shadow:0 1px 3px #0002}
+.bar-top{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.progress{font-weight:600;font-size:14px;font-variant-numeric:tabular-nums}
+.req-status{font-size:13px;color:var(--mute)}.req-status.all-done{color:var(--ok);font-weight:600}
+.reset{margin-left:auto;padding:4px 10px;font-size:13px}
+.req-links{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.req-links[hidden],.req-status[hidden],.reset[hidden]{display:none}
+.req-links a{display:inline-block;padding:2px 9px;border-radius:999px;font-size:13px;color:var(--acc);border:1px solid var(--acc);text-decoration:none}
+.req-links a:hover{background:var(--last-bg)}
+.status{margin:6px 0 0;font-size:13px;color:var(--mute);min-height:1.3em}
+.status.err{color:var(--warn);background:var(--warn-bg);padding:6px 10px;border-radius:6px;font-weight:600}
+h2{font-size:16px;margin:24px 0 6px;color:var(--acc)}
+.f{background:var(--card);border-radius:10px;padding:10px 14px;margin:8px 0;box-shadow:0 1px 3px #0002;border-left:4px solid transparent;scroll-margin-top:16px}
+.f.done{border-left-color:var(--ok)}
+.f.last{background:var(--last-bg);box-shadow:0 0 0 2px var(--acc),0 2px 8px #0002}
+.h{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.lbl{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}.h b{overflow-wrap:anywhere}
+.mark{display:none;align-items:center;justify-content:center;width:1.25em;height:1.25em;border-radius:999px;background:var(--ok);color:#fff;font-size:12px;font-weight:700;line-height:1;flex:none}
+.done .mark{display:inline-flex}
+.req-tag{font-size:11px;font-weight:600;color:var(--mute);border:1px solid currentColor;border-radius:999px;padding:0 6px}
+.done .req-tag{display:none}
+.last-tag{display:none;font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;background:var(--acc);color:#fff}
+.last .last-tag{display:inline-block}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 system-ui,sans-serif;margin:6px 0 0;user-select:all}.note{color:var(--mute);font-size:13px;margin-top:4px}
+.held{color:var(--warn);font-size:14px;margin-top:6px}.btns{display:flex;gap:6px}.entry{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px}.entry[hidden]{display:none}.sv{flex:1 1 220px;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid var(--mute);background:var(--bg);color:var(--ink);font:inherit}.rm{color:var(--mute);font-size:13px}
+button{flex:none;border:0;border-radius:6px;background:var(--acc);color:#fff;padding:6px 14px;font:inherit;cursor:pointer}button.ok{background:var(--ok);color:#fff}
+button.ghost{background:transparent;color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
+.done .copy:not(.ok){background:transparent;color:var(--acc);box-shadow:inset 0 0 0 1.5px var(--acc)}
+.f:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 </style></head><body><main><h1>`)
 	b.WriteString(esc(s.Title))
 	b.WriteString(`</h1>`)
 	if s.Intro != "" {
 		fmt.Fprintf(&b, `<p class="intro">%s</p>`, esc(s.Intro))
 	}
-	b.WriteString(`<p class="progress" id="progress"></p>`)
-	n := 0
+	b.WriteString(`<div class="bar" id="bar"><div class="bar-top"><span class="progress" id="progress"></span><span class="req-status" id="req-status" hidden></span><button type="button" class="ghost reset" id="start-over" hidden>Start over</button></div><div class="req-links" id="req-links" hidden></div><p class="status" id="status" role="status" aria-live="polite" aria-atomic="true"></p></div>`)
+	n, fid := 0, 0
+	seenKeys := map[string]int{}
 	for _, sec := range s.Sections {
 		if sec.Name != "" {
 			fmt.Fprintf(&b, `<h2>%s</h2>`, esc(sec.Name))
 		}
 		for _, f := range sec.Fields {
+			baseKey := f.Label
+			if sec.Name != "" {
+				baseKey = sec.Name + "\x1f" + f.Label
+			}
+			seenKeys[baseKey]++
+			key := baseKey
+			if seenKeys[baseKey] > 1 {
+				key = fmt.Sprintf("%s#%d", baseKey, seenKeys[baseKey])
+			}
+			reqAttr, reqTag := "", ""
+			if f.Required {
+				reqAttr = ` data-required`
+				reqTag = `<span class="req-tag">Required</span>`
+			}
 			if f.Secret != "" {
-				fmt.Fprintf(&b, `<div class="f" data-secret="%s" data-k="%s"><div class="h"><b>%s</b><span class="btns"><button type="button" class="ghost" data-act="reveal">Reveal</button><button type="button" class="copy" data-act="copy">Copy</button></span></div><pre class="mask">••••••••</pre><div class="entry" hidden><input type="password" class="sv" autocomplete="off" spellcheck="false" aria-label="%s"><label class="rm"><input type="checkbox" class="remember"> Remember on this computer</label><button type="button" data-act="save">Save</button></div><div class="note sx">Secret <code>%s</code>: shown on Reveal, never stored in this page.</div>`, esc(f.Secret), esc(f.Label), esc(f.Label), esc(f.Label), esc(f.Secret))
+				fmt.Fprintf(&b, `<div class="f" id="f-%d" tabindex="-1" data-secret="%s" data-k="%s"%s><div class="h"><span class="lbl"><b data-label>%s</b><span class="mark" aria-hidden="true">✓</span>%s<span class="last-tag" aria-hidden="true">Last copied</span></span><span class="btns"><button type="button" class="ghost" data-act="reveal">Reveal</button><button type="button" class="copy" data-act="copy" aria-label="Copy %s">Copy</button></span></div><pre class="mask">••••••••</pre><div class="entry" hidden><input type="password" class="sv" autocomplete="off" spellcheck="false" aria-label="%s"><label class="rm"><input type="checkbox" class="remember"> Remember on this computer</label><button type="button" data-act="save">Save</button></div><div class="note sx">Secret <code>%s</code>: shown on Reveal, never stored in this page.</div>`, fid, esc(f.Secret), esc(key), reqAttr, esc(f.Label), reqTag, esc(f.Label), esc(f.Label), esc(f.Secret))
+				fid++
 			} else if reason, ok := held[sec.Name+"\x00"+f.Label]; ok {
 				fmt.Fprintf(&b, `<div class="f"><div class="h"><b>%s</b></div><div class="held">Enter this yourself: bashy does not prepare guarded values (%s).</div>`, esc(f.Label), esc(reason))
 			} else {
-				fmt.Fprintf(&b, `<div class="f" data-copy data-k="%s"><div class="h"><b>%s</b><button type="button" class="copy" data-i="%d">Copy</button></div><pre id="v%d">%s</pre>`, esc(f.Label), esc(f.Label), n, n, esc(f.Value))
+				fmt.Fprintf(&b, `<div class="f" id="f-%d" tabindex="-1" data-copy data-k="%s"%s><div class="h"><span class="lbl"><b data-label>%s</b><span class="mark" aria-hidden="true">✓</span>%s<span class="last-tag" aria-hidden="true">Last copied</span></span><button type="button" class="copy" data-i="%d" aria-label="Copy %s">Copy</button></div><pre class="val" id="v%d">%s</pre>`, fid, esc(key), reqAttr, esc(f.Label), reqTag, n, esc(f.Label), n, esc(f.Value))
 				n++
+				fid++
 			}
 			if f.Note != "" {
 				fmt.Fprintf(&b, `<div class="note">%s</div>`, esc(f.Note))
@@ -232,24 +271,63 @@ button{flex:none;border:0;border-radius:6px;background:var(--acc);color:#fff;pad
 	}
 	b.WriteString(`</main><script>
 const KEY='bashy-copysheet:'+location.pathname;
-function load(){try{return JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){return {}}}
-function save(d){try{localStorage.setItem(KEY,JSON.stringify(d))}catch(e){}}
+function load(){try{const raw=JSON.parse(localStorage.getItem(KEY)||'{}');if(raw&&typeof raw==='object'&&raw.copied&&typeof raw.copied==='object')return {copied:raw.copied,last:typeof raw.last==='string'?raw.last:''};}catch(e){}return {copied:{},last:''};}
+function save(d){try{if(!d.last&&Object.keys(d.copied).length===0)localStorage.removeItem(KEY);else localStorage.setItem(KEY,JSON.stringify({copied:d.copied,last:d.last}));}catch(e){}}
 const state=load();
-function markDone(f){f.classList.add('done');const btn=f.querySelector('.copy');btn.textContent='Copy again';btn.classList.remove('ok');}
 try{const y=sessionStorage.getItem(KEY+':y');if(y)scrollTo(0,+y);addEventListener('scroll',()=>sessionStorage.setItem(KEY+':y',scrollY))}catch(e){}
-const fields=document.querySelectorAll('[data-copy],[data-secret]');
-fields.forEach(f=>{const v=f.dataset.secret?'secret:'+f.dataset.secret:f.querySelector('pre').textContent;if(state[f.dataset.k]===v)markDone(f);});
+const fields=Array.from(document.querySelectorAll('[data-copy],[data-secret]'));
 const total=fields.length;
-function progress(){const d=document.querySelectorAll('[data-copy].done,[data-secret].done').length;document.getElementById('progress').textContent=d+' of '+total+' copied';}
 const feedbackTimers=new WeakMap();
-function copied(btn,value){
- const f=btn.closest('.f');f.classList.add('done');state[f.dataset.k]=value;save(state);progress();
- btn.textContent='Copied';btn.classList.add('ok');
+const statusEl=document.getElementById('status');
+const progressEl=document.getElementById('progress');
+const reqStatusEl=document.getElementById('req-status');
+const reqLinksEl=document.getElementById('req-links');
+const startOverBtn=document.getElementById('start-over');
+function fieldLabel(f){const el=f.querySelector('[data-label]');return el?el.textContent.trim():f.dataset.k;}
+function setBtnLabel(btn,text,label){btn.textContent=text;btn.setAttribute('aria-label',text==='Copy'?'Copy '+label:text==='Copied'?'Copied '+label:'Copy '+label+' again');}
+function markDone(f){f.classList.add('done');const btn=f.querySelector('.copy');btn.classList.remove('ok');setBtnLabel(btn,'Copy again',fieldLabel(f));}
+function applyLast(){fields.forEach(f=>f.classList.toggle('last',!!state.last&&f.dataset.k===state.last&&f.classList.contains('done')));}
+function updateSummary(){
+ const doneCount=fields.filter(f=>f.classList.contains('done')).length;
+ progressEl.textContent=doneCount+' of '+total+' copied';
+ startOverBtn.hidden=doneCount===0;
+ const reqFields=fields.filter(f=>f.hasAttribute('data-required'));
+ const reqLeft=reqFields.filter(f=>!f.classList.contains('done'));
+ reqLinksEl.textContent='';
+ if(reqFields.length===0){reqStatusEl.hidden=true;reqLinksEl.hidden=true;reqStatusEl.classList.remove('all-done');return doneCount;}
+ reqStatusEl.hidden=false;
+ if(reqLeft.length===0){reqStatusEl.textContent='All required fields copied.';reqStatusEl.classList.add('all-done');reqLinksEl.hidden=true;}
+ else{reqStatusEl.textContent=reqLeft.length+' required left:';reqStatusEl.classList.remove('all-done');reqLinksEl.hidden=false;
+  reqLeft.forEach(f=>{const a=document.createElement('a');a.href='#'+f.id;a.textContent=fieldLabel(f);reqLinksEl.appendChild(a);});}
+ return doneCount;
+}
+function announce(msg,isErr){statusEl.textContent=msg;statusEl.classList.toggle('err',!!isErr);}
+function copied(btn){
+ const f=btn.closest('.f'),k=f.dataset.k,label=fieldLabel(f);
+ f.classList.add('done');state.copied[k]=true;state.last=k;save(state);applyLast();
+ const doneCount=updateSummary();
+ btn.classList.add('ok');setBtnLabel(btn,'Copied',label);
+ announce(label+' copied, '+doneCount+' of '+total,false);
  clearTimeout(feedbackTimers.get(btn));
  feedbackTimers.set(btn,setTimeout(()=>markDone(f),1500));
 }
+function copyRefused(label){announce('Clipboard refused; '+label+' was not marked copied. Use Copy from your browser\u2019s Edit menu if selected.',true);}
+async function copyFieldText(f,btn){
+ const valEl=f.querySelector('.val,pre'),text=valEl.textContent,label=fieldLabel(f);
+ if(navigator.clipboard&&navigator.clipboard.writeText){try{await navigator.clipboard.writeText(text);copied(btn);return;}catch(_){}}
+ try{const range=document.createRange();range.selectNodeContents(valEl);const sel=window.getSelection();sel.removeAllRanges();sel.addRange(range);
+  if(!document.execCommand('copy'))throw new Error('refused');sel.removeAllRanges();copied(btn);}catch(_){copyRefused(label);}
+}
+startOverBtn.addEventListener('click',()=>{
+ state.copied={};state.last='';save(state);
+ fields.forEach(f=>{f.classList.remove('done','last');const btn=f.querySelector('.copy');clearTimeout(feedbackTimers.get(btn));btn.classList.remove('ok');setBtnLabel(btn,'Copy',fieldLabel(f));});
+ updateSummary();announce('Cleared copy marks, 0 of '+total+' copied',false);
+});
+fields.forEach(f=>{if(state.copied[f.dataset.k])markDone(f);});
+applyLast();
+updateSummary();
 // Secrets by reference: the value comes from the bashy hub on a click and is
-// never kept in this page (storage keeps only "copied").
+// never kept in this page (storage keeps only the copied fact, never a value).
 async function hub(body){if(location.protocol!=='http:')throw new Error('Open this sheet through bashy (the browser hub) to use secrets.');
  const r=await fetch(location.pathname+'/secret',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});
  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('hub refused: '+r.status));return j;}
@@ -267,17 +345,15 @@ document.addEventListener('click',async e=>{const btn=e.target.closest('[data-se
   if(btn.dataset.act==='reveal'){if(ask){inp.type=inp.type==='password'?'text':'password';if(inp.type==='text')setTimeout(()=>{inp.type='password'},10000);return;}
    const v=(await hub({name:f.dataset.secret})).value;pre.textContent=v;pre.classList.remove('mask');setTimeout(()=>{pre.textContent='••••••••';pre.classList.add('mask')},10000);return;}
   const v=ask?inp.value:(await hub({name:f.dataset.secret})).value;if(!v)throw new Error('Nothing to copy yet.');
-  const mine=++lastSecret;await navigator.clipboard.writeText(v);
-  copied(btn,'secret:'+f.dataset.secret);
+  const mine=++lastSecret;
+  try{if(!navigator.clipboard||!navigator.clipboard.writeText)throw new Error('Clipboard refused');await navigator.clipboard.writeText(v);}
+  catch(_){const msg='Clipboard refused; '+fieldLabel(f)+' was not marked copied.';note.textContent=msg;note.style.color='var(--warn)';announce(msg,true);return;}
+  copied(btn);
   // Clear the clipboard after 30 s if it still holds the value.
   setTimeout(async()=>{if(mine!==lastSecret)return;try{if((await navigator.clipboard.readText())!==v)return}catch(_){}try{await navigator.clipboard.writeText('')}catch(_){}},30000);
  }catch(err){note.textContent=err.message;note.style.color='var(--warn)';}});
-function fallback(t){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();}
-document.addEventListener('click',e=>{const btn=e.target.closest('button[data-i]');if(!btn)return;
- const t=document.getElementById('v'+btn.dataset.i).textContent;
- const done=()=>copied(btn,t);
- if(navigator.clipboard){navigator.clipboard.writeText(t).then(done,()=>{fallback(t);done();});}else{fallback(t);done();}});
-progress();
+document.addEventListener('click',e=>{const btn=e.target.closest('[data-copy] .copy');if(!btn)return;
+ copyFieldText(btn.closest('.f'),btn);});
 </script></body></html>
 `)
 	return b.String()

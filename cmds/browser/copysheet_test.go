@@ -295,3 +295,43 @@ func TestCopySheetSecretByReference(t *testing.T) {
 		}
 	}
 }
+
+func TestCopySheetRequiredAndDuplicateLabels(t *testing.T) {
+	isolateCopySheet(t)
+	in := writeSheetInput(t, map[string]any{
+		"title": "Listing",
+		"sections": []map[string]any{
+			{"name": "Billing", "fields": []map[string]any{
+				{"label": "Name", "value": "Alice", "required": true},
+			}},
+			{"name": "Shipping", "fields": []map[string]any{
+				{"label": "Name", "value": "Bob"},
+				{"label": "Notes", "value": "Leave at door"},
+			}},
+		},
+	})
+	out, errb, code := runTool(t, "--json", "--no-open", "copysheet", in)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errb)
+	}
+	var env struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("bad json: %v", err)
+	}
+	page, err := os.ReadFile(env.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(page)
+	if strings.Count(s, " data-required") != 1 || strings.Count(s, `class="req-tag"`) != 1 {
+		t.Fatalf("expected 1 required marker:\n%s", s)
+	}
+	if !strings.Contains(s, `id="start-over"`) || !strings.Contains(s, `role="status"`) || !strings.Contains(s, "Copy again") {
+		t.Fatalf("missing copy-again/start-over/status controls:\n%s", s)
+	}
+	if strings.Count(s, "data-k=\"Billing\x1fName\"") != 1 || strings.Count(s, "data-k=\"Shipping\x1fName\"") != 1 {
+		t.Fatalf("expected distinct section-qualified data-k keys:\n%s", s)
+	}
+}
