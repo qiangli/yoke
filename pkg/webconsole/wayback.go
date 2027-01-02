@@ -43,7 +43,9 @@ const waybackCSS = `#all-apps-btn.apps-button{position:fixed;top:12px;right:12px
 	`html.dark-mode #all-apps-btn.apps-button,html[data-theme="dark"] #all-apps-btn.apps-button{background:#1e293b;color:#f8fafc;border-color:#475569;box-shadow:0 2px 8px rgba(0,0,0,0.45)}` +
 	`html[data-theme="light"] #all-apps-btn.apps-button{background:#ffffff;color:#0f172a;border-color:#cbd5e1;box-shadow:0 2px 8px rgba(0,0,0,0.16)}` +
 	`body>header,#app>header,#root>header,#page-content>header,header.flexbar,header.app-header{box-sizing:border-box;padding-right:60px!important}` +
-	`.bgn-corner.bgn-tr{right:56px!important}`
+	`.bgn-corner.bgn-tr{right:56px!important}` +
+	// genie's review bar spans the top; its last button must not sit under the way back.
+	`.bgn-bar{padding-right:60px!important}`
 
 // meetNewTabHideCSS hides Meet's SPA-drawn return button when the console is in
 // new-tab mode so Meet obeys the same open_apps setting as every other app.
