@@ -26,6 +26,8 @@ type gitSink struct {
 	dir    string
 	public string
 	store  bool // a shared store has immutable files and uses the remote's default branch
+
+	asked, answered bool // a store request was made; the last one succeeded
 }
 
 func openGitSink(cfg SinkConfig) (Sink, error) {
@@ -68,7 +70,9 @@ func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
 
 func (s *gitSink) runRemote(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	if s.store {
-		return gitstore.RunRemote(ctx, s.remote, dir, args...)
+		out, err := gitstore.RunRemote(ctx, s.remote, dir, args...)
+		s.asked, s.answered = true, err == nil
+		return out, err
 	}
 	return runGit(ctx, dir, args...)
 }

@@ -36,11 +36,13 @@ func useFakeGit(t *testing.T) *fakeGit {
 	script := filepath.Join(root, "fakegit")
 	body := `#!/bin/sh
 case " $* " in
-*" clone "*|*" fetch "*)
+*" clone "*|*" fetch "*|*" push "*)
 	echo x >>'` + f.log + `'
 	case "$(cat '` + f.md + `' 2>/dev/null)" in
 	hang) sleep 60 & echo $! >>'` + f.pids + `'; wait ;;
 	fail) echo 'fatal: Authentication failed token=s3cret' >&2; exit 128 ;;
+	leave) sleep 60 & echo $! >>'` + f.pids + `' ;;
+	leavefail) sleep 60 & echo $! >>'` + f.pids + `'; exit 128 ;;
 	esac ;;
 esac
 exec '` + real + `' "$@"
@@ -289,12 +291,12 @@ func TestDirectTry(t *testing.T) {
 	if _, _, err := BeginDirectFetch(t.Context(), remote, false); err == nil {
 		t.Fatal("two tries at once")
 	}
-	done(true)
+	done(true, true)
 	_, done, err = BeginDirectFetch(t.Context(), remote, true)
 	if err != nil {
 		t.Fatalf("success did not clear the delay: %v", err)
 	}
-	done(false)
+	done(true, false)
 }
 
 // The outer runner ends bashy with SIGTERM: git's whole group goes with it.
@@ -363,7 +365,7 @@ func TestUnreadableDelayStateAllowsNoTry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	done(true) // the person's successful try repairs it
+	done(true, true) // the person's successful try repairs it
 	if _, err := os.Stat(stateFile(dir, remote)); !os.IsNotExist(err) {
 		t.Fatalf("state kept: %v", err)
 	}

@@ -35,6 +35,8 @@ type storageReport struct {
 	Protect      string   `json:"force_push_protection,omitempty"`
 	Notice       string   `json:"notice,omitempty"`
 	TestOverride string   `json:"test_override,omitempty"`
+
+	asked, answered bool // git ran; it fetched the store
 }
 
 func emitStorageReport(w io.Writer, jsonOutput bool, report storageReport) error {
@@ -217,16 +219,17 @@ func newCircleStorageCmd(client func() (*Client, error), writeClient func(*cobra
 			expected := strings.FieldsFunc(readers, func(r rune) bool { return r == ',' })
 			// This is also the command that tries a store again before its
 			// delay ends: for a person only, one fetch at a time.
-			fetched := func(bool) {}
-			if !rclonestore.ValidAddress(address) {
-				guarded, done, err := feed.BeginDirectFetch(ctx, address, principal.ResolveCaller().Agent != "")
+			fetched := func(bool, bool) {}
+			// An address refused below fetches nothing and counts as no try.
+			if !rclonestore.ValidAddress(address) && ValidCircleStorageAddress(address) {
+				guarded, done, err := feed.BeginDirectFetch(ctx, address, principal.ResolveCaller().IsAgent())
 				if err != nil {
 					return storageCheckError("address", retry, err)
 				}
 				ctx, fetched = guarded, done
 			}
 			report, _, err := checkCircleStore(ctx, address, false, verifyWrite, expected, file, retry, ownerOnly)
-			fetched(report.Pull)
+			fetched(report.asked, report.Pull || report.answered)
 			logStorageTestOverride(cmd.ErrOrStderr(), report)
 			if err != nil {
 				return err
@@ -325,8 +328,10 @@ func checkCircleStoreWith(ctx context.Context, address string, create, write boo
 			return report, repo, err
 		}
 	}
+	report.asked = true
 	branch, step, err := gitstore.Probe(ctx, address, write, file)
 	if err != nil {
+		report.answered = step == "stored file" // the store was fetched
 		if write {
 			fix += " --write"
 		}

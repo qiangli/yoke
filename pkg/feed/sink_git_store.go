@@ -19,7 +19,17 @@ import (
 
 // PutGitStoreFile publishes an immutable file through the Git sink. Each send
 // has its own clone, so an unsuccessful write cannot get into a later push.
+// It shares the fetch lock and the host's delay with the readers.
 func PutGitStoreFile(ctx context.Context, remote, path string, data []byte) error {
+	return syncSend(ctx, remote, func(ctx context.Context) (bool, bool, error) {
+		s := gitSink{remote: remote, store: true}
+		err := putGitStoreFile(ctx, &s, path, data)
+		return s.asked, s.answered, err
+	})
+}
+
+func putGitStoreFile(ctx context.Context, s *gitSink, path string, data []byte) error {
+	remote := s.remote
 	base, err := gitStoreDir(remote)
 	if err != nil {
 		return err
@@ -28,7 +38,7 @@ func PutGitStoreFile(ctx context.Context, remote, path string, data []byte) erro
 	if err != nil {
 		return fmt.Errorf("git-store-cache: %w; create the cache with mkdir -p -- %s", err, shellQuote(base))
 	}
-	s := gitSink{remote: remote, dir: dir, store: true}
+	s.dir = dir
 	_, err = s.Put(ctx, path, data)
 	if err == nil {
 		if err := os.RemoveAll(dir); err != nil {
