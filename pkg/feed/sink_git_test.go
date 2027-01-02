@@ -312,6 +312,7 @@ esac
 	} {
 		t.Run(stage.operation, func(t *testing.T) {
 			t.Setenv("FIXTURE_FAIL_GIT", stage.operation)
+			t.Setenv("HOME", t.TempDir()) // each stage starts with no host delay
 			err := PutGitStoreFile(t.Context(), remote, "rooms/fixture/msg/one.json", []byte("fixture message"))
 			if err == nil || !strings.Contains(err.Error(), stage.code) ||
 				!strings.Contains(err.Error(), "fixture remote unavailable") ||

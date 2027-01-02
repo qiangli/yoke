@@ -19,7 +19,17 @@ import (
 
 // PutGitStoreFile publishes an immutable file through the Git sink. Each send
 // has its own clone, so an unsuccessful write cannot get into a later push.
+// It shares the fetch lock and the host's delay with the readers.
 func PutGitStoreFile(ctx context.Context, remote, path string, data []byte) error {
+	return syncSend(ctx, remote, func(ctx context.Context) (bool, bool, error) {
+		s := gitSink{remote: remote, store: true}
+		err := putGitStoreFile(ctx, &s, path, data)
+		return s.asked, s.answered, err
+	})
+}
+
+func putGitStoreFile(ctx context.Context, s *gitSink, path string, data []byte) error {
+	remote := s.remote
 	base, err := gitStoreDir(remote)
 	if err != nil {
 		return err
@@ -28,7 +38,7 @@ func PutGitStoreFile(ctx context.Context, remote, path string, data []byte) erro
 	if err != nil {
 		return fmt.Errorf("git-store-cache: %w; create the cache with mkdir -p -- %s", err, shellQuote(base))
 	}
-	s := gitSink{remote: remote, dir: dir, store: true}
+	s.dir = dir
 	_, err = s.Put(ctx, path, data)
 	if err == nil {
 		if err := os.RemoveAll(dir); err != nil {
@@ -99,22 +109,33 @@ func visitNewGitStoreFiles(ctx context.Context, remote, prefix string, maxBytes 
 	if err != nil {
 		return err
 	}
-	lock, err := lockfile.AcquireWithin(filepath.Join(base, "inbox.lock"), 5*time.Second, lockfile.Holder{Intent: "pull shared Git store"})
+	s := gitSink{remote: remote, dir: filepath.Join(base, "inbox"), store: true}
+	// The fetch runs outside the store's lock: a reader of the saved copy does
+	// not wait for it.
+	var stale error
+	if !storeRefreshedWithin(base, freshFor) || !s.useLocalClone(ctx) {
+		err := syncStore(ctx, remote, base, func(ctx context.Context) error { return s.fetch(ctx, false) })
+		var notSynced *NotSyncedError
+		if err != nil && !errors.As(err, &notSynced) {
+			return err
+		}
+		stale = err
+	}
+	lock, err := lockfile.AcquireWithin(filepath.Join(base, "inbox.lock"), 5*time.Second, lockfile.Holder{Intent: "read shared Git store"})
 	if err != nil {
 		return fmt.Errorf("git-store-lock: %w; retry with bashy inbox", err)
 	}
 	defer lock.Release()
-
-	s := gitSink{remote: remote, dir: filepath.Join(base, "inbox"), store: true}
-	if !storeRefreshedWithin(base, freshFor) || !s.useLocalClone(ctx) {
-		if err := s.fetch(ctx, false); err != nil {
-			return gitStoreAccessError("git-store-pull", remote, err)
+	if !s.useLocalClone(ctx) {
+		// Nothing saved yet, and another process may be fetching it now.
+		if stale == nil {
+			stale = &NotSyncedError{Remote: remote}
 		}
-		markStoreRefreshed(base)
+		return stale
 	}
 	ref := "refs/remotes/origin/" + s.branch
 	if !gitRemoteRefExists(ctx, s.dir, ref) {
-		return nil // empty repository
+		return stale // empty repository
 	}
 	tree, err := runGit(ctx, s.dir, "ls-tree", "-rlz", ref, "--", prefix)
 	if err != nil {
@@ -173,7 +194,10 @@ func visitNewGitStoreFiles(ctx context.Context, remote, prefix string, maxBytes 
 			failures = append(failures, fmt.Errorf("git-store-cursor: %w; restore access with chmod u+rwx -- %s && bashy inbox", err, shellQuote(base)))
 		}
 	}
-	return errors.Join(failures...)
+	if len(failures) == 0 {
+		return stale
+	}
+	return errors.Join(append(failures, stale)...)
 }
 
 func saveGitStoreCursor(path string, seen map[string]string) error {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/chatbuffer"
+	"github.com/qiangli/yoke/pkg/feed"
 	"github.com/qiangli/yoke/pkg/fleet/fleettest"
 )
 
@@ -24,10 +25,10 @@ func useStoreVisitor(t *testing.T, visit func(ctx context.Context, address, pref
 	t.Cleanup(func() { visitStoreFiles = prev })
 }
 
-// An idle pass on a dev box spent about 1.7 s per circle store, one store
-// after another. The stores must fetch at the same time, and their failures
-// must still be reported in store order.
-func TestSharedStoresFetchTogether(t *testing.T) {
+// Stores fetched together each started a credential helper, and each helper a
+// password window. They are visited one after another, and failures are still
+// reported in store order.
+func TestSharedStoresFetchOneAfterAnother(t *testing.T) {
 	fetchStoresEveryPass(t)
 	t.Setenv("BASHY_MEET_DIR", t.TempDir())
 	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
@@ -39,9 +40,13 @@ func TestSharedStoresFetchTogether(t *testing.T) {
 	SharedStorageAddresses = func() []string { return stores }
 	t.Cleanup(func() { SharedStorageAddresses = prev })
 
-	const fetch = 300 * time.Millisecond
-	var visited atomic.Int32
+	const fetch = 50 * time.Millisecond
+	var visited, inVisit atomic.Int32
 	useStoreVisitor(t, func(ctx context.Context, address, prefix string, maxBytes int, freshFor time.Duration, file func(string, []byte) error) error {
+		if inVisit.Add(1) != 1 {
+			t.Error("two stores visited at the same time")
+		}
+		defer inVisit.Add(-1)
 		time.Sleep(fetch)
 		visited.Add(1)
 		if err := file("rooms/r1/meta.json", nil); err != nil {
@@ -53,14 +58,9 @@ func TestSharedStoresFetchTogether(t *testing.T) {
 		return errors.New("fetch failed for " + address)
 	})
 
-	start := time.Now()
 	_, err := DeliverSharedStorage(context.Background())
-	elapsed := time.Since(start)
 	if visited.Load() != 3 {
 		t.Fatalf("visited %d stores, want 3", visited.Load())
-	}
-	if elapsed >= 2*fetch {
-		t.Fatalf("three stores took %v; one after another would be %v, together about %v", elapsed, 3*fetch, fetch)
 	}
 	if err == nil {
 		t.Fatal("want the two store failures reported")
@@ -72,7 +72,7 @@ func TestSharedStoresFetchTogether(t *testing.T) {
 	}
 }
 
-// Stores fetch together, but their posts are filed one at a time.
+// Passes may overlap, but their posts are filed one at a time.
 func TestSharedStoreFilingIsSerial(t *testing.T) {
 	fetchStoresEveryPass(t)
 	useStoreVisitor(t, func(ctx context.Context, address, prefix string, maxBytes int, freshFor time.Duration, file func(string, []byte) error) error {
@@ -107,6 +107,42 @@ func TestSharedStoreFilingIsSerial(t *testing.T) {
 	wg.Wait()
 	if most.Load() != 1 {
 		t.Fatalf("%d posts were filed at once, want 1", most.Load())
+	}
+}
+
+// Several stores that are not in sync make one line, and no failure.
+func TestStoresNotInSyncAreOneLine(t *testing.T) {
+	fetchStoresEveryPass(t)
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	t.Setenv("BASHY_PRINCIPAL", "")
+	fleettest.Ring(t)
+	useBuffer(t, nil)
+	prev := SharedStorageAddresses
+	SharedStorageAddresses = nil
+	t.Cleanup(func() { SharedStorageAddresses = prev })
+	for _, id := range []string{"a", "b"} {
+		st := &State{ID: "room-" + id, Topic: id, Shared: true, Board: true, Storage: "store-" + id, Status: "open", Cwd: t.TempDir(), Created: time.Now().UTC()}
+		if err := st.save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	useStoreVisitor(t, func(_ context.Context, address, _ string, _ int, _ time.Duration, _ func(string, []byte) error) error {
+		return &feed.NotSyncedError{Remote: address}
+	})
+	intake, err := DeliverSharedStorage(context.Background())
+	if err != nil {
+		t.Fatalf("a saved copy is not a failure: %v", err)
+	}
+	var lines []string
+	for _, held := range intake.Held {
+		if strings.HasPrefix(held, StoreNotSynced) {
+			lines = append(lines, held)
+		}
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "store-a") || !strings.Contains(lines[0], "(and 1 more)") ||
+		!strings.Contains(lines[0], "last good fetch never") {
+		t.Fatalf("held = %q", intake.Held)
 	}
 }
 

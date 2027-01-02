@@ -108,8 +108,7 @@ func storeFetchWindow(ctx context.Context) time.Duration {
 }
 
 // visitSharedStore runs one store's fetch outside fileMu and files each of
-// its posts inside it, so stores fetch together while posts file one at a
-// time.
+// its posts inside it, so posts file one at a time across passes.
 func visitSharedStore(ctx context.Context, store string, window time.Duration, fileMu *sync.Mutex, file func(path string, data []byte) error) error {
 	return visitStoreFiles(ctx, store, "rooms", maxStoreEnvelope, window, func(path string, data []byte) error {
 		fileMu.Lock()
@@ -310,6 +309,30 @@ type SharedStorageIntake struct {
 	Delivered int
 	// Held names posts and stores awaiting admission or transport repair.
 	Held []string
+	// Stale is the structured form of the StoreNotSynced line in Held.
+	Stale *feed.StoreNotice
+}
+
+// StoreNotSynced starts the Held line for a store read from its saved copy.
+const StoreNotSynced = "meet-storage-intake: [store-not-synced]"
+
+// splitNotSynced separates the not-synced report from a store's other failures.
+func splitNotSynced(err error) (stale *feed.NotSyncedError, rest error) {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var others []error
+		for _, e := range joined.Unwrap() {
+			if ns, other := splitNotSynced(e); ns != nil {
+				stale = ns
+			} else if other != nil {
+				others = append(others, other)
+			}
+		}
+		return stale, errors.Join(others...)
+	}
+	if errors.As(err, &stale) {
+		return stale, nil
+	}
+	return nil, err
 }
 
 // DeliverSharedStorage pulls every configured store and files all eligible
@@ -410,19 +433,14 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 		}
 		visits = append(visits, store)
 	}
-	// The stores are fetched at the same time: each fetch is a network round
-	// trip of a second or more, and one after another they made an idle pass
-	// take seconds per store. Filing stays one post at a time under fileMu,
-	// so rooms, the intake counts and the held list never see two writers,
-	// and failures are reported in store order.
+	// One store after another: a fetch can start a credential helper, and
+	// stores fetched together opened a password window each. Failures are
+	// reported in store order.
 	var fileMu sync.Mutex
 	window := storeFetchWindow(ctx)
 	storeErrs := make([]error, len(visits))
-	var wg sync.WaitGroup
 	for i, store := range visits {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		func() {
 			var profileHeld bool
 			storeErrs[i] = visitSharedStore(ctx, store, window, &fileMu, func(path string, data []byte) error {
 				parts := strings.Split(path, "/")
@@ -567,16 +585,40 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 			})
 		}()
 	}
-	wg.Wait()
+	// A store of a circle this account only belongs to is history: the hub
+	// still delivers, so it is reported apart from this account's own.
+	var stale, history []*feed.NotSyncedError
+	var historyStore string
 	for i, store := range visits {
-		err := storeErrs[i]
-		if err != nil && incomingOnly[store] && strings.Contains(err.Error(), "["+social.StorageUnreachable+"] git-store-pull:") {
-			intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: history store %q of a circle you belong to held pending (new messages still arrive through the hub): %v; ask the circle owner for read access, then check it with %s",
-				store, err, sharedStoreVerify(store, false)))
-		} else if err != nil {
+		ns, err := splitNotSynced(storeErrs[i])
+		switch {
+		case ns == nil:
+		case incomingOnly[store]:
+			if len(history) == 0 {
+				historyStore = store
+			}
+			history = append(history, ns)
+		default:
+			stale = append(stale, ns)
+		}
+		if err != nil {
 			failures = append(failures, fmt.Errorf("meet: intake from %q: %w; check the store with %s",
 				store, err, sharedStoreVerify(store, ownerStores[store])))
 		}
+	}
+	// One line for all stores that are not in sync.
+	more := func(n int) string {
+		if n < 2 {
+			return ""
+		}
+		return fmt.Sprintf(" (and %d more)", n-1)
+	}
+	if len(stale) > 0 {
+		intake.Held = append(intake.Held, fmt.Sprintf("%s %v%s", StoreNotSynced, stale[0], more(len(stale)+len(history))))
+		intake.Stale = stale[0].Notice(len(stale) + len(history) - 1)
+	} else if len(history) > 0 {
+		intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: history store %q of a circle you belong to held pending (new messages still arrive through the hub): %v; ask the circle owner for read access%s",
+			historyStore, history[0], more(len(history))))
 	}
 	// Buffer intake: one read per local seat (no wait, never a timer),
 	// file + ack, cursor persisted across restarts. The Git store read

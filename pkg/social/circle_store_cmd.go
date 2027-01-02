@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/feed/gitstore"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/spf13/cobra"
 )
 
@@ -183,13 +185,19 @@ func NewCircleStoreCmd() *cobra.Command {
 
 			verifyFix := fmt.Sprintf("%s verify %s", verb, quoteStorageArg(circle))
 			ownerShareFix := fmt.Sprintf("%s set %s --kind git --address HTTPS_URL", verb, quoteStorageArg(OutpostStorageCircle))
-			report, repo, err := checkCircleStoreWith(ctx, setAddress, create, true, nil, "", circle == OutpostStorageCircle, storageProbeFixes{
+			// As for profile storage set: setup passes no delay.
+			checkCtx, fetched, err := guardStoreCheck(ctx, setAddress, true)
+			if err != nil {
+				return storageCheckError("address", gitstore.VerifyCommand(setAddress), err)
+			}
+			report, repo, err := checkCircleStoreWith(checkCtx, setAddress, create, true, nil, "", circle == OutpostStorageCircle, storageProbeFixes{
 				verify:        verifyFix,
 				addressHelp:   setFix,
 				credential:    retry,
 				ownerShareFix: ownerShareFix,
 				allowHostGH:   true,
 			})
+			fetched(report)
 			logCircleStoreTestOverride(cmd.ErrOrStderr(), report)
 			if err != nil {
 				return err
@@ -396,13 +404,19 @@ func NewCircleStoreCmd() *cobra.Command {
 			}
 			expected := strings.FieldsFunc(readers, func(r rune) bool { return r == ',' })
 			ownerShareFix := fmt.Sprintf("%s verify %s", verb, quoteStorageArg(OutpostStorageCircle))
-			report, repo, err := checkCircleStoreWith(ctx, address, false, verifyWrite, expected, file, ownerOnly, storageProbeFixes{
+			// The deliberate check: a person passes the delay, an agent does not.
+			checkCtx, fetched, err := guardStoreCheck(ctx, address, principal.ResolveCaller().IsAgent())
+			if err != nil {
+				return storageCheckError("address", retry, err)
+			}
+			report, repo, err := checkCircleStoreWith(checkCtx, address, false, verifyWrite, expected, file, ownerOnly, storageProbeFixes{
 				verify:        verifyFix,
 				addressHelp:   setFix,
 				credential:    retry,
 				ownerShareFix: ownerShareFix,
 				allowHostGH:   true,
 			})
+			fetched(report)
 			logCircleStoreTestOverride(cmd.ErrOrStderr(), report)
 			if err != nil {
 				return err
