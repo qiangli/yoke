@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/fleet/fleettest"
+	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/room"
 )
 
@@ -440,5 +442,280 @@ func TestChatRoomAccessOwnerAndDeviceRemoval(t *testing.T) {
 		case <-deadline:
 			t.Fatalf("owner streams after removal: room=%v events=%v", seenRoom, seenEvent)
 		}
+	}
+}
+
+// roomCount is how many rooms the Meet folder holds.
+func (f *chatAccessFixture) roomCount() int {
+	f.t.Helper()
+	entries, err := os.ReadDir(f.meetDir)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return len(entries)
+}
+
+// A group create is recognised in every spelling Meet's own create accepts:
+// the keys in another letter case, and a key given twice in two spellings.
+func TestChatRoomCreateKeySpellings(t *testing.T) {
+	f := newChatAccessFixture(t)
+	meetOnly := f.device("dev-meet", "", append([]string{}, defaultDeviceScope...))
+	to := `["` + chatAccessToA + `","` + chatAccessToB + `"]`
+	bodies := []string{
+		`{"topic":"spelled","Chat_To":` + to + `}`,
+		`{"topic":"spelled","CHAT_CC":` + to + `}`,
+		`{"topic":"spelled","chat_to":null,"Chat_To":` + to + `}`,
+		`{"topic":"spelled","CHAT_TO":` + to + `,"chat_cc":null}`,
+		`{"topic":"spelled","chat_to":` + to + `} trailing`,
+	}
+	for _, c := range []struct {
+		name   string
+		cookie *http.Cookie
+	}{{"device with only the meet right", meetOnly}, {"loopback agent", nil}} {
+		for _, b := range bodies {
+			before := f.roomCount()
+			got := f.do("POST", "/meet/api/rooms", b, c.cookie, nil)
+			if got.code != http.StatusForbidden || f.roomCount() != before {
+				t.Errorf("%s: create %s = %d %s (rooms %d -> %d)", c.name, b, got.code, got.body, before, f.roomCount())
+			}
+		}
+	}
+	// The owner's sign-in still opens a group with another spelling.
+	if got := f.do("POST", "/meet/api/rooms", bodies[0], f.ownerCookie, nil); got.code != http.StatusOK || !strings.Contains(got.body, chatAccessToB) {
+		t.Fatalf("owner create = %d %s", got.code, got.body)
+	}
+}
+
+// The guard names the room exactly as Meet's router does: one segment of the
+// escaped path, unescaped once.
+func TestChatRoomEscapedRoomNames(t *testing.T) {
+	f := newChatAccessFixture(t)
+	meetOnly := f.device("dev-meet", "", append([]string{}, defaultDeviceScope...))
+	for _, c := range []struct {
+		name   string
+		cookie *http.Cookie
+	}{{"device with only the meet right", meetOnly}, {"loopback agent", nil}} {
+		for _, p := range []string{
+			"/meet/api/rooms/g%2Done",
+			"/meet/api/rooms/m-one%2F..%2Fg-one",
+			"/meet/api/rooms/m-one%2Fg-one",
+			"/meet/api/rooms/%2E%2E%2Fg-one",
+			"/meet/api/rooms/%2E%2E",
+			"/meet/api/rooms/m-one%2F",
+			"/meet/api/rooms/g%2Done/brief",
+		} {
+			if got := f.do("GET", p, "", c.cookie, nil); got.code == http.StatusOK || chatAccessLeaks(got.body) {
+				t.Errorf("%s: GET %s = %d %s", c.name, p, got.code, got.body)
+			}
+		}
+		for _, p := range []string{"/meet/api/rooms/g%2Done/post", "/meet/api/rooms/m-one%2F..%2Fg-one/post", "/meet/api/rooms/%2E%2E%2Fg-one/post"} {
+			if got := f.do("POST", p, `{"text":"REFUSED_POST"}`, c.cookie, nil); got.code < 400 {
+				t.Errorf("%s: POST %s = %d %s", c.name, p, got.code, got.body)
+			}
+		}
+		// An escaped name of an ordinary meeting still reads it.
+		if got := f.do("GET", "/meet/api/rooms/m%2Done", "", c.cookie, nil); got.code != http.StatusOK || !strings.Contains(got.body, "Ordinary meeting") {
+			t.Errorf("%s: escaped ordinary meeting = %d %s", c.name, got.code, got.body)
+		}
+	}
+	if strings.Contains(f.transcript(), "REFUSED_POST") {
+		t.Fatalf("a refused post reached the room: %s", f.transcript())
+	}
+}
+
+// A device with the chat read right but not the write right reads, lists and
+// watches a group, but can neither open a group nor post in one.
+func TestChatRoomAccessReadOnlyDevice(t *testing.T) {
+	f := newChatAccessFixture(t)
+	dev := f.device("dev-ro", "", append(append([]string{"today"}, defaultDeviceScope...), scopeTodayChatRead))
+	if got := f.do("GET", "/meet/api/rooms", "", dev, nil); got.code != http.StatusOK || !strings.Contains(got.body, "g-one") {
+		t.Fatalf("read-only device list = %d %s", got.code, got.body)
+	}
+	if got := f.do("GET", "/meet/api/rooms/g-one", "", dev, nil); got.code != http.StatusOK || !strings.Contains(got.body, "Synthetic group") {
+		t.Fatalf("read-only device read = %d %s", got.code, got.body)
+	}
+	ws, code, err := f.observe("g-one", dev, nil)
+	if err != nil {
+		t.Fatalf("read-only device observe = %d %v", code, err)
+	}
+	ws.Close()
+	before, rooms := f.transcript(), f.roomCount()
+	if got := f.do("POST", "/meet/api/rooms/g-one/post", `{"text":"READONLY_POST"}`, dev, nil); got.code != http.StatusForbidden {
+		t.Fatalf("read-only device post = %d %s", got.code, got.body)
+	}
+	create := `{"topic":"refused","chat_to":["` + chatAccessToA + `","` + chatAccessToB + `"]}`
+	if got := f.do("POST", "/meet/api/rooms", create, dev, nil); got.code != http.StatusForbidden {
+		t.Fatalf("read-only device create = %d %s", got.code, got.body)
+	}
+	if f.transcript() != before || f.roomCount() != rooms {
+		t.Fatalf("a read-only device changed the rooms: %s", f.transcript())
+	}
+}
+
+// Private chats on the same mount take the same decision: a device of the
+// owner needs the chat rights, a device paired for another person keeps its
+// own chats only, and a foreign page, another person's session, a relayed
+// phone and a bare loopback caller get nothing. Removing a device ends its
+// open private chat stream.
+func TestChatPrivateChatAccess(t *testing.T) {
+	f := newChatAccessFixture(t)
+	restore := meet.RelayDMInvokeForTest(func(_ context.Context, opt chat.Options, _ chat.Runner) (chat.Result, error) {
+		return chat.Result{Output: "synthetic answer"}, nil
+	})
+	t.Cleanup(restore)
+	dm := "/meet/api/dms/" + chatAccessToA
+	if got := f.do("POST", dm+"/messages", `{"text":"DM_SECRET_LINE"}`, f.ownerCookie, nil); got.code != http.StatusAccepted {
+		t.Fatalf("owner dm post = %d %s", got.code, got.body)
+	}
+	readDM := func(cookie *http.Cookie, want string) chatAccessReply {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			got := f.do("GET", dm, "", cookie, nil)
+			if strings.Contains(got.body, want) || time.Now().After(deadline) {
+				return got
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if got := readDM(f.ownerCookie, "DM_SECRET_LINE"); got.code != http.StatusOK || !strings.Contains(got.body, "DM_SECRET_LINE") {
+		t.Fatalf("owner dm read = %d %s", got.code, got.body)
+	}
+	// The owner's device writes in the owner's own private chat.
+	full := append(append([]string{"today"}, defaultDeviceScope...), scopeTodayChatRead, scopeTodayChatWrite)
+	rw := f.device("dev-rw", "", full)
+	if got := f.do("POST", dm+"/messages", `{"text":"DM_DEVICE_SECRET"}`, rw, nil); got.code != http.StatusAccepted {
+		t.Fatalf("device dm post = %d %s", got.code, got.body)
+	}
+	if got := readDM(rw, "DM_DEVICE_SECRET"); got.code != http.StatusOK || !strings.Contains(got.body, "DM_DEVICE_SECRET") {
+		t.Fatalf("device dm read = %d %s", got.code, got.body)
+	}
+	other, err := f.s.sessions.Mint("mallory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	observeDM := func(cookie *http.Cookie, mutate func(http.Header)) (*websocket.Conn, int, error) {
+		d := websocket.Dialer{HandshakeTimeout: 3 * time.Second}
+		c, resp, err := d.Dial("ws://"+f.host+"/meet/observe-dm?agent="+chatAccessToA, f.header(cookie, mutate))
+		code := 0
+		if resp != nil {
+			code = resp.StatusCode
+		}
+		return c, code, err
+	}
+	refused := []struct {
+		name   string
+		cookie *http.Cookie
+		mutate func(http.Header)
+	}{
+		{"device with only the meet right", f.device("dev-meet", "", append([]string{}, defaultDeviceScope...)), nil},
+		{"relayed phone", rw, func(h http.Header) { h.Set("X-Forwarded-For", "203.0.113.9") }},
+		{"foreign Origin", rw, func(h http.Header) { h.Set("Origin", "https://elsewhere.example") }},
+		{"another person's session", &http.Cookie{Name: sessionCookie, Value: other}, nil},
+		{"loopback agent", nil, nil},
+	}
+	for _, c := range refused {
+		for _, a := range []struct{ method, path, body string }{
+			{"GET", "/meet/api/dms", ""},
+			{"POST", "/meet/api/dms", `{"agent":"` + chatAccessToB + `"}`},
+			{"GET", dm, ""},
+			{"POST", dm + "/messages", `{"text":"REFUSED_DM"}`},
+			{"POST", dm + "/work", `{"text":"REFUSED_WORK"}`},
+			{"POST", dm + "/recall", `{"ts":"2026-01-01T00:00:00Z"}`},
+			{"GET", dm + "/console", ""},
+		} {
+			got := f.do(a.method, a.path, a.body, c.cookie, c.mutate)
+			if got.code != http.StatusForbidden || !strings.Contains(got.body, "permission for chat") || strings.Contains(got.body, "DM_SECRET_LINE") || strings.Contains(got.body, "DM_DEVICE_SECRET") {
+				t.Errorf("%s: %s %s = %d %s", c.name, a.method, a.path, got.code, got.body)
+			}
+		}
+		if conn, code, err := observeDM(c.cookie, c.mutate); err == nil {
+			conn.Close()
+			t.Errorf("%s: observe-dm opened", c.name)
+		} else if code == http.StatusSwitchingProtocols {
+			t.Errorf("%s: observe-dm upgraded: %v", c.name, err)
+		}
+	}
+	for _, c := range []*http.Cookie{f.ownerCookie, rw} {
+		if got := readDM(c, "REFUSED_"); strings.Contains(got.body, "REFUSED_") {
+			t.Fatalf("a refused message reached a chat: %s", got.body)
+		}
+	}
+
+	// A device paired for another person keeps its own private chats only.
+	guest := f.device("dev-guest", "guest", append([]string{}, defaultDeviceScope...))
+	if got := f.do("GET", dm, "", guest, nil); got.code != http.StatusOK || strings.Contains(got.body, "DM_SECRET_LINE") || strings.Contains(got.body, "DM_DEVICE_SECRET") {
+		t.Fatalf("guest device dm = %d %s", got.code, got.body)
+	}
+	if got := f.do("POST", dm+"/messages", `{"text":"GUEST_LINE"}`, guest, nil); got.code != http.StatusAccepted {
+		t.Fatalf("guest device dm post = %d %s", got.code, got.body)
+	}
+	for _, c := range []*http.Cookie{f.ownerCookie, rw} {
+		if got := readDM(c, "GUEST_LINE"); strings.Contains(got.body, "GUEST_LINE") {
+			t.Fatalf("the guest's message reached the owner's chat: %s", got.body)
+		}
+	}
+
+	// The owner's device with read only reads but does not write; with both
+	// rights it writes and watches, until it is removed.
+	ro := f.device("dev-ro", "", append(append([]string{"today"}, defaultDeviceScope...), scopeTodayChatRead))
+	if got := readDM(ro, "DM_DEVICE_SECRET"); got.code != http.StatusOK || !strings.Contains(got.body, "DM_DEVICE_SECRET") {
+		t.Fatalf("read-only device dm = %d %s", got.code, got.body)
+	}
+	if got := f.do("POST", dm+"/messages", `{"text":"REFUSED_RO"}`, ro, nil); got.code != http.StatusForbidden {
+		t.Fatalf("read-only device dm post = %d %s", got.code, got.body)
+	}
+	for _, c := range []*http.Cookie{rw, f.ownerCookie} {
+		if got := f.do("GET", "/meet/api/dms", "", c, nil); got.code != http.StatusOK || !strings.Contains(got.body, chatAccessToA) {
+			t.Fatalf("dm list = %d %s", got.code, got.body)
+		}
+	}
+	devWS, code, err := observeDM(rw, nil)
+	if err != nil {
+		t.Fatalf("device observe-dm = %d %v", code, err)
+	}
+	defer devWS.Close()
+	guestWS, code, err := observeDM(guest, nil)
+	if err != nil {
+		t.Fatalf("guest observe-dm = %d %v", code, err)
+	}
+	defer guestWS.Close()
+	ownerWS, code, err := observeDM(f.ownerCookie, nil)
+	if err != nil {
+		t.Fatalf("owner observe-dm = %d %v", code, err)
+	}
+	defer ownerWS.Close()
+	closed := func(c *websocket.Conn) <-chan struct{} {
+		ch := make(chan struct{})
+		go func() {
+			defer close(ch)
+			for {
+				if _, _, err := c.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
+		return ch
+	}
+	devClosed, guestClosed, ownerClosed := closed(devWS), closed(guestWS), closed(ownerWS)
+	for _, id := range []string{"dev-rw", "dev-guest"} {
+		if ok, err := f.s.pairing.revoke(id); err != nil || !ok {
+			t.Fatalf("revoke %s = %v %v", id, ok, err)
+		}
+	}
+	for what, ch := range map[string]<-chan struct{}{"device": devClosed, "guest device": guestClosed} {
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the %s's private chat stream did not end after removal", what)
+		}
+	}
+	if _, code, err := observeDM(rw, nil); err == nil || code == http.StatusSwitchingProtocols {
+		t.Fatalf("removed device observe-dm = %d %v", code, err)
+	}
+	select {
+	case <-ownerClosed:
+		t.Fatal("the owner's private chat stream ended")
+	default:
 	}
 }

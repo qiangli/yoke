@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -46,7 +47,7 @@ func (s *server) chatAccess(r *http.Request, write bool) (string, bool) {
 	if coopauth.ArrivedViaCloud(r) {
 		return "", false // the hub's signed-in owner goes here later.
 	}
-	if !s.consoleHostAllowed(r) || checkChatOriginAndHost(r, []string{r.Host}) != nil || !isSameOrigin(r) {
+	if !s.chatOriginOK(r) {
 		return "", false
 	}
 	owner := currentOSUser()
@@ -116,11 +117,15 @@ func (s *server) chatRooms(mount string, next http.Handler) http.Handler {
 				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "The request is too large."})
 				return
 			}
-			var in map[string]json.RawMessage
-			_ = json.Unmarshal(body, &in)
-			_, to := in["chat_to"]
-			_, cc := in["chat_cc"]
-			if to || cc || in == nil {
+			// Read the body the way Meet's create reads it (the same tags into
+			// a struct, so any letter case of a key counts and the last
+			// spelling wins); an unreadable body needs the decision too.
+			var in struct {
+				ChatTo json.RawMessage `json:"chat_to"`
+				ChatCc json.RawMessage `json:"chat_cc"`
+			}
+			err = json.NewDecoder(bytes.NewReader(body)).Decode(&in)
+			if err != nil && !errors.Is(err, io.EOF) || in.ChatTo != nil || in.ChatCc != nil {
 				if _, ok := s.chatAccess(r, true); !ok {
 					refuse()
 					return
@@ -137,11 +142,11 @@ func (s *server) chatRooms(mount string, next http.Handler) http.Handler {
 			}
 			s.watchChatStream(w, r, next)
 		case strings.HasPrefix(p, "/api/rooms/") || p == "/observe":
-			ref := r.URL.Query().Get("room")
+			ref, ok := r.URL.Query().Get("room"), true
 			if p != "/observe" {
-				ref, _, _ = strings.Cut(strings.TrimPrefix(p, "/api/rooms/"), "/")
+				ref, ok = mountedSegment(r, mount, "/api/rooms/")
 			}
-			if !meet.ChatRoom(ref) {
+			if ok && !meet.ChatRoom(ref) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -155,10 +160,74 @@ func (s *server) chatRooms(mount string, next http.Handler) http.Handler {
 				return
 			}
 			next.ServeHTTP(w, r)
+		case p == "/api/dms" || strings.HasPrefix(p, "/api/dms/") || p == "/observe-dm":
+			// Private chats: every one is a conversation. A device paired for
+			// another person keeps its own chats (Meet names it by that
+			// person), everyone else needs the decision.
+			stream := p == "/observe-dm" || strings.HasSuffix(p, "/console")
+			write := r.Method != http.MethodGet && r.Method != http.MethodHead && !stream
+			allowed := func() bool { _, ok := s.chatAccess(r, false); return ok }
+			if d, paired := pairedDevice(r); paired && d.Principal != "" && !hostauth.SameUser(d.Principal, currentOSUser()) {
+				if !s.chatOriginOK(r) || phoneForwarded(r) || !s.deviceLive(r) {
+					refuse()
+					return
+				}
+				allowed = func() bool { return s.deviceLive(r) }
+			} else if _, ok := s.chatAccess(r, write); !ok {
+				refuse()
+				return
+			}
+			if stream {
+				s.watchStream(w, r, next, allowed)
+				return
+			}
+			next.ServeHTTP(w, r)
 		default:
 			next.ServeHTTP(w, r)
 		}
 	})
+}
+
+// mountedSegment is the one path segment after prefix exactly as Meet's
+// router binds it to {ref}: the segment of the escaped path below the mount,
+// unescaped once. ok is false when there is none or it does not unescape.
+func mountedSegment(r *http.Request, mount, prefix string) (string, bool) {
+	u := url.URL{Path: strings.TrimPrefix(r.URL.Path, mount)}
+	if r.URL.RawPath != "" {
+		u.RawPath = strings.TrimPrefix(r.URL.RawPath, mount)
+	}
+	rest, found := strings.CutPrefix(u.EscapedPath(), prefix)
+	if !found {
+		return "", false
+	}
+	seg, _, _ := strings.Cut(rest, "/")
+	ref, err := url.PathUnescape(seg)
+	if err != nil || strings.TrimSpace(ref) == "" {
+		return "", false
+	}
+	return ref, true
+}
+
+// chatOriginOK: the request names this console as its Host and comes from
+// its own page (or from no page at all).
+func (s *server) chatOriginOK(r *http.Request) bool {
+	return s.consoleHostAllowed(r) && checkChatOriginAndHost(r, []string{r.Host}) == nil && isSameOrigin(r)
+}
+
+// deviceLive reads the pairing record again: the request's device is still
+// paired and its grant has not ended.
+func (s *server) deviceLive(r *http.Request) bool {
+	user, _ := s.userOf(r)
+	_, id, isDevice := splitDeviceSubject(user)
+	if !isDevice || s.pairing == nil {
+		return false
+	}
+	st, err := s.pairing.load()
+	if err != nil {
+		return false
+	}
+	_, live := st.findDevice(id, time.Now())
+	return live
 }
 
 // chatGuarded: every caller but the owner's own sign-in on this computer —
@@ -193,6 +262,12 @@ var chatStreamCheck = time.Second
 // allows this request to read: the request context is cancelled (the event
 // feed returns) and a hijacked connection is closed (the WebSocket ends).
 func (s *server) watchChatStream(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	s.watchStream(w, r, next, func() bool { _, ok := s.chatAccess(r, false); return ok })
+}
+
+// watchStream serves a long-lived stream and ends it as soon as allowed
+// reports false.
+func (s *server) watchStream(w http.ResponseWriter, r *http.Request, next http.Handler, allowed func() bool) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	sw := &streamWriter{ResponseWriter: w, cancel: cancel}
@@ -204,7 +279,7 @@ func (s *server) watchChatStream(w http.ResponseWriter, r *http.Request, next ht
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if _, ok := s.chatAccess(r, false); !ok {
+				if !allowed() {
 					sw.cut()
 					return
 				}

@@ -203,7 +203,8 @@ func TestNeedBoxChainNoticePairedPhones(t *testing.T) {
 	if err := s.pairing.mutate(func(st *pairState) error {
 		st.Grant = &grant{ID: "g1", Issued: now, Expires: now.Add(time.Hour)}
 		st.Devices = []device{
-			{ID: "owner-phone", Grant: "g1", Scope: []string{"meet"}, Principal: "", Issued: now, Expires: now.Add(time.Hour)},
+			// The owner's private chats need the chat read right on a device.
+			{ID: "owner-phone", Grant: "g1", Scope: []string{"meet", scopeTodayChatRead}, Principal: "", Issued: now, Expires: now.Add(time.Hour)},
 			{ID: "guest-phone", Grant: "g1", Scope: []string{"meet"}, Principal: "guest", Issued: now, Expires: now.Add(time.Hour)},
 		}
 		return nil
