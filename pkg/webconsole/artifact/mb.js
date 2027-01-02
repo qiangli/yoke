@@ -377,7 +377,18 @@ async function send(e) {
 // never as HTML. Selecting a row continues that exact chat in Today; an
 // ended direct chat is read here, without a composer.
 
-const cv = { list: [], stamp: "", chosen: false, editing: false };
+const cv = { list: [], stamp: "", chosen: false, editing: false, phone: false };
+let cvTimer = null, cvEpoch = 0;
+
+function scheduleConversations() {
+  clearTimeout(cvTimer);
+  // On a paired phone poll at most every 4s so removal clears within 5s (A-268);
+  // desktop keeps its 5s interval.
+  cvTimer = setTimeout(() => {
+    if ($("mb-conversations").hidden || document.hidden) return scheduleConversations();
+    loadConversations();
+  }, cv.phone ? 4000 : 5000);
+}
 
 function postFilterInHash() {
   const f = readHash();
@@ -504,9 +515,12 @@ function drawConversations(force) {
 }
 
 async function loadConversations() {
+  const n = ++cvEpoch;
+  clearTimeout(cvTimer);
   try {
     const res = await fetch(url("api/today/conversations"), { cache: "no-store", credentials: "same-origin" });
     const d = await res.json().catch(() => ({}));
+    if (n !== cvEpoch) return;
     if (!res.ok) {
       // Access ended (A-268): no title stays on the page.
       cv.list = [];
@@ -523,13 +537,17 @@ async function loadConversations() {
       $("cv-list").replaceChildren(el("p", "empty", d.error || "Conversations are not available here."));
       return;
     }
+    cv.phone = d.phone === true;
     cv.list = Array.isArray(d.conversations) ? d.conversations : [];
     const canWrite = d.chat_write === true;
     const changed = canWrite !== cv.canWrite;
     cv.canWrite = canWrite;
     drawConversations(changed);
   } catch (_) {
+    if (n !== cvEpoch) return;
     $("cv-list").replaceChildren(el("p", "empty", "The console did not answer."));
+  } finally {
+    if (n === cvEpoch) scheduleConversations();
   }
 }
 
@@ -570,7 +588,10 @@ function init() {
   $("tab-conversations").addEventListener("click", () => showTab("conversations", true));
   addEventListener("hashchange", () => { if (postFilterInHash()) showTab("posts", false); });
   showTab(tab, false);
-  setInterval(() => { if (!$("mb-conversations").hidden) loadConversations(); }, 5000);
+  if (tab === "posts") scheduleConversations();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && cv.phone && !$("mb-conversations").hidden) loadConversations();
+  });
 
   syncControls(readHash());
   addEventListener("hashchange", onHashChange);

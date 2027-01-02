@@ -79,6 +79,7 @@ type mockChatmailServer struct {
 	// refuses the phone everything and ends its open room streams.
 	phoneRead, phoneWrite bool
 	phoneUA               bool
+	phoneDenyTeam         bool
 	revoked               bool
 	phoneConns            map[*websocket.Conn]struct{}
 	phoneObserves         int
@@ -187,8 +188,15 @@ func (m *mockChatmailServer) wrap(next http.Handler) http.Handler {
 		switch {
 		case r.URL.Path == "/api/team":
 			m.mu.Lock()
+			denyTeam := m.phoneDenyTeam && m.isPhone(r)
 			members := m.members
 			m.mu.Unlock()
+			if denyTeam {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "Team permission is required."})
+				return
+			}
 			encode(map[string]any{"members": members})
 			return
 		case r.URL.Path == "/api/today/chat/messages":

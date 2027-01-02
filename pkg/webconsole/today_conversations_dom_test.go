@@ -72,11 +72,12 @@ func (f *conversationsFixture) wrap(next http.Handler) http.Handler {
 			w.WriteHeader(code)
 			_ = json.NewEncoder(w).Encode(v)
 		}
-		chatRead, chatWrite, denied := true, true, false
+		chatRead, chatWrite, denied, phone := true, true, false, false
 		if f.srv != nil {
 			f.srv.mu.Lock()
 			chatRead, chatWrite = f.srv.rights(r)
 			denied = f.srv.denies(r)
+			phone = f.srv.isPhone(r)
 			f.srv.mu.Unlock()
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/today/conversations") && (denied || !chatRead || r.Method == http.MethodPost && r.URL.Path != "/api/today/conversations/read" && !chatWrite) {
@@ -88,7 +89,7 @@ func (f *conversationsFixture) wrap(next http.Handler) http.Handler {
 			f.mu.Lock()
 			list := append([]meet.Conversation{}, f.list...)
 			f.mu.Unlock()
-			encode(200, map[string]any{"ok": true, "conversations": list, "chat_read": chatRead, "chat_write": chatWrite})
+			encode(200, map[string]any{"ok": true, "conversations": list, "chat_read": chatRead, "chat_write": chatWrite, "phone": phone})
 		case "/api/today/conversations/open":
 			id := r.URL.Query().Get("id")
 			f.mu.Lock()

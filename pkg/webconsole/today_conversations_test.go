@@ -344,4 +344,27 @@ func TestConversationPhoneRights(t *testing.T) {
 	if got := rights("/api/today/chat/messages", mint("dev-view-none", "", append(append([]string{}, base...), "today.chat.write"))); got != "false false" {
 		t.Fatalf("phone without read: rights = %s", got)
 	}
+
+	// Conversations tells the page whether the caller is a paired phone (so
+	// Messages keeps the phone poll bound without guessing), and chat rights
+	// never grant Team access.
+	for _, c := range []struct {
+		name   string
+		cookie *http.Cookie
+		phone  bool
+	}{
+		{"owner", ownerCookie, false},
+		{"phone", mint("dev-phone-flag", "", both), true},
+	} {
+		w := do(list, c.cookie, nil)
+		var got struct {
+			Phone *bool `json:"phone"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Phone == nil || *got.Phone != c.phone {
+			t.Fatalf("%s: conversations phone = %d %s (want %v)", c.name, w.Code, w.Body.String(), c.phone)
+		}
+	}
+	if w := do(action{method: "GET", path: "/api/team"}, mint("dev-chat-no-team", "", both), nil); w.Code != http.StatusForbidden {
+		t.Fatalf("chat rights must not grant /api/team: got %d %s", w.Code, w.Body.String())
+	}
 }
