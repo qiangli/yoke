@@ -80,11 +80,7 @@ func TestCopySheetSecretRevealAndCopyInChrome(t *testing.T) {
 		t.Fatalf("register: %s", resp.Status)
 	}
 
-	ctx, cancel := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:], chromedp.Flag("headless", "new"))...)
-	defer cancel()
-	ctx, cancel = chromedp.NewContext(ctx)
-	defer cancel()
-	ctx, cancel = context.WithTimeout(ctx, 60*time.Second)
+	ctx, cancel := newHeadlessShellTab(t)
 	defer cancel()
 
 	origin := fmt.Sprintf("http://127.0.0.1:%d", port)
@@ -190,11 +186,7 @@ func TestCopySheetEntryRememberInChrome(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&reg)
 	resp.Body.Close()
 
-	ctx, cancel := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:], chromedp.Flag("headless", "new"))...)
-	defer cancel()
-	ctx, cancel = chromedp.NewContext(ctx)
-	defer cancel()
-	ctx, cancel = context.WithTimeout(ctx, 60*time.Second)
+	ctx, cancel := newHeadlessShellTab(t)
 	defer cancel()
 	origin := fmt.Sprintf("http://127.0.0.1:%d", port)
 	var note, copied string
