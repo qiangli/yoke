@@ -431,8 +431,8 @@ func TestGroupTurnReadOnly(t *testing.T) {
 	if err := json.Unmarshal([]byte(settingsJSON), &agySettings); err != nil {
 		t.Fatalf("legacy stand-in agy --settings invalid JSON: %v (%s)", err, settingsJSON)
 	}
-	if !slices.Contains(agySettings.Permissions.Deny, "write_file(*)") || !slices.Contains(agySettings.Permissions.Deny, "command(*)") {
-		t.Errorf("legacy stand-in agy --settings deny = %q, want write_file(*) and command(*)", agySettings.Permissions.Deny)
+	if !slices.Contains(agySettings.Permissions.Deny, "write_file(*)") || !slices.Contains(agySettings.Permissions.Deny, "command(*)") || !slices.Contains(agySettings.Permissions.Deny, "mcp(*)") {
+		t.Errorf("legacy stand-in agy --settings deny = %q, want write_file(*), command(*) and mcp(*)", agySettings.Permissions.Deny)
 	}
 }
 
@@ -728,7 +728,7 @@ func TestExplicitRoomAuthorityUnchanged(t *testing.T) {
 }
 
 // writeStandIn creates a small POSIX shell stand-in executable that records
-// its argv (one argument per line), pwd, and OPENCODE_PERMISSION env var to
+// NUL-delimited argv, pwd, permission and connector settings to
 // outDir, prints a short reply, and exits 0. Never invokes any real vendor program.
 func writeStandIn(t *testing.T, dir, name, outDir string) string {
 	t.Helper()
@@ -750,6 +750,7 @@ for a in "$@"; do
 done
 pwd > "$cwdf"
 printf 'OPENCODE_PERMISSION=%s\n' "${OPENCODE_PERMISSION:-}" > "$envf"
+printf 'ENABLE_CLAUDEAI_MCP_SERVERS=%s\n' "${ENABLE_CLAUDEAI_MCP_SERVERS:-}" >> "$envf"
 if [ "$headless" -eq 0 ]; then
   stty -echo -icanon 2>/dev/null || true
   printf 'ready\n'
@@ -837,12 +838,14 @@ func readSettingsArgJSON(t *testing.T, argv []string) string {
 // A-249: Stand-ins record actual group launch arguments and permission settings.
 // Claude receives `--permission-mode plan` and
 // `--disallowedTools=Bash,Edit,Write,NotebookEdit` without acceptEdits.
-// agy receives `--settings` with permissions denying `write_file(*)` and
+// Claude gets strict MCP configuration and disabled account connectors.
+// agy receives one `--settings` argument denying `write_file(*)`, `mcp(*)` and
 // `command(*)`. opencode receives `OPENCODE_PERMISSION={"edit":"deny","bash":"deny"}`.
 // None receives an unattended flag. A tool without the required read-only
 // protection cannot run the turn.
 func TestGroupVendorArguments(t *testing.T) {
 	chatRoomEnv(t)
+	t.Setenv("ENABLE_CLAUDEAI_MCP_SERVERS", "true")
 	uncontainedHost(t)
 	t.Setenv(ReadOnlyTurnsEnv, "")
 	t.Setenv(chat.UnsafeLaunchEnv, "")
@@ -993,6 +996,18 @@ func TestGroupVendorArguments(t *testing.T) {
 	if slices.Contains(argv, "acp") {
 		t.Errorf("claude group turn argv unexpectedly used ACP: %q", argv)
 	}
+	if !slices.Contains(argv, "--strict-mcp-config") {
+		t.Error("Claude group turn did not require an explicit MCP configuration")
+	}
+	for _, arg := range argv {
+		if arg == "--mcp-config" || strings.HasPrefix(arg, "--mcp-config=") {
+			t.Error("Claude group turn supplied an MCP configuration")
+		}
+	}
+	env, err := os.ReadFile(filepath.Join(claudeCap, "env.0"))
+	if err != nil || !slices.Contains(strings.Split(string(env), "\n"), "ENABLE_CLAUDEAI_MCP_SERVERS=false") {
+		t.Errorf("Claude group turn did not override inherited connectors: %v", err)
+	}
 	if !hasArgPair(argv, "--permission-mode", "plan") {
 		t.Errorf("claude argv missing --permission-mode plan: %q", argv)
 	}
@@ -1023,6 +1038,15 @@ func TestGroupVendorArguments(t *testing.T) {
 	if !sameRepoDir(gotCwd, wantWorkDir) || sameRepoDir(gotCwd, callerProject) {
 		t.Errorf("agy group turn cwd = %q, want private dir %q (not %q)", gotCwd, wantWorkDir, callerProject)
 	}
+	settingsCount := 0
+	for _, arg := range argv {
+		if arg == "--settings" || strings.HasPrefix(arg, "--settings=") {
+			settingsCount++
+		}
+	}
+	if settingsCount != 1 {
+		t.Errorf("agy group turn received %d settings arguments, want one", settingsCount)
+	}
 	settingsJSON := readSettingsArgJSON(t, argv)
 	if settingsJSON == "" {
 		t.Fatalf("agy argv missing --settings: %q", argv)
@@ -1035,8 +1059,8 @@ func TestGroupVendorArguments(t *testing.T) {
 	if err := json.Unmarshal([]byte(settingsJSON), &agySettings); err != nil {
 		t.Fatalf("agy --settings is not valid JSON: %v (%s)", err, settingsJSON)
 	}
-	if !slices.Contains(agySettings.Permissions.Deny, "write_file(*)") || !slices.Contains(agySettings.Permissions.Deny, "command(*)") {
-		t.Errorf("agy --settings permissions.deny = %q, want write_file(*) and command(*)", agySettings.Permissions.Deny)
+	if !slices.Contains(agySettings.Permissions.Deny, "write_file(*)") || !slices.Contains(agySettings.Permissions.Deny, "command(*)") || !slices.Contains(agySettings.Permissions.Deny, "mcp(*)") {
+		t.Errorf("agy --settings permissions.deny = %q, want write_file(*), command(*) and mcp(*)", agySettings.Permissions.Deny)
 	}
 	assertNoUnattendedFlags(t, "agy", agyTool.CLI.Launch.Unsafe, argv)
 
