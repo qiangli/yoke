@@ -26,12 +26,23 @@ type Options struct {
 	// HideBashy leaves out bashy's own sprints and stories, the ones of its
 	// source under $BASHY_HOME/src: a page for a person who only uses bashy.
 	HideBashy bool
+	// PublicOnly is "Show private" off: the board of the public sprints and
+	// stories alone (public.go). AlsoPublic collects the whole board and
+	// keeps that view beside it in Board.Public, from the same reading.
+	PublicOnly bool
+	AlsoPublic bool
+	// Marks are the public/private marks; nil reads the host's record.
+	Marks *weave.SprintVisibility
 }
 
 type Board struct {
 	PageCounts *team.StatusCounts `json:"-"`
 	// BashyHidden: HideBashy left at least one sprint out.
-	BashyHidden   bool `json:"-"`
+	BashyHidden bool `json:"-"`
+	// PublicOnly: private items are left out of this record. Public is that
+	// record beside a whole one (Options.AlsoPublic).
+	PublicOnly    bool   `json:"public_only,omitempty"`
+	Public        *Board `json:"-"`
 	dashboard     dashboardInputs
 	ready         []weave.ReadySprint
 	Gauges        []Gauge     `json:"gauges,omitempty"`
@@ -417,22 +428,61 @@ func Collect(ctx context.Context, opts Options, sources []Source, panels *Regist
 			b.Warnings = append(b.Warnings, fmt.Sprintf("%s: slow source, took %.1fs", s.Name(), d.Seconds()))
 		}
 	}
+	if opts.PublicOnly || opts.AlsoPublic {
+		marks := opts.Marks
+		if marks == nil {
+			// An unreadable record is an empty one: nothing is public.
+			marks, _ = weave.LoadSprintVisibility()
+		}
+		if opts.PublicOnly {
+			keepPublic(b, marks)
+			panels = publicPanels()
+		} else {
+			pub := b.rawCopy()
+			keepPublic(pub, marks)
+			if err := pub.derive(opts, publicPanels()); err != nil {
+				return nil, err
+			}
+			b.Public = pub
+		}
+	}
+	if err := b.derive(opts, panels); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// rawCopy copies a board whose sources have loaded and from which nothing
+// has been derived yet.
+func (b *Board) rawCopy() *Board {
+	c := *b
+	c.Todos = append([]Todo(nil), b.Todos...)
+	c.Sprints = append([]Sprint(nil), b.Sprints...)
+	c.Runs = append([]Run(nil), b.Runs...)
+	c.Agents = append([]Agent(nil), b.Agents...)
+	c.ready = append([]weave.ReadySprint(nil), b.ready...)
+	c.Warnings = append([]string(nil), b.Warnings...)
+	return &c
+}
+
+// derive computes everything a board shows from what its sources loaded.
+func (b *Board) derive(opts Options, panels *Registry) error {
 	b.finalize(opts.Now)
 	if panels == nil {
 		panels = DefaultPanels()
 	}
 	b.Panels = panels.Build(b)
 	if !opts.Gauges {
-		return b, nil
+		return nil
 	}
 	var err error
 	b.Panels = append(b.Panels, readyPanel().Build(b))
 	b.Gauges, err = evaluateGauges(b, gaugeTable)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	b.Panels = append(b.Panels, gaugesPanel().Build(b))
-	return b, nil
+	return nil
 }
 
 func (b *Board) finalize(now time.Time) {
