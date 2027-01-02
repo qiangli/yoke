@@ -37,6 +37,12 @@ func serverAppSource(t *testing.T, home string) (source, base, v1, v2, vbroken s
 	if err := copyTree(serverAppFixture, work); err != nil {
 		t.Fatal(err)
 	}
+	// The fixture keeps its module file as go.mod.txt: a folder with a go.mod
+	// is a module of its own, and Go leaves it out of the module zip, so the
+	// fixture would be missing when the tests run from a pinned yoke.
+	if err := os.Rename(filepath.Join(work, "go.mod.txt"), filepath.Join(work, "go.mod")); err != nil {
+		t.Fatal(err)
+	}
 	r, err := gogit.PlainInit(work, false)
 	if err != nil {
 		t.Fatal(err)
