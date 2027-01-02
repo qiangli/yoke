@@ -653,3 +653,17 @@ func jsonNumberString(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+func TestNamedProjectSearchRuleInAgentBriefs(t *testing.T) {
+	const want = "Search only in named project folders, never from your home folder or /."
+	block := applySprintDirectives("Do the work.", 11, nil)
+	if !strings.Contains(block, want) {
+		t.Fatalf("sprint directives block missing %q:\n%s", want, block)
+	}
+	if n := strings.Count(applySprintDirectives(block, 11, nil), want); n != 1 {
+		t.Fatalf("re-applied sprint directives count = %d, want 1", n)
+	}
+	if !strings.Contains(weaveWorkerContract, want) {
+		t.Fatalf("weaveWorkerContract missing %q:\n%s", want, weaveWorkerContract)
+	}
+}
