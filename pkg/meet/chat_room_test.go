@@ -1056,3 +1056,29 @@ func TestLocalChatExcludesOpencode(t *testing.T) {
 		t.Fatalf("expected valid 1:1 dm room for %s", opencodeOpaque)
 	}
 }
+
+// ChatRoom names the owner's conversations for a host's access decision: a
+// group chat room and a private chat are conversations, an ordinary meeting
+// is not, and a room that cannot be read counts as one (fail closed).
+func TestChatRoomNamesConversations(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BASHY_MEET_DIR", dir)
+	write := func(id, state string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, id), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, id, "state.json"), []byte(state), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("g-one", `{"schema":"bashy-meet-v1","id":"g-one","topic":"t","chat_to":["a","b"],"human":"p","status":"open"}`)
+	write("dm-one", `{"schema":"bashy-meet-v1","id":"dm-one","name":"dm-p-assistant","dm_role":"assistant","human":"p","status":"open"}`)
+	write("m-one", `{"schema":"bashy-meet-v1","id":"m-one","topic":"t","human":"p","status":"open"}`)
+	write("broken", `{not json`)
+	for ref, want := range map[string]bool{"g-one": true, "dm-one": true, "m-one": false, "broken": true, "missing": true, "": true} {
+		if got := ChatRoom(ref); got != want {
+			t.Errorf("ChatRoom(%q) = %v, want %v", ref, got, want)
+		}
+	}
+}

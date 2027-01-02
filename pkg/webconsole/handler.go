@@ -609,8 +609,13 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		if p.Name == "today" && mount == "/today" {
 			h = s.todayFrameHandler(h)
 		}
-		mux.Handle(mount+"/", coopauth.Mount(mount, h))
-		mux.Handle(mount, coopauth.Mount(mount, h))
+		mounted := coopauth.Mount(mount, h)
+		if p.Name == "meet" {
+			// Before Mount stamps its prefix: chatAccess reads the request as sent.
+			mounted = s.chatRooms(mount, mounted)
+		}
+		mux.Handle(mount+"/", mounted)
+		mux.Handle(mount, mounted)
 	}
 
 	if on["sprint"] {

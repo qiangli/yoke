@@ -308,3 +308,16 @@ func chatRoomFloorRefusal(st *State, what string) error {
 		"meet: room %s is a chat room — only its To line answers its sender's posts, so nobody can %s here. Post with: bashy meet tell %s -- \"...\"",
 		st.roomRef(), what, st.roomRef())}
 }
+
+// ChatRoom reports whether ref names one of the owner's conversations: a
+// local group chat room, a private chat, or a room whose state cannot be
+// read (fail closed). Only a readable meeting, sprint or board room is not
+// one. A host uses it to put its conversation decision in front of a room
+// route.
+func ChatRoom(ref string) bool {
+	st, err := roomOf(strings.TrimSpace(ref))
+	if err != nil {
+		return true
+	}
+	return st.DMRole != "" || stateRequiresGroupReadOnly(st)
+}
