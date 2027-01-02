@@ -6,6 +6,7 @@ package coord
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -100,6 +101,28 @@ func (c *Conflict) projectRoot() string {
 	return ""
 }
 
+// claimedFolder returns the claimed directory path for a repo claim when one
+// was recorded (project claims carry Roots; explicit path-backed repo claims
+// carry an absolute member path), or "" for bare `repo:NAME`.
+func (c *Conflict) claimedFolder() string {
+	if c.Claim == nil || c.Claim.Address().Kind != kindRepo {
+		return ""
+	}
+	c.Claim.normalize()
+	for _, p := range c.Claim.Roots {
+		if strings.TrimSpace(p) != "" {
+			return p
+		}
+	}
+	for _, p := range c.Claim.Members {
+		p = strings.TrimSpace(p)
+		if p != "" && filepath.IsAbs(p) {
+			return p
+		}
+	}
+	return ""
+}
+
 // target is targetArgs as shell words, ready to append to a printed command.
 func (c *Conflict) target() string { return shellWords(c.targetArgs()) }
 
@@ -179,6 +202,9 @@ func (c *Conflict) Error() string {
 	ref := claimParty(c.Claim).display(c.Claim.Address()).String()
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s already holds %s", who, ref)
+	if folder := c.claimedFolder(); folder != "" {
+		fmt.Fprintf(&b, " (%s)", folder)
+	}
 	host := c.Claim.Holder.Host
 	if host == "" {
 		host = "this host"

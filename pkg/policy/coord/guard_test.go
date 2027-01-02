@@ -195,6 +195,44 @@ func TestConflictErrorNamesEverythingAndContacts(t *testing.T) {
 	}
 }
 
+func TestConflictErrorNamesClaimedFolderForRepo(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	c := &Conflict{
+		Claim: &Claim{
+			SchemaVersion: SchemaVersion,
+			Kind:          kindRepo,
+			Project:       "yoke",
+			Roots:         []string{"/w/chatmail/links/yoke"},
+			Holder:        agentA(),
+			Intent:        "git commit -m test",
+			AcquiredAt:    at,
+			Heartbeat:     at,
+		},
+		now: at.Add(time.Minute),
+	}
+	msg := c.Error()
+	if !strings.Contains(msg, "repo:yoke (/w/chatmail/links/yoke)") {
+		t.Fatalf("Error() does not name claimed folder next to repo:yoke:\n%s", msg)
+	}
+
+	bare := &Conflict{
+		Claim: &Claim{
+			SchemaVersion: SchemaVersion,
+			Kind:          kindRepo,
+			Resource:      "yoke",
+			Members:       []string{"yoke"},
+			Mode:          ModeLease,
+			Holder:        agentA(),
+			AcquiredAt:    at,
+			Heartbeat:     at,
+		},
+		now: at.Add(time.Minute),
+	}
+	if strings.Contains(bare.Error(), "repo:yoke (yoke)") {
+		t.Fatalf("bare repo:yoke printed non-path member:\n%s", bare.Error())
+	}
+}
+
 func TestConflictHolderFallbacks(t *testing.T) {
 	c := &Conflict{Claim: &Claim{Resource: "x", Holder: agentA()}}
 	c.Claim.Holder.Name = ""
