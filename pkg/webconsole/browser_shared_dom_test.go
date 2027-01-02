@@ -360,16 +360,16 @@ func newTestTab(t testing.TB) (context.Context, context.CancelFunc) {
 // things chromedp does not do:
 //   - a fresh browser context has no window, and Target.createTarget without
 //     newWindow fails there with "Failed to open new tab - no browser is
-//     open". The helper opens the context's first tab in a new (invisible)
-//     window itself, and the test's tab beside it in that window; tabs the
-//     test opens from its tab join the same context and window, where they
-//     can be behind one another, which is what the five need.
+//     open". The helper opens the test's tab in a new (invisible) window
+//     itself; tabs the test opens from it join the same context and window,
+//     where they can be behind one another, which is what the five need.
 //   - closing a window crashes it on a macOS host without a display (SIGSEGV
 //     after "CVDisplayLinkCreateWithCGDisplay failed", seen on the test host
 //     2 Jan 2027, build 156), so the shared process died after every test.
-//     The first tab therefore stays, and the context with it, until the
-//     program ends: the cancel closes only the test's tab. Each test still
-//     gets its own context; there are only the five.
+//     A second, kept tab opens behind the test's tab and stays, with the
+//     window and the context, until the program ends: the cancel closes
+//     only the test's tab. Each test still gets its own context; there are
+//     only the five.
 func (b *pageBrowser) newTab(t testing.TB) (context.Context, context.CancelFunc) {
 	t.Helper()
 	root := b.sharedRoot(t)
@@ -383,12 +383,13 @@ func (b *pageBrowser) newTab(t testing.TB) (context.Context, context.CancelFunc)
 	if err != nil {
 		t.Fatalf("new browser context in the shared %s: %v", b.name, err)
 	}
-	if _, err := target.CreateTarget("about:blank").WithBrowserContextID(id).WithNewWindow(true).Do(exec); err != nil {
-		t.Fatalf("window of a new browser context in the shared %s: %v", b.name, err)
-	}
-	pageID, err := target.CreateTarget("about:blank").WithBrowserContextID(id).Do(exec)
+	pageID, err := target.CreateTarget("about:blank").WithBrowserContextID(id).WithNewWindow(true).Do(exec)
 	if err != nil {
 		t.Fatalf("tab of a new browser context in the shared %s: %v", b.name, err)
+	}
+	// The kept tab opens behind the test's tab, which stays the visible one.
+	if _, err := target.CreateTarget("about:blank").WithBrowserContextID(id).WithBackground(true).Do(exec); err != nil {
+		t.Fatalf("kept tab of a new browser context in the shared %s: %v", b.name, err)
 	}
 	tab, closeTab := chromedp.NewContext(root, chromedp.WithTargetID(pageID))
 	// WithTargetID leaves the context's BrowserContextID empty; set it so
