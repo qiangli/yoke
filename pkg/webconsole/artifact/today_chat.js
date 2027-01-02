@@ -1793,6 +1793,7 @@
         credentials: 'same-origin',
         redirect: 'error',
         headers: {'Content-Type': 'application/json'},
+        signal: chatSignal(SEND_TIMEOUT_MS),
         body: JSON.stringify({text})
       });
       const body = await res.json().catch(() => ({}));
@@ -1812,7 +1813,7 @@
     } catch {
       const retry = button('retry', 'Try again');
       retry.onclick = () => postToRoom(roomID, text);
-      status('Could not send message.', retry);
+      status('Could not reach Bashy.', retry);
     } finally {
       send.disabled = agent.disabled = false;
     }
@@ -1836,6 +1837,7 @@
         credentials: 'same-origin',
         redirect: 'error',
         headers: {'Content-Type': 'application/json'},
+        signal: chatSignal(SEND_TIMEOUT_MS),
         body: JSON.stringify({
           topic: roomTopic(chatTo),
           chat_to: chatTo,
@@ -1982,8 +1984,24 @@
     load();
   };
 
-  function request(body) {
+  const READ_TIMEOUT_MS = 5000;
+  const SEND_TIMEOUT_MS = 6000;
+  let loadAbort = null;
+  function chatSignal(ms, parent) {
+    if (!parent && typeof AbortSignal !== 'undefined' && AbortSignal.timeout) return AbortSignal.timeout(ms);
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), ms);
+    if (parent) {
+      if (parent.aborted) { clearTimeout(t); ctl.abort(); }
+      else parent.addEventListener('abort', () => { clearTimeout(t); ctl.abort(); }, {once: true});
+    }
+    ctl.signal.addEventListener('abort', () => clearTimeout(t), {once: true});
+    return ctl.signal;
+  }
+
+  function request(body, signal) {
     const post = account || body.op === 'send';
+    const ms = body.op === 'send' ? SEND_TIMEOUT_MS : READ_TIMEOUT_MS;
     const headers = {
       'Content-Type': 'application/json'
     };
@@ -1999,6 +2017,7 @@
       credentials: 'same-origin',
       redirect: 'error',
       headers,
+      signal: chatSignal(ms, signal),
       body: post ? JSON.stringify(body) : undefined
     });
   }
@@ -2620,18 +2639,24 @@
     retry.onclick = again;
     status(body.error || 'Could not connect.', retry);
   }
-  const schedule = working => {
+  const schedule = (working, retry) => {
     clearTimeout(timer);
-    timer = setTimeout(() => document.hidden || slot.hidden ? schedule(false) : load(), working ? (account ? 4000 :
-      1500) : (agents.some(a => a.running) ? 4000 : 15000))
+    // Retry quickly after a failed read; the usual cadence is unchanged.
+    timer = setTimeout(() => document.hidden || slot.hidden ? schedule(false) : load(),
+      retry ? 2000 : working ? (account ? 4000 : 1500) : (agents.some(a => a.running) ? 4000 : 15000))
   };
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !slot.hidden && !send.disabled) load();
+  });
   async function load() {
+    if (loadAbort) loadAbort.abort();
+    const ctl = loadAbort = new AbortController();
     const n = ++epoch;
     try {
       const res = await request({
           op: 'read'
-        }),
-        data = await res.json();
+        }, ctl.signal),
+        data = await res.json().catch(() => ({}));
       if (n !== epoch) return;
       if (account) computers(res);
       if (!res.ok) {
@@ -2646,14 +2671,14 @@
       noteReplies(data.messages);
       if (!account && data.can_start) {
         // Assignment and starting a session are separate owner actions.
-        const team = await fetch('/api/team', {cache: 'no-store'}).catch(() => null);
+        const team = await fetch('/api/team', {cache: 'no-store', signal: chatSignal(READ_TIMEOUT_MS, ctl.signal)}).catch(() => null);
         ({members = [], chain = [], background = []} = team?.ok ? await team.json() : {});
         members ||= [];
         chain ||= [];
       } else members = background = chain = [];
       if (n !== epoch) return;
       if (canUseLocalRooms()) {
-        const roomsRes = await fetch('/meet/api/rooms', {cache: 'no-store', credentials: 'same-origin'}).catch(() => null);
+        const roomsRes = await fetch('/meet/api/rooms', {cache: 'no-store', credentials: 'same-origin', signal: chatSignal(READ_TIMEOUT_MS, ctl.signal)}).catch(() => null);
         if (roomsRes?.ok) {
           const listData = await roomsRes.json().catch(() => null);
           openRooms = Array.isArray(listData) ? listData.filter(r => r && r.id && r.status !== 'closed' && Array.isArray(r.chat_to) && r.chat_to.length > 0) : [];
@@ -2664,7 +2689,7 @@
           savedRoomID = '';
           let found = openRooms.find(r => r.id === targetID);
           if (!found) {
-            const oneRes = await fetch('/meet/api/rooms/' + encodeURIComponent(targetID), {cache: 'no-store', credentials: 'same-origin'}).catch(() => null);
+            const oneRes = await fetch('/meet/api/rooms/' + encodeURIComponent(targetID), {cache: 'no-store', credentials: 'same-origin', signal: chatSignal(READ_TIMEOUT_MS, ctl.signal)}).catch(() => null);
             if (oneRes?.ok) {
               const oneData = await oneRes.json().catch(() => null);
               found = oneData?.state || (oneData?.id ? oneData : null);
@@ -2687,13 +2712,13 @@
       openDiscuss();
       if (data.needs_assistant && account && current()?.seat === 'assistant') status(
         'Choose an assistant on your computer.');
-      else if (account && pending?.auto && !send.disabled && current()?.seats.includes(pending.seat))
-        return deliver(pending.text, pending.seat, pending.id);
+      else if (!roomMode && pending?.auto && !send.disabled && current()?.seats.includes(pending.seat))
+        return deliver(pending.text, pending.seat, pending.id, pending.draft ?? pending.text);
       schedule(data.working || agents.some(working));
     } catch {
       if (n === epoch) {
-        failure({}, load);
-        schedule(false)
+        failure({error: 'Could not reach Bashy.'}, load);
+        schedule(false, true)
       }
     }
   }
@@ -2915,6 +2940,7 @@
   async function deliver(text, seat, id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join(
     '-'), draft = text) {
     if (send.disabled || !seat || current()?.stopped || ended) return;
+    if (loadAbort) { loadAbort.abort(); loadAbort = null; }
     send.disabled = agent.disabled = computer.disabled = true;
     epoch++;
     clearTimeout(timer);
@@ -2928,6 +2954,7 @@
         text,
         seat,
         id,
+        draft,
         auto: !!body.offline
       });
       if (body.sign_in_required) failure(body);
@@ -2941,7 +2968,7 @@
         });
         showFailed();
       }
-      schedule(false);
+      schedule(false, !!body.offline);
     }
     const sending = el('div', {
       class: 'tc-msg tc-owner'
@@ -2959,6 +2986,7 @@
         text,
         seat,
         id,
+        draft,
         auto: true
       });
       const res = await request({
@@ -2969,7 +2997,7 @@
       });
       if (account) computers(res);
       if (!res.ok) {
-        failed(await res.json());
+        failed(await res.json().catch(() => ({})));
         return;
       }
       remember(null);
@@ -2980,7 +3008,8 @@
       schedule(true);
     } catch {
       failed({
-        offline: true
+        offline: true,
+        error: 'Could not reach Bashy.'
       })
     } finally {
       sending.remove();

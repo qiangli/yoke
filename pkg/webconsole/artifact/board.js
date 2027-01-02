@@ -1523,12 +1523,15 @@ async function connectStream() {
 }
 
 let streamGen = 0;
-function restartTransport() {
+function pauseTransport() {
   streamGen++;
-  if (streamAbort) streamAbort.abort();
+  if (streamAbort) { streamAbort.abort(); streamAbort = null; }
   stopPolling();
   streamLive = false;
-  streamLoop();
+}
+function restartTransport() {
+  pauseTransport();
+  if (!document.hidden) streamLoop();
 }
 
 // streamLoop: connect, and on disconnect reconnect with backoff
@@ -1540,20 +1543,20 @@ async function streamLoop() {
   let opened = false;
   let delay = 1000;
   for (;;) {
-    if (gen !== streamGen) return; // superseded by restartTransport
+    if (gen !== streamGen || document.hidden) return; // superseded or hidden
     try {
       await connectStream();
       opened = true;
       delay = 1000; // a clean run resets the backoff
     } catch (e) {
       streamLive = false;
-      if (gen !== streamGen) return;
+      if (gen !== streamGen || document.hidden) return;
       if (!opened) { startPolling(); return; }
       // A reconnect that cannot open is a stream that cannot be opened:
       // fall back to the poll rather than spin forever.
       if (delay > 4000) { startPolling(); return; }
     }
-    if (gen !== streamGen) return;
+    if (gen !== streamGen || document.hidden) return;
     document.documentElement.dataset.boardTransport = "reconnecting";
     await new Promise((res) => setTimeout(res, delay));
     delay = Math.min(delay * 2, 15000);
@@ -2026,9 +2029,15 @@ function init() {
   });
   $("f-refresh").addEventListener("click", () => { if (pollTimer) load(); else restartTransport(); });
 
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) pauseTransport();
+    else restartTransport();
+  });
+  window.addEventListener("pagehide", pauseTransport);
+
   // The shell is already painted (static HTML); start the one stream.
   // The fallback poll starts only inside streamLoop, if it cannot open.
-  streamLoop();
+  if (!document.hidden) streamLoop();
 }
 
 if ($("bd-sprints")?.hasAttribute("data-record")) {

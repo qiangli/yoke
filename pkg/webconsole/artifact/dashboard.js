@@ -862,6 +862,23 @@
     return box;
   }
 
+  function closeStream() {
+    stream?.close();
+    stream = null;
+  }
+  function openStream() {
+    if (stream || !subscribers.size || document.hidden || document.querySelector("#bd-page")) return;
+    stream = new EventSource(url("/stream"));
+    stream.addEventListener("snapshot", e => publish(JSON.parse(e.data).board));
+    stream.addEventListener("diff", () => publish());
+    stream.onerror = () => publish();
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) closeStream();
+    else openStream();
+  });
+  window.addEventListener("pagehide", closeStream);
+
   window.bashyBoard = {
     el, dur, agentBadge, badgeLegend, agentName, conversationLink, meetHref, renderNeeds,
     publish,
@@ -889,15 +906,10 @@
     subscribe(callback) {
       subscribers.add(callback);
       if (current) callback(current);
-      if (!stream && !document.querySelector("#bd-page")) {
-        stream = new EventSource(url("/stream"));
-        stream.addEventListener("snapshot", e => publish(JSON.parse(e.data).board));
-        stream.addEventListener("diff", () => publish());
-        stream.onerror = () => publish();
-      }
+      openStream();
       return () => {
         subscribers.delete(callback);
-        if (!subscribers.size) { stream?.close(); stream = null; }
+        if (!subscribers.size) closeStream();
       };
     }
   };
