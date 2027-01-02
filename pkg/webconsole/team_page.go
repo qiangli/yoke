@@ -492,11 +492,19 @@ func memberPreview(key string) string {
 		// One screen for the check and the preview: text that was painted over
 		// must not come back in the preview.
 		tail = agentpty.WaitScreen(tail, c.Cols, c.Rows)
-		if p, ok := agentpty.ParseWait(tail); ok && (p.Sensitive || p.Kind == agentpty.WaitKindSignIn) {
+		p, ok := agentpty.ParseWait(tail)
+		if ok && (p.Sensitive || p.Kind == agentpty.WaitKindSignIn) {
 			return "Sign in at the terminal."
 		}
+		if p.Sensitive {
+			return ""
+		}
 		lines := strings.Split(strings.TrimSpace(agentpty.ScreenText(tail)), "\n")
-		text := []rune(strings.Join(lines[max(0, len(lines)-6):], "\n"))
+		preview := strings.Join(lines[max(0, len(lines)-6):], "\n")
+		if agentpty.HasSensitiveWaitLine(preview) {
+			return ""
+		}
+		text := []rune(preview)
 		return string(text[max(0, len(text)-800):])
 	}
 	return ""

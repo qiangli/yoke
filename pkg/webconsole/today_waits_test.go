@@ -6,6 +6,7 @@
 package webconsole
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -257,5 +258,91 @@ func TestTodayWaitHandedOverQuestionShowsOnce(t *testing.T) {
 	raise("handed", "terminal-question")
 	if got := count(); !strings.Contains(got, `"count":2`) || strings.Contains(got, `"id":"wait-`) {
 		t.Fatalf("handed over: %s, want the two requests and no screen entry", got)
+	}
+}
+
+func TestTodaySignInWaitClearsAfterSuccess(t *testing.T) {
+	isolateNeedsStore(t)
+	_, s, _ := newTodayChatTestServer(t)
+	dir := t.TempDir()
+	screen := filepath.Join(dir, "screen")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(screen, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("Login\nPaste code here if prompted\n>\nesc to cancel")
+	card := room.Card{ID: "signin-fixture", Mode: "interactive", Tool: "fixture", PID: os.Getpid(), CtlSock: filepath.Join(dir, "ctl"), LogPath: screen, Cols: 80, Rows: 24, Caps: []string{room.CapKeyboardControl}}
+	if err := room.Join(card); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { room.Leave(card.ID) })
+	now := time.Now()
+	s.terminalWaits(now)
+	if got := s.terminalWaits(now.Add(waitStillFor)); len(got) != 1 || got[0].WaitKind != "signin" || got[0].NeedContext.Description != "" {
+		t.Fatalf("missing/redaction: %+v", got)
+	}
+	for i, body := range []string{
+		"✔ Login successful. Press Enter to continue",
+		"❯ /login\n⎿ Login successful\n❯\n? for shortcuts",
+		"Has the computer shown any\npassword or login keychain window since restarting? If you answer no\n❯\nesc to interrupt",
+		"The token was rotated.\n❯\n? for shortcuts",
+	} {
+		write(body)
+		at := now.Add(time.Duration(i+1) * 10 * time.Second)
+		if got := s.terminalWaits(at); len(got) != 0 {
+			t.Fatalf("old sign-in survived screen change %d: %+v", i, got)
+		}
+		if got := s.terminalWaits(at.Add(waitStillFor)); len(got) != 0 {
+			t.Fatalf("sign-in returned %d: %+v", i, got)
+		}
+		if i > 0 {
+			if got := s.terminalWaits(at.Add(waitQuietFor + time.Minute)); len(got) != 0 {
+				t.Fatalf("quiet/wait surfaced on composer screen %d: %+v", i, got)
+			}
+		}
+	}
+}
+
+func TestTodaySensitivePromptNeverLeaksDescription(t *testing.T) {
+	isolateNeedsStore(t)
+	_, s, _ := newTodayChatTestServer(t)
+	dir := t.TempDir()
+	screen := filepath.Join(dir, "screen")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(screen, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	card := room.Card{ID: "signin-redact", Mode: "interactive", Tool: "fixture", PID: os.Getpid(), CtlSock: filepath.Join(dir, "ctl"), LogPath: screen, Cols: 80, Rows: 24, Caps: []string{room.CapKeyboardControl}}
+	if err := room.Join(card); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { room.Leave(card.ID) })
+	now := time.Now()
+	for i, body := range []string{
+		"Enter your OpenAI API key? SYNTH-WEB-1",
+		"Save password SYNTH-WEB-2? (y/n)",
+		"Choose your API key SYNTH-WEB-3:\n❯ 1. Alpha\n  2. Beta",
+	} {
+		write(body)
+		at := now.Add(time.Duration(i) * time.Minute)
+		s.terminalWaits(at)
+		got := s.terminalWaits(at.Add(waitStillFor))
+		if len(got) != 1 || got[0].WaitKind != "signin" || got[0].NeedContext.Description != "" {
+			t.Fatalf("case %d: got %+v, want redacted signin", i, got)
+		}
+		raw, _ := json.Marshal(got)
+		if strings.Contains(string(raw), "SYNTH-WEB-") {
+			t.Fatalf("case %d leaked marker in %s", i, raw)
+		}
+	}
+	write("Did the script ask for a password SYNTH-WEB-4?\n❯\n? for shortcuts")
+	at := now.Add(5 * time.Minute)
+	s.terminalWaits(at)
+	if got := s.terminalWaits(at.Add(waitStillFor)); len(got) != 0 {
+		t.Fatalf("suppressed prose above empty composer raised wait: %+v", got)
 	}
 }

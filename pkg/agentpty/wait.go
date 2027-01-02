@@ -83,13 +83,14 @@ var (
 	waitKeyHint = regexp.MustCompile(`(?i)\b(tab|enter) to\b|\besc\b`)
 	waitAsks    = regexp.MustCompile(`^(Do you want to|Would you like to) .*\?$`)
 	// A key pasted into a command is one long word; paths and names are not.
-	waitLongToken = regexp.MustCompile(`[A-Za-z0-9_+=-]{24,}`)
-	waitNumbered  = regexp.MustCompile(`^(\d+)[.)]\s+(.+)$`)
-	waitBullet    = regexp.MustCompile(`^[-•]\s+(.+)$`)
-	waitYesNoTag  = regexp.MustCompile(`(?i)[\(\[]\s*y(?:es)?\s*/\s*n(?:o)?\s*[\)\]]`)
-	waitCursor    = regexp.MustCompile(`^[❯›>➤●]\s*`)
-	waitFooter    = regexp.MustCompile(`(?i)^(enter to confirm|esc to cancel|use enter to select|press enter to continue|\(use enter)`)
-	waitInputRow  = regexp.MustCompile(`^[❯›>➤]\s*\S{0,3}$`)
+	waitLongToken       = regexp.MustCompile(`[A-Za-z0-9_+=-]{24,}`)
+	waitNumbered        = regexp.MustCompile(`^(\d+)[.)]\s+(.+)$`)
+	waitBullet          = regexp.MustCompile(`^[-•]\s+(.+)$`)
+	waitYesNoTag        = regexp.MustCompile(`(?i)[\(\[]\s*y(?:es)?\s*/\s*n(?:o)?\s*[\)\]]`)
+	waitCursor          = regexp.MustCompile(`^[❯›>➤●]\s*`)
+	waitFooter          = regexp.MustCompile(`(?i)^(enter to confirm|esc to cancel|use enter to select|press enter to continue|\(use enter)`)
+	waitInputRow        = regexp.MustCompile(`^[❯›>➤]\s*\S{0,3}$`)
+	waitInterruptFooter = regexp.MustCompile(`(?i)\besc\s+to\s+interrupt\b`)
 )
 
 // cleanWaitRow reduces one raw screen row to the words a person reads:
@@ -136,6 +137,57 @@ func sensitiveWaitRow(row string) bool {
 	return false
 }
 
+// HasSensitiveWaitLine reports whether any non-blank cleaned line in text
+// matches the conservative sensitive-credential detector.
+func HasSensitiveWaitLine(text string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if s := cleanWaitRow(line); s != "" && sensitiveWaitRow(s) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAgentComposerFooter(row string) bool {
+	low := strings.ToLower(strings.TrimSpace(row))
+	if low == "" || waitFooter.MatchString(row) || strings.Contains(low, "esc to cancel") {
+		return false
+	}
+	if strings.Contains(low, "ctrl+") && (strings.Contains(low, "to cancel") || strings.Contains(low, "to abort") || strings.Contains(low, "to exit") || strings.Contains(low, "to quit")) {
+		return false
+	}
+	return isComposerFooter(row) || waitInterruptFooter.MatchString(row)
+}
+
+func hasEmptyComposerAfter(rows []string, after int) bool {
+	p := after + 1
+	if p >= len(rows)-1 {
+		return false
+	}
+	if !dialogPrompt.MatchString(strings.ToLower(strings.TrimSpace(rows[p]))) {
+		return false
+	}
+	below := rows[p+1:]
+	if len(below) == 0 || len(below) > 3 {
+		return false
+	}
+	for _, row := range below {
+		if !isAgentComposerFooter(row) {
+			return false
+		}
+	}
+	return true
+}
+
+func choicesContainSensitive(choices []WaitChoice) bool {
+	for _, c := range choices {
+		if sensitiveWaitRow(c.Label) {
+			return true
+		}
+	}
+	return false
+}
+
 // ParseWait recognises a prompt at the bottom of a screen. The caller
 // owns stillness (a few seconds unchanged, via WaitScreenKey): parsing
 // a moving screen would surface half-drawn questions. Trust and nag
@@ -156,10 +208,20 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 	}
 	// A credential field at the bottom is a sign-in even when no gate
 	// signature matched it ("Password:" alone classifies as no gate).
-	for _, row := range rows[max(0, len(rows)-3):] {
-		if sensitiveWaitRow(row) {
-			return WaitPrompt{Kind: WaitKindSignIn, Gate: gate.Kind, Sensitive: true}, true
+	// Only suppress when the agent's own empty composer (empty input row
+	// plus recognized agent status footer) stands below the sensitive row,
+	// and keep Sensitive=true so callers never display the terminal text.
+	lastSensitive := -1
+	for i := max(0, len(rows)-3); i < len(rows); i++ {
+		if sensitiveWaitRow(rows[i]) {
+			lastSensitive = i
 		}
+	}
+	if lastSensitive >= 0 {
+		if hasEmptyComposerAfter(rows, lastSensitive) {
+			return WaitPrompt{Sensitive: true}, false
+		}
+		return WaitPrompt{Kind: WaitKindSignIn, Gate: gate.Kind, Sensitive: true}, true
 	}
 	// Claude Code's permission dialogs use the same words as a normal yes/no
 	// menu. Never turn their numbered options into chat keystrokes. With a
@@ -190,6 +252,9 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 	if looksLikeQuestionForm(tail) {
 		question, choices := parseWaitChoices(rows)
 		if len(choices) >= 2 {
+			if sensitiveWaitRow(question) || choicesContainSensitive(choices) {
+				return WaitPrompt{Kind: WaitKindSignIn, Gate: gate.Kind, Sensitive: true}, true
+			}
 			kind := WaitKindChoice
 			yesNo := true
 			for _, c := range choices {
@@ -214,10 +279,19 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 			if q == "" && i > 0 {
 				q = rows[i-1]
 			}
+			if sensitiveWaitRow(q) || sensitiveWaitRow(rows[i]) {
+				if hasEmptyComposerAfter(rows, i) {
+					return WaitPrompt{Sensitive: true}, false
+				}
+				return WaitPrompt{Kind: WaitKindSignIn, Gate: gate.Kind, Sensitive: true}, true
+			}
 			return WaitPrompt{Kind: WaitKindYesNo, Question: q}, true
 		}
 	}
 	if p, ok := parseWaitFree(rows); ok {
+		if sensitiveWaitRow(p.Question) {
+			return WaitPrompt{Kind: WaitKindSignIn, Gate: gate.Kind, Sensitive: true}, true
+		}
 		return p, true
 	}
 	return WaitPrompt{}, false

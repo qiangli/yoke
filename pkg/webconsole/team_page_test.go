@@ -676,3 +676,54 @@ func TestBriefRestoredAssistant(t *testing.T) {
 		t.Fatal(calls, posts, err)
 	}
 }
+
+func TestMemberPreviewHidesSuppressedSensitiveProse(t *testing.T) {
+	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	log := filepath.Join(t.TempDir(), "screen")
+	card := room.Card{
+		ID:      "preview-sensitive",
+		Member:  "yara-tm",
+		Mode:    "interactive",
+		PID:     os.Getpid(),
+		LogPath: log,
+		Cols:    80,
+		Rows:    24,
+		Caps:    []string{room.CapKeyboardControl},
+	}
+	if err := room.Join(card); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { room.Leave(card.ID) })
+	live, _ := room.PeekMember(card.ID)
+	key := team.WindowKey(live)
+
+	// Real credential prompt shows redacted sign-in notice.
+	if err := os.WriteFile(log, []byte("Password:\n>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := memberPreview(key); got != "Sign in at the terminal." {
+		t.Fatalf("real sign-in preview = %q, want Sign in at the terminal.", got)
+	}
+
+	// Suppressed ordinary sensitive prose above empty composer must stay hidden in Team preview.
+	for _, screen := range []string{
+		"Has the computer shown any\npassword or login keychain window since restarting? If you answer no SYNTH-PREV-1\n❯\nesc to interrupt",
+		"The token was rotated SYNTH-PREV-2.\n❯\n? for shortcuts",
+		"The API key was rotated SYNTH-PREV-3.\nDone.\nWorked for 2s\n❯\n? for shortcuts",
+	} {
+		if err := os.WriteFile(log, []byte(screen), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := memberPreview(key); got != "" {
+			t.Fatalf("suppressed sensitive preview leaked %q for %q", got, screen)
+		}
+	}
+
+	// Ordinary non-sensitive terminal output still previews normally.
+	if err := os.WriteFile(log, []byte("Checking red flowers\n❯\n? for shortcuts\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := memberPreview(key); !strings.Contains(got, "Checking red flowers") {
+		t.Fatalf("normal preview = %q, want Checking red flowers", got)
+	}
+}
